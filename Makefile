@@ -32,7 +32,7 @@ LDFLAGS  := -X $(MODULE)/internal/buildinfo.Version=$(VERSION) \
 all: build
 
 ui-install:
-	cd ui && pnpm install --frozen-lockfile --config.confirmModulesPurge=false
+	cd ui && pnpm install --frozen-lockfile
 
 ui-build: ui-install
 	cd ui && pnpm run build

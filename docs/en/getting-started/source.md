@@ -12,7 +12,7 @@ This page builds the `synaps3` binary and runs it directly. For containers, see 
 - Go 1.27.2 or later.
 - `make`.
 - A C toolchain for cgo, such as `gcc` or `clang`.
-- Node.js 22.12 or later and pnpm 11.
+- Node.js 22.12 or later and pnpm 12.
 - PostgreSQL 18, or Docker to run it locally.
 
 ## Build
@@ -106,7 +106,7 @@ Continue with [Quick Start](./quick-start.md) to create S3 credentials and uploa
 
 | Symptom | Fix |
 | --- | --- |
-| Dashboard build fails | Install Node.js 22.12 or later and pnpm 11. |
+| Dashboard build fails | Install Node.js 22.12 or later and pnpm 12. |
 | Go build fails on cgo | Install a C toolchain and make sure it is in `PATH`. |
 | `serve` fails Admin auth validation | If `config.toml` exists, run `./bin/synaps3 admin-auth reset-password --config ~/.synaps3/config.toml`; otherwise run `./bin/synaps3 init`. |
 | `serve` reports `database.dsn is not set` | Set `database.dsn` in the config file or `SYNAPS3_DATABASE_DSN`. |

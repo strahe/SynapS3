@@ -87,7 +87,7 @@ def compilation_environment(go_env, runner_env):
     return environment
 
 
-def cache_keys(root, go_env, environment, profile, writer, production_ui=False, node_version="22", pnpm_version="11.1.2"):
+def cache_keys(root, go_env, environment, profile, writer, production_ui=False, node_version="22", pnpm_version="12.26.0"):
     if profile not in ("normal", "race"):
         raise ValueError("profile must be normal or race")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", writer):
@@ -130,7 +130,7 @@ def main():
     parser.add_argument("--writer", required=True)
     parser.add_argument("--production-ui", choices=("true", "false"), default="false")
     parser.add_argument("--node-version", default="22")
-    parser.add_argument("--pnpm-version", default="11.1.2")
+    parser.add_argument("--pnpm-version", default="12.26.0")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     go_env = json.loads(subprocess.check_output(["go", "env", "-json", *GO_ENV_NAMES], cwd=args.root))
