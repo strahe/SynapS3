@@ -268,9 +268,6 @@ func (h *Handler) execute(ctx context.Context, execution taskengine.Execution) t
 			return result
 		}
 	}
-	if !storageremoval.AutoResendSupported(r.state.VerifierVersion) {
-		return taskengine.Fail(fmt.Errorf("unsupported removal verifier version %q", r.state.VerifierVersion), "removal_verifier_unsupported", nil)
-	}
 	r.preflight, err = h.deps.RemovalChain.Preflight(ctx, r.binding.DataSetID.SDK())
 	if err != nil {
 		if errors.Is(err, synapse.ErrServicePaidByAnother) {
@@ -302,6 +299,10 @@ func (h *Handler) execute(ctx context.Context, execution taskengine.Execution) t
 				return h.confirmationWait(ctx, r)
 			}
 		}
+	}
+	// Guards only new sends: keep after every observation path and before the retry that starts a send.
+	if err := storageremoval.CheckVerifier(r.state.VerifierVersion); err != nil {
+		return taskengine.Fail(fmt.Errorf("cannot send the removal request: %w, then retry", err), "removal_verifier_unsupported", nil)
 	}
 	row, err := h.deps.Repositories.Tasks.GetByID(ctx, execution.ID())
 	if err != nil {

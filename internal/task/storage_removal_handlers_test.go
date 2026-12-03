@@ -545,14 +545,15 @@ func TestRemovalCollisionReceiptCanResendOnlyPresentMembers(t *testing.T) {
 }
 
 func TestRemovalStopsBeforeSendingForUnsafeConditions(t *testing.T) {
-	for _, condition := range []string{"version", "identity", "payer", "terminated"} {
+	for _, condition := range []string{"version", "identity", "payer", "terminated", "terminated_unverified"} {
 		t.Run(condition, func(t *testing.T) {
+			terminated := strings.HasPrefix(condition, "terminated")
 			var calls atomic.Int64
 			f := newRemovalFixture(t, 1, func(options *handlerRuntimeOptions) {
 				options.storage.DeletionStatesFunc = func(_ context.Context, _ sdktypes.BigInt, ids []sdktypes.BigInt) (synapse.CleanupPiecesState, error) {
-					version := "3.5.0"
-					if condition == "version" {
-						version = "3.6.0"
+					version := "3.6.0"
+					if condition == "version" || condition == "terminated_unverified" {
+						version = "9.9.9"
 					}
 					pieces := make(map[string]synapse.CleanupPieceStatus)
 					for _, id := range ids {
@@ -562,7 +563,7 @@ func TestRemovalStopsBeforeSendingForUnsafeConditions(t *testing.T) {
 				}
 				options.removalChain = testRemovalChain{preflight: func(context.Context, sdktypes.BigInt) (synapse.RemovalPreflight, error) {
 					return synapse.RemovalPreflight{PayerUnderfunded: condition == "payer", Reason: "insufficient spending allowance", EndEpoch: func() int64 {
-						if condition == "terminated" {
+						if terminated {
 							return 90
 						}
 						return 0
@@ -587,12 +588,72 @@ func TestRemovalStopsBeforeSendingForUnsafeConditions(t *testing.T) {
 			if calls.Load() != 0 || len(f.sends(t)) != 0 {
 				t.Fatalf("unsafe condition sent removal: %d, %#v", calls.Load(), f.sends(t))
 			}
-			if condition == "terminated" {
+			if terminated {
 				if f.row.Status != model.TaskStatusPending || f.request.Status != storageremoval.RequestStatusQueued {
 					t.Fatalf("terminated data set = %#v, %#v", f.row, f.request)
 				}
 			} else if f.row.Status != model.TaskStatusFailed || f.request.TaskID == nil || *f.request.TaskID != f.row.ID {
 				t.Fatalf("unsafe batch released its owner: %#v, %#v", f.row, f.request)
+			}
+			if condition == "version" && (f.row.FailureReason == nil || *f.row.FailureReason != "removal_verifier_unsupported" || f.row.LastError == nil || !strings.Contains(*f.row.LastError, "9.9.9") || !strings.Contains(*f.row.LastError, "update SynapS3")) {
+				t.Fatalf("unverified contract failure does not tell the operator what to do: %#v", f.row)
+			}
+		})
+	}
+}
+
+// An unverified PDPVerifier release stops only new sends: an in-flight send is
+// still observed, and a retry after the release is verified sends again.
+func TestRemovalUnverifiedVerifierBlocksOnlyNewSends(t *testing.T) {
+	for _, verified := range []string{"3.5.0", "3.6.0"} {
+		t.Run(verified, func(t *testing.T) {
+			var unverified atomic.Bool
+			var calls atomic.Int64
+			f := newRemovalFixture(t, 1, func(options *handlerRuntimeOptions) {
+				options.storage.DeletionStatesFunc = func(_ context.Context, _ sdktypes.BigInt, ids []sdktypes.BigInt) (synapse.CleanupPiecesState, error) {
+					version := verified
+					if unverified.Load() {
+						version = "9.9.9"
+					}
+					pieces := make(map[string]synapse.CleanupPieceStatus)
+					for _, id := range ids {
+						pieces[id.String()] = synapse.CleanupPiecePresent
+					}
+					return synapse.CleanupPiecesState{Pieces: pieces, BlockNumber: 100, VerifierVersion: version}, nil
+				}
+				options.receipts = testReceiptChecker{check: func(context.Context, common.Hash) (*ethtypes.Receipt, error) {
+					return nil, ethereum.NotFound
+				}}
+				options.storage.OpenCleanupContextFunc = func(context.Context, sdktypes.BigInt, storage.NewDataSetContextOptions) (synapse.CleanupContext, error) {
+					return testCleanupContext{deletePieces: func(context.Context, []sdktypes.BigInt) (*sdktypes.WriteResult, error) {
+						return &sdktypes.WriteResult{Hash: common.BigToHash(big.NewInt(calls.Add(1)))}, nil
+					}}, nil
+				}
+			})
+			f.send(t)
+			ageRemovalSend(t, f)
+			f.send(t)
+			if calls.Load() != 2 || f.row.RetryCount != 1 {
+				t.Fatalf("verified release did not resend in a new attempt: task=%#v sends=%d", f.row, calls.Load())
+			}
+			unverified.Store(true)
+			for range 3 {
+				f.step(t, model.TaskStatusPending)
+			}
+			if calls.Load() != 2 || len(f.sends(t)) != 2 || f.row.RetryCount != 1 || f.request.Status != storageremoval.RequestStatusSubmitted {
+				t.Fatalf("in-flight send was not observed: task=%#v batch=%#v sends=%d", f.row, f.request, calls.Load())
+			}
+			ageRemovalSend(t, f)
+			f.step(t, model.TaskStatusFailed)
+			if f.row.FailureReason == nil || *f.row.FailureReason != "removal_verifier_unsupported" || f.row.RetryCount != 1 || calls.Load() != 2 || len(f.sends(t)) != 2 ||
+				f.request.Status != storageremoval.RequestStatusSubmitted || f.request.TaskID == nil || *f.request.TaskID != f.row.ID {
+				t.Fatalf("unverified release sent, spent an attempt, or lost the batch: task=%#v batch=%#v sends=%d", f.row, f.request, calls.Load())
+			}
+			unverified.Store(false)
+			f.retry(t)
+			f.send(t)
+			if calls.Load() != 3 || len(f.sends(t)) != 3 {
+				t.Fatalf("retry on a verified release did not send: task=%#v sends=%d", f.row, calls.Load())
 			}
 		})
 	}

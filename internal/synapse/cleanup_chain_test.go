@@ -12,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/strahe/synaps3/internal/storageremoval"
 	sdktypes "github.com/strahe/synapse-go/types"
 )
 
@@ -104,27 +105,28 @@ func TestCleanupPieceReaderRequiresVerifiedInactiveDataSetEvidence(t *testing.T)
 	notFound := contractABI.Errors["DataSetNotFound"].ID
 	maxUint256 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 	for _, tt := range []struct {
-		name    string
-		version string
-		epoch   *big.Int
-		err     error
-		raw     []byte
-		want    CleanupPieceStatus
+		name       string
+		version    string
+		epoch      *big.Int
+		err        error
+		raw        []byte
+		want       CleanupPieceStatus
+		unverified bool
 	}{
-		{name: "batched cleanup", version: "3.4.0", epoch: maxUint256, want: CleanupPieceDataSetCleanup},
-		{name: "fully removed", version: "3.4.0", err: fmt.Errorf("wrapped RPC: %w", cleanupRPCError{code: 3, data: hexutil.Encode(notFound[:4])}), want: CleanupPieceRemoved},
 		{name: "batched cleanup 3.5.0", version: "3.5.0", epoch: maxUint256, want: CleanupPieceDataSetCleanup},
 		{name: "fully removed 3.5.0", version: "3.5.0", err: fmt.Errorf("wrapped RPC: %w", cleanupRPCError{code: 3, data: hexutil.Encode(notFound[:4])}), want: CleanupPieceRemoved},
-		{name: "unknown version", version: "3.6.0", epoch: maxUint256},
-		{name: "termination epoch", version: "3.4.0", epoch: big.NewInt(100)},
-		{name: "zero epoch", version: "3.4.0", epoch: new(big.Int)},
-		{name: "RPC timeout", version: "3.4.0", err: context.DeadlineExceeded},
-		{name: "text not found", version: "3.4.0", err: errors.New("execution reverted: DataSetNotFound()")},
-		{name: "wrong selector", version: "3.4.0", err: cleanupRPCError{code: 3, data: "0x00000000"}},
-		{name: "trailing revert data", version: "3.4.0", err: cleanupRPCError{code: 3, data: hexutil.Encode(append(notFound[:4:4], byte(0)))}},
-		{name: "wrong RPC code", version: "3.4.0", err: cleanupRPCError{code: -32000, data: hexutil.Encode(notFound[:4])}},
-		{name: "malformed RPC data", version: "3.4.0", err: cleanupRPCError{code: 3, data: "not hex"}},
-		{name: "malformed epoch", version: "3.4.0", raw: []byte{1}},
+		{name: "batched cleanup 3.6.0", version: "3.6.0", epoch: maxUint256, want: CleanupPieceDataSetCleanup},
+		{name: "fully removed 3.6.0", version: "3.6.0", err: fmt.Errorf("wrapped RPC: %w", cleanupRPCError{code: 3, data: hexutil.Encode(notFound[:4])}), want: CleanupPieceRemoved},
+		{name: "unverified version", version: "9.9.9", epoch: maxUint256, unverified: true},
+		{name: "termination epoch", version: "3.6.0", epoch: big.NewInt(100)},
+		{name: "zero epoch", version: "3.6.0", epoch: new(big.Int)},
+		{name: "RPC timeout", version: "3.6.0", err: context.DeadlineExceeded},
+		{name: "text not found", version: "3.6.0", err: errors.New("execution reverted: DataSetNotFound()")},
+		{name: "wrong selector", version: "3.6.0", err: cleanupRPCError{code: 3, data: "0x00000000"}},
+		{name: "trailing revert data", version: "3.6.0", err: cleanupRPCError{code: 3, data: hexutil.Encode(append(notFound[:4:4], byte(0)))}},
+		{name: "wrong RPC code", version: "3.6.0", err: cleanupRPCError{code: -32000, data: hexutil.Encode(notFound[:4])}},
+		{name: "malformed RPC data", version: "3.6.0", err: cleanupRPCError{code: 3, data: "not hex"}},
+		{name: "malformed epoch", version: "3.6.0", raw: []byte{1}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			chain := &cleanupChainStub{t: t, abi: contractABI, address: address, version: tt.version, epoch: tt.epoch, errors: map[string]error{"getNextChallengeEpoch": tt.err}}
@@ -137,7 +139,7 @@ func TestCleanupPieceReaderRequiresVerifiedInactiveDataSetEvidence(t *testing.T)
 			}
 			states, err := reader.ObserveCleanupPieces(t.Context(), sdktypes.NewBigInt(11), []sdktypes.BigInt{sdktypes.NewBigInt(7)})
 			if tt.want == "" {
-				if err == nil || states.Pieces["7"] != "" {
+				if err == nil || states.Pieces["7"] != "" || errors.Is(err, storageremoval.ErrVerifierUnverified) != tt.unverified {
 					t.Fatalf("unconfirmed data set = %#v, err=%v", states, err)
 				}
 				return

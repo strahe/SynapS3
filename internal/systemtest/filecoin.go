@@ -923,7 +923,7 @@ func (m *MemoryFilecoin) DeletionStates(ctx context.Context, dataSetID sdktypes.
 		dataSet.removalsObserved = false
 		m.epoch++
 	}
-	state := synapse.CleanupPiecesState{Pieces: make(map[string]synapse.CleanupPieceStatus, len(pieceIDs)), BlockNumber: uint64(m.epoch), VerifierVersion: "3.5.0"}
+	state := synapse.CleanupPiecesState{Pieces: make(map[string]synapse.CleanupPieceStatus, len(pieceIDs)), BlockNumber: uint64(m.epoch), VerifierVersion: "3.6.0"}
 	if dataSet != nil {
 		state.QueueLength = len(dataSet.removals)
 		dataSet.removalsObserved = len(dataSet.removals) != 0

@@ -2,12 +2,27 @@ package storageremoval
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
 
 const MaxEnqueuedRemovals = 2000
+
+// verifiedVerifiers lists the PDPVerifier releases whose removal scheduling
+// and deletion evidence SynapS3 relies on.
+var verifiedVerifiers = []string{"3.5.0", "3.6.0"}
+
+var ErrVerifierUnverified = errors.New("this SynapS3 version does not support PDPVerifier contract version")
+
+// CheckVerifier returns nil for a verified PDPVerifier release.
+func CheckVerifier(version string) error {
+	if slices.Contains(verifiedVerifiers, strings.TrimSpace(version)) {
+		return nil
+	}
+	return fmt.Errorf("%w %q; update SynapS3", ErrVerifierUnverified, version)
+}
 
 // NextSendSet rejects members outside an exposed authorization's exact set.
 // An empty previous set represents a batch without an exposed authorization.
@@ -60,5 +75,3 @@ func ConfirmationTimeoutStart(firstAttempted, workStarted time.Time) time.Time {
 }
 
 func RemovalStalledAfter(period, window time.Duration) time.Duration { return 2*period + window }
-
-func AutoResendSupported(version string) bool { return strings.TrimSpace(version) == "3.5.0" }
