@@ -20,6 +20,10 @@ type postgresExecutionPlan struct {
 	Children            []postgresExecutionPlan `json:"Plans"`
 }
 
+// explainPostgresPlan runs EXPLAIN ANALYZE on query, which must be SQL a
+// repository call sent, captured with postgresQueryCapture, over representative
+// data and default planner settings. A hand-written substitute or disabled
+// sequential scans do not show the plan production gets.
 func explainPostgresPlan(t *testing.T, db *bun.DB, query string) postgresExecutionPlan {
 	t.Helper()
 	var raw string

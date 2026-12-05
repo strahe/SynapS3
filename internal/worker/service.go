@@ -30,6 +30,8 @@ func NewService(registry *Registry, repos *repository.Repositories) (*Service, e
 	return &Service{registry: registry, repos: repos}, nil
 }
 
+// Enqueue returns ErrInputConflict when the identity's current round has
+// different input; it never rewrites an existing row.
 func (s *Service) Enqueue(ctx context.Context, request EnqueueRequest) (*model.Task, bool, error) {
 	task, err := s.prepare(request)
 	if err != nil {

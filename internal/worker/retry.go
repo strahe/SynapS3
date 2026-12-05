@@ -50,6 +50,8 @@ func (s *Service) InspectRetryWithRepositories(ctx context.Context, repos *repos
 	return nil
 }
 
+// Retry supersedes a failed round with a successor that has a fresh attempt
+// budget; the failed round keeps its result.
 func (s *Service) Retry(ctx context.Context, id int64) (*model.Task, error) {
 	source, err := s.repos.Tasks.GetByID(ctx, id)
 	if err != nil {

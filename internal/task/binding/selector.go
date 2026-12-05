@@ -50,6 +50,8 @@ func NewSelector(deps SelectorDependencies) (*Selector, error) {
 	return &Selector{deps: deps}, nil
 }
 
+// SelectBucketBindings keeps the bucket's accepted bindings without admitting
+// them again and selects providers only for the missing slots.
 func (h *Selector) SelectBucketBindings(ctx context.Context, bucket *model.Bucket, targetCount int) ([]SelectedBinding, error) {
 	if bucket == nil {
 		return nil, errors.New("bucket is missing")

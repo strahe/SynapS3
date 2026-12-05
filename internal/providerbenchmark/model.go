@@ -60,7 +60,7 @@ type Result struct {
 	UpdatedAt      time.Time  `bun:"updated_at,notnull" json:"-"`
 }
 
-// Outcome reads the last settled result, including while a new test is running.
+// Outcome reads the last settled result.
 func (r Result) Outcome(serviceURL string) (bytesPerSecond int64, settled bool) {
 	if serviceURL == "" || r.ServiceURLHash != URLHash(serviceURL) || r.TestedAt == nil {
 		return 0, false

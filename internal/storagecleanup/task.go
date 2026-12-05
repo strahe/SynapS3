@@ -1,4 +1,6 @@
-// Package storagecleanup owns durable cleanup task inputs.
+// Package storagecleanup owns durable cleanup task inputs. Cleanup adds a
+// content's copies to the collecting removal batch of their data set, and
+// removal runs each batch on its own.
 package storagecleanup
 
 import (

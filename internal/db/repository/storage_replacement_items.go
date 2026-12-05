@@ -112,6 +112,8 @@ func (r *BunStorageReplacementRepo) AcquireItemsForCoordinator(ctx context.Conte
 	return batch, nil
 }
 
+// SeedMigrationBatch covers every referenced content the slot owes, whatever
+// the state of its copy on the source.
 func (r *BunStorageReplacementRepo) SeedMigrationBatch(ctx context.Context, replacementID int64, limit int) (int, bool, error) {
 	if replacementID <= 0 || limit <= 0 {
 		return 0, false, ErrInvalidInput

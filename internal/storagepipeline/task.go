@@ -1,4 +1,9 @@
 // Package storagepipeline owns the workflow-neutral storage task inputs.
+// Uploads and provider replacements converge on one task chain: data set
+// ensure, transfer plan, store or pull, then commit. A copy moves through
+// pending, piece_ready, committing, and committed, and can fail before it is
+// committed. Store, pull, and commit never write replacement items or other
+// workflow records; pull and commit keep their own ledgers.
 package storagepipeline
 
 import (

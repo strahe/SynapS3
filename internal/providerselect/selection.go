@@ -1,4 +1,7 @@
 // Package providerselect defines provider admission and ranking without I/O.
+// Upload speed is read only to admit and rank providers for new bindings and
+// to rank ingress; upload, pull, and commit on accepted bindings neither read
+// nor wait for it.
 package providerselect
 
 import (

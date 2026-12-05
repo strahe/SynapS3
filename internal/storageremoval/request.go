@@ -1,4 +1,9 @@
 // Package storageremoval owns deletion batches and their durable send evidence.
+// A sealed batch takes no new members. Once a send may have been accepted, the
+// batch's members can no longer leave it or fail; only deletion evidence from
+// the chain completes them: the data set is live and no longer holds the
+// piece, or the data set is gone. Every write to a batch row is a
+// compare-and-set on its request ID, owning task, and expected status.
 package storageremoval
 
 import (

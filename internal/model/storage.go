@@ -27,6 +27,8 @@ func UploadProgressPercent(uploaded, total int64) *int {
 	return &value
 }
 
+// StorageDataSetStatus has no failed value: a failed creation is recorded by
+// its ensure task and the generation's LastError.
 type StorageDataSetStatus string
 
 const (
@@ -77,9 +79,9 @@ type StorageContent struct {
 	Checksum    string  `bun:"type:text,notnull"`
 	ContentSize int64   `bun:",notnull"`
 	PieceCID    *string `bun:"type:text,nullzero"`
-	// RequestedCopies is the durability target frozen when the content is first
-	// created. Later bucket-policy changes do not rewrite this target, and a
-	// deduplicated write inherits it.
+	// RequestedCopies is the durability target frozen when a version first
+	// names the content. Later bucket-policy changes do not rewrite this
+	// target, and a deduplicated write inherits it.
 	RequestedCopies   int        `bun:"type:integer,notnull"`
 	ErrorMessage      *string    `bun:"type:text,nullzero"`
 	AcceptedAt        *time.Time `bun:",nullzero"`
@@ -125,7 +127,9 @@ type StorageDataSet struct {
 }
 
 // StorageCopy places one content payload on one data set generation. Store
-// progress belongs to the concrete transfer, not the shared content.
+// progress belongs to the concrete transfer, not the shared content. Its
+// content, bucket, slot, provider, and generation are bound at creation and
+// never change.
 type StorageCopy struct {
 	bun.BaseModel `bun:"table:storage_copies"`
 
