@@ -27,7 +27,7 @@ type ObjectInfo struct {
 
 // StagedObject represents a cached file that has been written to a temp location
 // but not yet committed to the final cache path. This enables atomic "write then
-// commit" workflows where a DB transaction runs between write and commit.
+// commit" workflows.
 type StagedObject struct {
 	Info     *ObjectInfo
 	commit   func() error

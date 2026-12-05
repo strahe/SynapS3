@@ -19,6 +19,6 @@
 //
 // Task status never proves whether an effect happened; domain ledgers do. A
 // fact that was paid for or signed is recorded in a ledger row keyed by what
-// it acts on, never only in task events or checkpoints. A domain row names the
-// task round that owns it and accepts writes only from that round.
+// it acts on, never only in task events or checkpoints. Where a task round
+// owns a domain row, record that round on the row and guard writes by it.
 package worker

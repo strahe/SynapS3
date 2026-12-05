@@ -10,7 +10,9 @@ import (
 )
 
 // TaskType is the only persistent classification of asynchronous work. A new
-// type needs entries in internal/admin/api_tasks.go and ui/src/lib/tasks.ts.
+// type needs entries in internal/admin/api_tasks.go, ui/src/lib/tasks.ts,
+// ui/src/routes/tasks.tsx, and the task type tables in
+// docs/{en,zh}/reference/cli.md.
 type TaskType string
 
 const (

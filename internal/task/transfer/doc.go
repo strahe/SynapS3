@@ -1,8 +1,8 @@
 // Package transfer moves a copy's bytes to its provider. Ingress and
 // cache_restore copies store from the local cache; peer_pull copies pull from
-// a readable committed copy. Without one, a replacement target or a manual
-// retry falls back to the cache and other copies wait. A failed pull also
-// falls back to the cache when it is available.
+// a readable committed copy. Without one, a replacement target or a retry
+// falls back to the cache and other copies wait. A failed pull also falls
+// back to the cache when it is available.
 //
 // Store verifies the cached bytes' SHA-256 and PieceCID and uploads them under
 // one cache read hold. Store and pull complete only when the provider reports

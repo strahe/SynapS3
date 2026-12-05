@@ -27,8 +27,8 @@ const (
 // persisted. LRU eviction must remain paused for the rest of the process.
 var ErrLRUAccessUncertain = errors.New("cache access is not reliable enough for LRU eviction")
 
-// Store persists cache recency. The unit is the content payload, because one
-// cache file backs every version that shares those bytes.
+// Store persists cache presence and recency. The unit is the content payload,
+// because one cache file backs every version that shares those bytes.
 type Store interface {
 	RecordContentCacheAccess(context.Context, int64, time.Time) error
 	RecordContentCacheCommit(context.Context, int64, time.Time) error

@@ -70,7 +70,7 @@ func (r *Repositories) IsTransaction() bool {
 // If fn returns nil the transaction is committed; otherwise it is rolled back.
 // fn uses only txRepos and makes no provider or other network call. Take
 // process locks, such as cache gate holds, before calling WithTx, never inside
-// fn; only a cache file rename or delete may lock inside it.
+// fn; only a cache file delete may lock inside it.
 func (r *Repositories) WithTx(ctx context.Context, fn func(txRepos *Repositories) error) error {
 	bunDB, ok := r.db.(*bun.DB)
 	if !ok {

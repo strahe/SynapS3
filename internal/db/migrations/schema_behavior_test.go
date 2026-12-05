@@ -330,7 +330,7 @@ func TestCurrentSchemaStorageIdentityAndLedgerConstraints(t *testing.T) {
 		mustRejectStatement(t, db, `INSERT INTO storage_data_sets
 			(bucket_id, provider_id, copy_index, generation, is_current, data_set_id, status, created_at, updated_at)
 			VALUES (?, '202', 0, 2, TRUE, '2002', 'ready', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketA)
-		// Drained and retired generations have given up their slot; failed is not
+		// Draining and retired generations have given up their slot; failed is not
 		// a status.
 		for _, endedStatus := range []string{"failed", "draining", "retired"} {
 			mustRejectStatement(t, db, `INSERT INTO storage_data_sets

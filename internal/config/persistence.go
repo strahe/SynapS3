@@ -152,8 +152,8 @@ func Save(path string, cfg *Config) error {
 	return save(path, cfg, saveOptions{})
 }
 
-// SaveForSettings writes settings TOML; presence decides which fields stay
-// commented out.
+// SaveForSettings writes settings TOML; fields presence marks absent stay
+// commented out, except admin.auth.enabled and admin.auth.username.
 func SaveForSettings(path string, cfg *Config, presence PersistedFieldPresence) error {
 	return save(path, cfg, saveOptions{presence: &presence})
 }

@@ -4,7 +4,7 @@
 
 Prerequisites and the build are in [Build from Source](docs/en/getting-started/source.md). `make check` and `make fmt` also need golangci-lint v2; CI pins its version in `.github/workflows/ci.yml`.
 
-Go tests start a PostgreSQL 18 container through testcontainers, so Docker must be running. To use an existing server instead, set `SYNAPS3_POSTGRES_TEST_DSN` to a role that can create databases and schemas.
+Go tests start a PostgreSQL 18 container through testcontainers, so Docker must be running. To use an existing server instead, set `SYNAPS3_POSTGRES_TEST_DSN` to a DSN whose role can create databases and schemas.
 
 ## Development
 

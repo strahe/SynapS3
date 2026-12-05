@@ -13,9 +13,9 @@
 // business fact.
 //
 // Every foreign key is ON UPDATE RESTRICT ON DELETE RESTRICT, except that
-// multipart parts and observability data set states cascade with their
-// parent. A redundant identity column on a current-state row is guarded by a
-// composite foreign key. Historical ledgers record content and copies by
-// value, without foreign keys, so they outlive the rows they describe. Every
-// foreign key has a selective index on its leading column.
+// multipart parts and observability data set states cascade on delete. A
+// redundant identity column on a current-state row is guarded by a composite
+// foreign key. Historical ledgers record content and copies by value, without
+// foreign keys, so they outlive the rows they describe. Every foreign key has
+// an index on its leading column.
 package migrations

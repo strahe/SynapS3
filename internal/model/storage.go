@@ -128,7 +128,7 @@ type StorageDataSet struct {
 
 // StorageCopy places one content payload on one data set generation. Store
 // progress belongs to the concrete transfer, not the shared content. Its
-// content, bucket, slot, provider, and generation are bound at creation and
+// content, bucket, slot, provider, and data set are bound at creation and
 // never change.
 type StorageCopy struct {
 	bun.BaseModel `bun:"table:storage_copies"`
