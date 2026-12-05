@@ -55,7 +55,7 @@ jobs:
         if: steps.plan.outputs.verify == 'true'
         uses: pnpm/action-setup@v6
         with:
-          version: 11.1.2
+          version: 12.26.0
 
       - name: Set up Node
         id: node

@@ -8,13 +8,13 @@ ENV PATH="$PNPM_HOME:$PATH"
 
 WORKDIR /ui
 
-RUN npm install -g pnpm@11.1.2
+RUN npm install -g --allow-scripts=pnpm pnpm@12.26.0
 
 COPY ui/pnpm-lock.yaml ui/pnpm-workspace.yaml ./
-RUN pnpm fetch --frozen-lockfile --config.store-dir=/pnpm/store --config.confirmModulesPurge=false
+RUN pnpm fetch --frozen-lockfile --config.store-dir=/pnpm/store
 
 COPY ui/package.json ./
-RUN pnpm install --frozen-lockfile --offline --config.store-dir=/pnpm/store --config.confirmModulesPurge=false
+RUN pnpm install --frozen-lockfile --offline --config.store-dir=/pnpm/store
 
 COPY ui/ .
 RUN pnpm run build

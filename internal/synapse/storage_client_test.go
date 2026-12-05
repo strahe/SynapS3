@@ -18,6 +18,7 @@ import (
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 func TestStorageServiceAdapterDownloadCountsConsumedPayload(t *testing.T) {
@@ -337,7 +338,73 @@ func TestStorageServiceAdapterPrepareUploadReturnsCostsWithoutFunding(t *testing
 	}
 }
 
+func TestProviderTargetDataSetCorrelationAfterWorkerRotation(t *testing.T) {
+	t.Parallel()
+
+	payer := common.HexToAddress("0x1001")
+	providerID := sdktypes.NewBigInt(101)
+	dataSetID := sdktypes.NewBigInt(42)
+	clientDataSetID := sdktypes.NewBigInt(7)
+	currentWorker := common.HexToAddress("0x3003")
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*warmstorage.DataSetInfo)
+		conflict bool
+	}{
+		{name: "created by a former worker", mutate: func(info *warmstorage.DataSetInfo) {
+			info.ServiceProvider = common.HexToAddress("0x3004")
+		}},
+		{name: "other provider", conflict: true, mutate: func(info *warmstorage.DataSetInfo) {
+			info.ProviderID = sdktypes.NewBigInt(102)
+		}},
+		{name: "other payer", conflict: true, mutate: func(info *warmstorage.DataSetInfo) {
+			info.Payer = common.HexToAddress("0x1002")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := warmstorage.DataSetInfo{
+				DataSetID: dataSetID, Payer: payer, ServiceProvider: currentWorker,
+				ClientDataSetID: clientDataSetID, ProviderID: providerID,
+			}
+			tc.mutate(&record)
+			providerContext, err := storage.NewProviderContext(
+				storage.Provider{ID: providerID, ServiceURL: "https://provider.example", ServiceProvider: currentWorker},
+				&inertPDPProviderClient{}, nil,
+				storage.WithPayer(payer), storage.WithChainID(314159), storage.WithRecordKeeper(common.HexToAddress("0x2002")),
+				storage.WithFWSSDataSetReader(staticDataSetRecordReader{record: record}),
+			)
+			if err != nil {
+				t.Fatalf("NewProviderContext: %v", err)
+			}
+
+			ref, found, err := newProviderTargetAdapter(providerContext).FindDataSetByClientDataSetID(t.Context(), clientDataSetID)
+			if tc.conflict {
+				if !errors.Is(err, storage.ErrDataSetCorrelationConflict) || found {
+					t.Fatalf("Find = (%t, %v), want a correlation conflict", found, err)
+				}
+				return
+			}
+			if err != nil || !found || !ref.DataSetID().Equal(dataSetID) || !ref.ProviderID().Equal(providerID) || !ref.ClientDataSetID().Equal(clientDataSetID) {
+				t.Fatalf("Find = (%+v, %t, %v), want data set %s", ref, found, err, dataSetID)
+			}
+		})
+	}
+}
+
 type inertPDPProviderClient struct{ storage.PDPProviderClient }
+
+// staticDataSetRecordReader answers every lookup with the same record: the SDK
+// reports a mismatch as a conflict only when a second read repeats it.
+type staticDataSetRecordReader struct {
+	storage.FWSSDataSetReader
+	record warmstorage.DataSetInfo
+}
+
+func (r staticDataSetRecordReader) FindDataSetByClientDataSetID(context.Context, common.Address, sdktypes.BigInt) (*warmstorage.DataSetInfo, error) {
+	record := r.record
+	return &record, nil
+}
 
 type recordingContextSelector struct {
 	got          storage.SelectUploadContextsOptions

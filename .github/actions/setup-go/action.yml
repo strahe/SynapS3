@@ -18,7 +18,7 @@ inputs:
     default: '22'
   pnpm-version:
     description: pnpm version used by the production UI build.
-    default: '11.1.2'
+    default: '12.26.0'
 outputs:
   gocache:
     description: Compiled Go package cache directory.

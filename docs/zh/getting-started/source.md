@@ -12,7 +12,7 @@ description: 构建 SynapS3 二进制，准备 PostgreSQL 和钱包，并启动�
 - Go 1.27.2 或更高版本。
 - `make`。
 - 用于 cgo 的 C 工具链，例如 `gcc` 或 `clang`。
-- Node.js 22.12 或更高版本，以及 pnpm 11。
+- Node.js 22.12 或更高版本，以及 pnpm 12。
 - PostgreSQL 18，或者用于本地运行 PostgreSQL 的 Docker。
 
 ## 构建
@@ -106,7 +106,7 @@ curl http://127.0.0.1:9090/healthz
 
 | 现象 | 处理 |
 | --- | --- |
-| 仪表盘构建失败 | 安装 Node.js 22.12 或更高版本和 pnpm 11。 |
+| 仪表盘构建失败 | 安装 Node.js 22.12 或更高版本和 pnpm 12。 |
 | Go 构建在 cgo 处失败 | 安装 C 工具链，并确保它在 `PATH` 中。 |
 | `serve` 报告 Admin 认证校验失败 | `config.toml` 存在时运行 `./bin/synaps3 admin-auth reset-password --config ~/.synaps3/config.toml`；否则运行 `./bin/synaps3 init`。 |
 | `serve` 报告 `database.dsn is not set` | 在配置文件中设置 `database.dsn`，或设置 `SYNAPS3_DATABASE_DSN`。 |
