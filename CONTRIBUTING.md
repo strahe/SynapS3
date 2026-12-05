@@ -24,9 +24,7 @@ Without the `dev` build tag, Go builds, tests, and lint of packages that depend 
 
 ## UI
 
-- `ui/src/components/ui/` holds components added with the shadcn CLI. Update them through the CLI; edit one by hand only as a deliberate fork.
-- Do not add or extend Playwright end-to-end tests (`ui/e2e/`). Add UI unit tests (`ui/test/`) only when a behavior needs one.
-- UI unit tests run under Node's type stripping: the tests and every module they load can import values only from `.ts` files (not TSX), by relative path with the extension. `import type` is erased, so it may use `@/` aliases.
+Dashboard conventions are in [`ui/AGENTS.md`](ui/AGENTS.md).
 
 ## Documentation
 

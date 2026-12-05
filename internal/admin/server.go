@@ -38,7 +38,8 @@ type WorkerHealthChecker interface {
 	WorkerHealth() map[string]bool
 }
 
-// Server provides /healthz and /metrics endpoints on a separate port.
+// Server serves the Admin API, dashboard, health check, and metrics on the
+// admin address.
 type Server struct {
 	addr                     string
 	db                       *bun.DB

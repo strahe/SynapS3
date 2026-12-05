@@ -3,8 +3,28 @@ version: "2"
 linters:
   default: standard
   enable:
+    - depguard
     - exhaustive
   settings:
+    depguard:
+      rules:
+        composition-root:
+          files:
+            - $all
+            - "!**/cmd/**"
+            - "!**/internal/systemtest/**"
+          deny:
+            - pkg: github.com/strahe/synaps3/internal/app$
+              desc: only cmd starts the runtime
+        task-modules:
+          list-mode: lax
+          files:
+            - "**/internal/task/*/**"
+          allow:
+            - github.com/strahe/synaps3/internal/task/binding
+          deny:
+            - pkg: github.com/strahe/synaps3/internal/task/
+              desc: task modules do not import each other; move shared code to a domain package
     exhaustive:
       # Only switches marked //exhaustive:enforce must name every constant, so
       # a new value fails lint where it has to be classified.

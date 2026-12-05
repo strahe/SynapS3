@@ -129,9 +129,8 @@ func LoadSource(src Source) (*Config, error) {
 	return Load(src.Path)
 }
 
-// PersistedFieldPresence records manual/read-only fields that were explicitly
-// present in an existing TOML file. Settings writes use it to avoid
-// materializing defaults for fields the browser cannot edit.
+// PersistedFieldPresence records which of these fields an existing TOML file
+// sets.
 type PersistedFieldPresence struct {
 	FilecoinPrivateKey     bool
 	DatabaseDriver         bool
@@ -153,7 +152,8 @@ func Save(path string, cfg *Config) error {
 	return save(path, cfg, saveOptions{})
 }
 
-// SaveForSettings writes settings TOML while preserving absent manual/read-only fields.
+// SaveForSettings writes settings TOML; presence decides which fields stay
+// commented out.
 func SaveForSettings(path string, cfg *Config, presence PersistedFieldPresence) error {
 	return save(path, cfg, saveOptions{presence: &presence})
 }

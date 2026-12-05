@@ -1,5 +1,5 @@
-// Package errtext prepares error text for persisted error fields, which the
-// Admin API shows to operators unchanged.
+// Package errtext formats and redacts error text at the persistence, log, and
+// response boundaries.
 package errtext
 
 import (
@@ -19,7 +19,7 @@ import (
 	sdktypes "github.com/strahe/synapse-go/types"
 )
 
-// MaxBytes bounds persisted error text. A provider may reply with a body of
+// MaxBytes bounds redacted text. A provider may reply with a body of
 // several megabytes, and error fields are rewritten on every attempt.
 const MaxBytes = 64 * 1024
 

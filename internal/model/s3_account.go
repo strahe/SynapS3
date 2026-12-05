@@ -12,7 +12,8 @@ import (
 type S3Account struct {
 	bun.BaseModel `bun:"table:s3_accounts"`
 
-	AccessKey string    `bun:"type:text,pk"`
+	AccessKey string `bun:"type:text,pk"`
+	// SecretKey is plaintext because SigV4 verification needs the original secret.
 	SecretKey string    `bun:"type:text,notnull"`
 	Role      auth.Role `bun:"type:text,notnull"`
 	IsRoot    bool      `bun:",notnull,default:false"`
