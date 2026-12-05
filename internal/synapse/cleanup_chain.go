@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/strahe/synaps3/internal/storageremoval"
 	sdktypes "github.com/strahe/synapse-go/types"
 )
 
@@ -97,8 +98,8 @@ func (r *cleanupPieceReader) ObserveCleanupPieces(ctx context.Context, dataSetID
 		return state, fmt.Errorf("invalid cleanup data set state")
 	}
 	if !dataSetLive {
-		if version != "3.4.0" && version != "3.5.0" {
-			return state, fmt.Errorf("unsupported cleanup verifier version: %s", version)
+		if err := storageremoval.CheckVerifier(version); err != nil {
+			return state, err
 		}
 		epochResult, err := call("getNextChallengeEpoch", dataSetID.Big())
 		status := CleanupPieceDataSetCleanup

@@ -878,8 +878,8 @@ func (c *memoryDataSetTarget) DeletePiecesByID(ctx context.Context, pieceIDs []s
 		}
 		requested[key] = struct{}{}
 	}
-	if len(requested) == 0 || len(dataSet.removals)+len(requested) > 2000 {
-		return nil, &pdp.HTTPError{StatusCode: http.StatusInternalServerError, Body: "invalid removal queue capacity"}
+	if len(requested) == 0 {
+		return nil, &pdp.HTTPError{StatusCode: http.StatusInternalServerError, Body: "empty removal batch"}
 	}
 	if dataSet.removals == nil {
 		dataSet.removals = make(map[string]struct{})
@@ -923,7 +923,7 @@ func (m *MemoryFilecoin) DeletionStates(ctx context.Context, dataSetID sdktypes.
 		dataSet.removalsObserved = false
 		m.epoch++
 	}
-	state := synapse.CleanupPiecesState{Pieces: make(map[string]synapse.CleanupPieceStatus, len(pieceIDs)), BlockNumber: uint64(m.epoch), VerifierVersion: "3.5.0"}
+	state := synapse.CleanupPiecesState{Pieces: make(map[string]synapse.CleanupPieceStatus, len(pieceIDs)), BlockNumber: uint64(m.epoch), VerifierVersion: "3.6.0"}
 	if dataSet != nil {
 		state.QueueLength = len(dataSet.removals)
 		dataSet.removalsObserved = len(dataSet.removals) != 0

@@ -213,6 +213,10 @@ func TestRemovalSendLedgerPreservesEvidenceAndAuthorization(t *testing.T) {
 	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrNoRemovalRoom) {
 		t.Fatalf("capacity = %v", err)
 	}
+	admit.QueueLength = 2001
+	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrNoRemovalRoom) {
+		t.Fatalf("queue over the limit = %v", err)
+	}
 	admit.QueueLength = 0
 	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); err != nil {
 		t.Fatal(err)

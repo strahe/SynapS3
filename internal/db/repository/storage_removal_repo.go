@@ -374,7 +374,7 @@ func (r *BunStorageRemovalRepo) MarkMemberFailed(ctx context.Context, input Remo
 }
 
 func (r *BunStorageRemovalRepo) AdmitRemovalSend(ctx context.Context, input AdmitRemovalSendInput) error {
-	if input.SendNo <= 0 || len(input.CopyIDs) == 0 || input.QueueLength < 0 || input.QueueLength > storageremoval.MaxEnqueuedRemovals || input.SnapshotBlock > math.MaxInt64 {
+	if input.SendNo <= 0 || len(input.CopyIDs) == 0 || input.QueueLength < 0 || input.SnapshotBlock > math.MaxInt64 {
 		return ErrInvalidInput
 	}
 	return r.owned(ctx, input.RequestID, input.TaskID, []storageremoval.RequestStatus{storageremoval.RequestStatusReady, storageremoval.RequestStatusSubmitted}, func(db bun.IDB, request *storageremoval.Request, members []model.StorageCleanupCopy) error {

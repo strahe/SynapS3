@@ -1,6 +1,7 @@
 package storageremoval
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -41,7 +42,14 @@ func TestRetryObservation(t *testing.T) {
 	if !ConfirmationTimeoutStart(first, retry).Equal(retry) {
 		t.Fatal("successor inherited an expired confirmation deadline")
 	}
-	if !AutoResendSupported("3.5.0") || AutoResendSupported("3.6.0") {
-		t.Fatal("unverified protocol version admitted")
+	for _, version := range []string{"3.5.0", "3.6.0"} {
+		if err := CheckVerifier(version); err != nil {
+			t.Fatalf("verified protocol version %s refused: %v", version, err)
+		}
+	}
+	for _, version := range []string{"3.4.0", "", "9.9.9"} {
+		if err := CheckVerifier(version); !errors.Is(err, ErrVerifierUnverified) {
+			t.Fatalf("unverified protocol version %q admitted: %v", version, err)
+		}
 	}
 }

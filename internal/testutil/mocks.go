@@ -46,7 +46,7 @@ func (m *MockStorageClient) DeletionStates(ctx context.Context, dataSetID sdktyp
 	if m.DeletionStatesFunc != nil {
 		return m.DeletionStatesFunc(ctx, dataSetID, pieceIDs)
 	}
-	result := synapse.CleanupPiecesState{Pieces: make(map[string]synapse.CleanupPieceStatus), VerifierVersion: "3.5.0"}
+	result := synapse.CleanupPiecesState{Pieces: make(map[string]synapse.CleanupPieceStatus), VerifierVersion: "3.6.0"}
 	for _, id := range pieceIDs {
 		if m.DeletionStateFunc == nil {
 			return result, errors.New("MockStorageClient.DeletionStates was not configured")
