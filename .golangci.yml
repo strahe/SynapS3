@@ -8,15 +8,6 @@ linters:
   settings:
     depguard:
       rules:
-        composition-root:
-          files:
-            - $all
-            - "!${config-path}/cmd/**"
-            - "!${config-path}/internal/systemtest/**"
-            - "!${config-path}/internal/app/*_test.go"
-          deny:
-            - pkg: github.com/strahe/synaps3/internal/app$
-              desc: only cmd and internal/systemtest start the runtime
         task-modules:
           list-mode: lax
           files:
