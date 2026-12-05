@@ -176,7 +176,7 @@ func TestRemovalReferenceChecksAreBatched(t *testing.T) {
 				}
 			}
 			version := reference(count)
-			admit := repository.AdmitRemovalSendInput{RequestID: request.RequestID, TaskID: *request.TaskID, SendNo: 1, CopyIDs: copyIDs, SnapshotBlock: 100}
+			admit := repository.AdmitRemovalSendInput{RequestID: request.RequestID, TaskID: *request.TaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: copyIDs, SnapshotBlock: 100}
 			if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrConflict) {
 				t.Fatalf("referenced member admitted: %v", err)
 			}
@@ -209,13 +209,17 @@ func TestRemovalSendLedgerPreservesEvidenceAndAuthorization(t *testing.T) {
 	if err := f.repos.StorageRemoval.SealRemovalRequest(t.Context(), repository.SealRemovalInput{RequestID: id, TaskID: taskID, MaxPieces: 3}); err != nil {
 		t.Fatal(err)
 	}
-	admit := repository.AdmitRemovalSendInput{RequestID: id, TaskID: taskID, SendNo: 1, CopyIDs: []int64{f.rows[0].ID, f.rows[1].ID}, AttemptedAt: time.Now(), QueueLength: 1999, SnapshotBlock: 10}
+	admit := repository.AdmitRemovalSendInput{RequestID: id, TaskID: taskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[0].ID, f.rows[1].ID}, AttemptedAt: time.Now(), QueueLength: 1999, SnapshotBlock: 10}
 	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrNoRemovalRoom) {
 		t.Fatalf("capacity = %v", err)
 	}
-	admit.QueueLength = 0
+	admit.VerifierVersion = "9.9.9"
+	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrInvalidInput) {
+		t.Fatalf("unverified release admitted: %v", err)
+	}
+	admit.VerifierVersion, admit.QueueLength = "3.6.0", 2001
 	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); err != nil {
-		t.Fatal(err)
+		t.Fatalf("release without a queue limit refused: %v", err)
 	}
 	evidence := repository.RemovalSendEvidenceInput{RequestID: id, TaskID: taskID, SendNo: 1, Message: "provider refused"}
 	if err := f.repos.StorageRemoval.RecordSendRefused(t.Context(), evidence); err != nil {
@@ -261,13 +265,13 @@ func TestRemovalCapacityCountsBatchesQueuedAfterSnapshot(t *testing.T) {
 	if err := f.repos.StorageRemoval.SealRemovalRequest(t.Context(), repository.SealRemovalInput{RequestID: second.RequestID, TaskID: *second.TaskID, MaxPieces: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: first.RequestID, TaskID: *first.TaskID, SendNo: 1, CopyIDs: []int64{f.rows[0].ID}, SnapshotBlock: 100}); err != nil {
+	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: first.RequestID, TaskID: *first.TaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[0].ID}, SnapshotBlock: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.repos.StorageRemoval.MarkRemovalQueued(t.Context(), repository.RemovalQueuedInput{RequestID: first.RequestID, TaskID: *first.TaskID, QueuedBlock: 101}); err != nil {
 		t.Fatal(err)
 	}
-	admit := repository.AdmitRemovalSendInput{RequestID: second.RequestID, TaskID: *second.TaskID, SendNo: 1, CopyIDs: []int64{f.rows[1].ID}, SnapshotBlock: 100, QueueLength: 1999}
+	admit := repository.AdmitRemovalSendInput{RequestID: second.RequestID, TaskID: *second.TaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[1].ID}, SnapshotBlock: 100, QueueLength: 1999}
 	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrNoRemovalRoom) {
 		t.Fatalf("newly queued reservation lost: %v", err)
 	}
@@ -299,7 +303,7 @@ func TestRemovalCapacityRetainsUnresolvedSendMembers(t *testing.T) {
 			if err := f.repos.StorageRemoval.SealRemovalRequest(t.Context(), repository.SealRemovalInput{RequestID: second.RequestID, TaskID: *second.TaskID, MaxPieces: 1}); err != nil {
 				t.Fatal(err)
 			}
-			admit := repository.AdmitRemovalSendInput{RequestID: first.RequestID, TaskID: *first.TaskID, SendNo: 1, CopyIDs: []int64{f.rows[0].ID, f.rows[1].ID, f.rows[2].ID}, SnapshotBlock: 100}
+			admit := repository.AdmitRemovalSendInput{RequestID: first.RequestID, TaskID: *first.TaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[0].ID, f.rows[1].ID, f.rows[2].ID}, SnapshotBlock: 100}
 			if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); err != nil {
 				t.Fatal(err)
 			}
@@ -324,7 +328,7 @@ func TestRemovalCapacityRetainsUnresolvedSendMembers(t *testing.T) {
 			if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); err != nil {
 				t.Fatalf("overlapping resend reserves itself twice: %v", err)
 			}
-			admit = repository.AdmitRemovalSendInput{RequestID: second.RequestID, TaskID: *second.TaskID, SendNo: 1, CopyIDs: []int64{f.rows[3].ID}, SnapshotBlock: 100, QueueLength: 2000 - tc.reserved}
+			admit = repository.AdmitRemovalSendInput{RequestID: second.RequestID, TaskID: *second.TaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[3].ID}, SnapshotBlock: 100, QueueLength: 2000 - tc.reserved}
 			if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); !errors.Is(err, repository.ErrNoRemovalRoom) {
 				t.Fatalf("admission exceeds queue capacity: %v", err)
 			}
@@ -344,7 +348,7 @@ func TestRemovalRefusalCannotReleaseUnresolvedAuthorization(t *testing.T) {
 	if err := f.repos.StorageRemoval.SealRemovalRequest(t.Context(), repository.SealRemovalInput{RequestID: id, TaskID: taskID, MaxPieces: 2}); err != nil {
 		t.Fatal(err)
 	}
-	admit := repository.AdmitRemovalSendInput{RequestID: id, TaskID: taskID, SendNo: 1, CopyIDs: []int64{f.rows[0].ID, f.rows[1].ID}, AttemptedAt: time.Now()}
+	admit := repository.AdmitRemovalSendInput{RequestID: id, TaskID: taskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[0].ID, f.rows[1].ID}, AttemptedAt: time.Now()}
 	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), admit); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +395,7 @@ func TestRemovalConcurrentAdmissionReservesQueueCapacity(t *testing.T) {
 	for i, request := range requests {
 		wg.Go(func() {
 			<-start
-			results <- f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: request.RequestID, TaskID: *request.TaskID, SendNo: 1, CopyIDs: []int64{f.rows[i].ID}, QueueLength: 1999, SnapshotBlock: 100})
+			results <- f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: request.RequestID, TaskID: *request.TaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[i].ID}, QueueLength: 1999, SnapshotBlock: 100})
 		})
 	}
 	close(start)
@@ -473,7 +477,7 @@ func TestRemovalTaskBatchesRemainVisibleAfterRelease(t *testing.T) {
 				t.Fatal(err)
 			}
 			if status == storageremoval.RequestStatusSettled {
-				if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: request.RequestID, TaskID: taskID, SendNo: 1, CopyIDs: []int64{f.rows[0].ID}, AttemptedAt: time.Now()}); err != nil {
+				if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: request.RequestID, TaskID: taskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[0].ID}, AttemptedAt: time.Now()}); err != nil {
 					t.Fatal(err)
 				}
 				if err := f.repos.StorageRemoval.RecordSendSubmission(t.Context(), repository.RemovalSendEvidenceInput{RequestID: request.RequestID, TaskID: taskID, SendNo: 1, TxHash: "preserved-hash"}); err != nil {
@@ -527,7 +531,7 @@ func TestRemovalRetryTransfersOwnershipAndKeepsSendEvidence(t *testing.T) {
 	if err := f.repos.StorageRemoval.SealRemovalRequest(t.Context(), repository.SealRemovalInput{RequestID: id, TaskID: originalTaskID, MaxPieces: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: id, TaskID: originalTaskID, SendNo: 1, CopyIDs: []int64{f.rows[0].ID}, AttemptedAt: time.Now()}); err != nil {
+	if err := f.repos.StorageRemoval.AdmitRemovalSend(t.Context(), repository.AdmitRemovalSendInput{RequestID: id, TaskID: originalTaskID, SendNo: 1, VerifierVersion: "3.5.0", CopyIDs: []int64{f.rows[0].ID}, AttemptedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.repos.StorageRemoval.RecordSendSubmission(t.Context(), repository.RemovalSendEvidenceInput{RequestID: id, TaskID: originalTaskID, SendNo: 1, TxHash: "preserved-hash"}); err != nil {

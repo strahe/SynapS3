@@ -547,7 +547,7 @@ func (h *Handler) send(ctx context.Context, r run) taskengine.Result {
 	var result *sdktypes.WriteResult
 	var sendErr error
 	attempted, err := r.execution.WithCheckpointedEffect(ctx, "removal:"+r.input.RequestID, cp, func(ctx context.Context, repos *repository.Repositories) error {
-		return repos.StorageRemoval.AdmitRemovalSend(ctx, repository.AdmitRemovalSendInput{RequestID: r.input.RequestID, TaskID: r.execution.ID(), SendNo: sendNo, CopyIDs: ids, AttemptedAt: now, QueueLength: r.state.QueueLength, SnapshotBlock: r.state.BlockNumber})
+		return repos.StorageRemoval.AdmitRemovalSend(ctx, repository.AdmitRemovalSendInput{RequestID: r.input.RequestID, TaskID: r.execution.ID(), SendNo: sendNo, CopyIDs: ids, AttemptedAt: now, QueueLength: r.state.QueueLength, VerifierVersion: r.state.VerifierVersion, SnapshotBlock: r.state.BlockNumber})
 	}, func(ctx context.Context) error {
 		result, sendErr = target.DeletePiecesByID(ctx, pieceIDs)
 		return sendErr
@@ -669,6 +669,11 @@ func (h *Handler) refusedMembers(ctx context.Context, r run, ids []int64, pieces
 			return err
 		}
 		return repos.Tasks.WriteCheckpoint(ctx, r.execution.ID(), r.execution.ClaimGeneration(), raw)
+	}
+	// An unverified release must not start a send attempt: keep the lookup
+	// result and let execute stop at the verifier check.
+	if err := storageremoval.CheckVerifier(r.state.VerifierVersion); err != nil {
+		return observe(sendErr, settlement)
 	}
 	return h.retrySend(r, sendErr, settlement)
 }

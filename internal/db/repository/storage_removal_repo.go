@@ -374,7 +374,8 @@ func (r *BunStorageRemovalRepo) MarkMemberFailed(ctx context.Context, input Remo
 }
 
 func (r *BunStorageRemovalRepo) AdmitRemovalSend(ctx context.Context, input AdmitRemovalSendInput) error {
-	if input.SendNo <= 0 || len(input.CopyIDs) == 0 || input.QueueLength < 0 || input.QueueLength > storageremoval.MaxEnqueuedRemovals || input.SnapshotBlock > math.MaxInt64 {
+	queueLimit, err := storageremoval.RemovalQueueLimit(input.VerifierVersion)
+	if err != nil || input.SendNo <= 0 || len(input.CopyIDs) == 0 || input.QueueLength < 0 || queueLimit > 0 && input.QueueLength > queueLimit || input.SnapshotBlock > math.MaxInt64 {
 		return ErrInvalidInput
 	}
 	return r.owned(ctx, input.RequestID, input.TaskID, []storageremoval.RequestStatus{storageremoval.RequestStatusReady, storageremoval.RequestStatusSubmitted}, func(db bun.IDB, request *storageremoval.Request, members []model.StorageCleanupCopy) error {
@@ -421,17 +422,19 @@ func (r *BunStorageRemovalRepo) AdmitRemovalSend(ctx context.Context, input Admi
 				return ErrConflict
 			}
 		}
-		var inFlight int
-		if err := db.NewRaw(`SELECT COUNT(DISTINCT (piece.request_id, piece.cleanup_copy_id))
-			FROM storage_removal_requests AS batch
-			JOIN storage_removal_sends AS send ON send.request_id = batch.request_id AND send.refused_at IS NULL AND send.unsent_at IS NULL AND send.receipt_status IS DISTINCT FROM 0
-			JOIN storage_removal_send_pieces AS piece ON piece.request_id = batch.request_id AND piece.send_no = send.send_no
-			WHERE batch.storage_data_set_id = ? AND batch.request_id <> ?
-			AND (batch.status = 'submitted' OR (batch.status = 'queued' AND batch.queued_block > ?))`, request.StorageDataSetID, request.RequestID, int64(input.SnapshotBlock)).Scan(ctx, &inFlight); err != nil {
-			return err
-		}
-		if input.QueueLength+inFlight+len(selected) > storageremoval.MaxEnqueuedRemovals {
-			return ErrNoRemovalRoom
+		if queueLimit > 0 {
+			var inFlight int
+			if err := db.NewRaw(`SELECT COUNT(DISTINCT (piece.request_id, piece.cleanup_copy_id))
+				FROM storage_removal_requests AS batch
+				JOIN storage_removal_sends AS send ON send.request_id = batch.request_id AND send.refused_at IS NULL AND send.unsent_at IS NULL AND send.receipt_status IS DISTINCT FROM 0
+				JOIN storage_removal_send_pieces AS piece ON piece.request_id = batch.request_id AND piece.send_no = send.send_no
+				WHERE batch.storage_data_set_id = ? AND batch.request_id <> ?
+				AND (batch.status = 'submitted' OR (batch.status = 'queued' AND batch.queued_block > ?))`, request.StorageDataSetID, request.RequestID, int64(input.SnapshotBlock)).Scan(ctx, &inFlight); err != nil {
+				return err
+			}
+			if input.QueueLength+inFlight+len(selected) > queueLimit {
+				return ErrNoRemovalRoom
+			}
 		}
 		now := removalTime(input.AttemptedAt)
 		send := &storageremoval.Send{RequestID: input.RequestID, SendNo: input.SendNo, TaskID: &input.TaskID, AttemptedAt: &now, CreatedAt: now, UpdatedAt: now}

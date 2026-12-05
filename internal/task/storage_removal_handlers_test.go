@@ -659,6 +659,53 @@ func TestRemovalUnverifiedVerifierBlocksOnlyNewSends(t *testing.T) {
 	}
 }
 
+func TestRemovalRefusalLookupKeepsAttemptUnderUnverifiedVerifier(t *testing.T) {
+	var unverified atomic.Bool
+	var calls, lookups atomic.Int64
+	f := newRemovalFixture(t, 2, func(options *handlerRuntimeOptions) {
+		options.storage.DeletionStatesFunc = func(_ context.Context, _ sdktypes.BigInt, ids []sdktypes.BigInt) (synapse.CleanupPiecesState, error) {
+			version := "3.6.0"
+			if unverified.Load() {
+				version = "9.9.9"
+			}
+			pieces := make(map[string]synapse.CleanupPieceStatus)
+			for _, id := range ids {
+				pieces[id.String()] = synapse.CleanupPiecePresent
+			}
+			return synapse.CleanupPiecesState{Pieces: pieces, BlockNumber: 100, VerifierVersion: version}, nil
+		}
+		options.storage.OpenCleanupContextFunc = func(context.Context, sdktypes.BigInt, storage.NewDataSetContextOptions) (synapse.CleanupContext, error) {
+			return testCleanupContext{deletePieces: func(context.Context, []sdktypes.BigInt) (*sdktypes.WriteResult, error) {
+				calls.Add(1)
+				return nil, &pdp.HTTPError{StatusCode: 404, Body: "piece missing"}
+			}}, nil
+		}
+		options.storage.ProviderPiecesKnownFunc = func(_ context.Context, _ string, _ sdktypes.BigInt, ids []sdktypes.BigInt) (synapse.ProviderPiecesState, error) {
+			if lookups.Add(1) == 1 {
+				return synapse.ProviderPiecesState{}, context.DeadlineExceeded
+			}
+			return synapse.ProviderPiecesState{Known: ids[:1], Unknown: ids[1:]}, nil
+		}
+		options.storage.OpenProviderTargetFunc = func(context.Context, sdktypes.BigInt, storage.NewProviderContextOptions) (synapse.ProviderTarget, error) {
+			return &testutil.MockStorageTarget{ServiceURLValue: "https://provider.example"}, nil
+		}
+	})
+	f.send(t)
+	unverified.Store(true)
+	f.step(t, model.TaskStatusPending)
+	if lookups.Load() != 2 || f.row.RetryCount != 0 {
+		t.Fatalf("piece lookup under an unverified release spent an attempt: task=%#v lookups=%d", f.row, lookups.Load())
+	}
+	f.step(t, model.TaskStatusFailed)
+	if f.row.FailureReason == nil || *f.row.FailureReason != "removal_verifier_unsupported" || f.row.RetryCount != 0 || calls.Load() != 1 {
+		t.Fatalf("unverified release after a refused send = %#v, sends=%d", f.row, calls.Load())
+	}
+	var missing model.StorageCleanupCopy
+	if err := f.runtime.db.NewSelect().Model(&missing).Where("id = ?", f.members[1].ID).Scan(t.Context()); err != nil || missing.Status != model.StorageCleanupCopyStatusFailed {
+		t.Fatalf("piece lookup result was not kept: %#v, %v", missing, err)
+	}
+}
+
 func TestRemovalRevertedReceiptRequiresManualRetryWithPreservedEvidence(t *testing.T) {
 	for _, outcome := range []string{"accepted", "unsent"} {
 		t.Run(outcome, func(t *testing.T) {

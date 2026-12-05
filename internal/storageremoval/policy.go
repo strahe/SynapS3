@@ -8,20 +8,27 @@ import (
 	"time"
 )
 
-const MaxEnqueuedRemovals = 2000
-
-// verifiedVerifiers lists the PDPVerifier releases whose removal scheduling
-// and deletion evidence SynapS3 relies on.
-var verifiedVerifiers = []string{"3.5.0", "3.6.0"}
+// verifiedVerifiers maps each PDPVerifier release whose removal scheduling and
+// deletion evidence SynapS3 relies on to its limit on removals queued in one
+// data set; 0 means the release has no limit.
+var verifiedVerifiers = map[string]int{"3.5.0": 2000, "3.6.0": 0}
 
 var ErrVerifierUnverified = errors.New("this SynapS3 version does not support PDPVerifier contract version")
 
 // CheckVerifier returns nil for a verified PDPVerifier release.
 func CheckVerifier(version string) error {
-	if slices.Contains(verifiedVerifiers, strings.TrimSpace(version)) {
-		return nil
+	_, err := RemovalQueueLimit(version)
+	return err
+}
+
+// RemovalQueueLimit returns a verified release's limit on removals queued in
+// one data set; 0 means no limit.
+func RemovalQueueLimit(version string) (int, error) {
+	limit, ok := verifiedVerifiers[strings.TrimSpace(version)]
+	if !ok {
+		return 0, fmt.Errorf("%w %q; update SynapS3", ErrVerifierUnverified, version)
 	}
-	return fmt.Errorf("%w %q; update SynapS3", ErrVerifierUnverified, version)
+	return limit, nil
 }
 
 // NextSendSet rejects members outside an exposed authorization's exact set.

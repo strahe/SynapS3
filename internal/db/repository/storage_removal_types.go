@@ -45,13 +45,14 @@ type RemovalMembersInput struct {
 }
 
 type AdmitRemovalSendInput struct {
-	RequestID     string
-	TaskID        int64
-	SendNo        int
-	CopyIDs       []int64
-	AttemptedAt   time.Time
-	QueueLength   int
-	SnapshotBlock uint64
+	RequestID       string
+	TaskID          int64
+	SendNo          int
+	CopyIDs         []int64
+	AttemptedAt     time.Time
+	QueueLength     int
+	VerifierVersion string
+	SnapshotBlock   uint64
 }
 
 type RemovalSendEvidenceInput struct {
