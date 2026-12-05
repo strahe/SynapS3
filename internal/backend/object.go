@@ -1548,6 +1548,4 @@ func (b *SynapseBackend) DiscardOrphanedContents(ctx context.Context, createdBef
 	}
 }
 
-// Ensure Body is consumed for PutObject, as it might come from
-// a streaming source. This is a no-op helper.
 var _ io.Reader = (*io.LimitedReader)(nil)

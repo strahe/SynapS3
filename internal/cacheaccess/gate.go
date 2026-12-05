@@ -15,7 +15,7 @@ import (
 const (
 	gateShardCount       = 256
 	gateCapacity   int64 = 1<<63 - 1
-	// DeletionWaitLimit bounds exclusive cache permit acquisition.
+	// DeletionWaitLimit bounds how long GuardDeletion waits for its permit.
 	DeletionWaitLimit = 30 * time.Second
 )
 
@@ -41,6 +41,7 @@ type gateShard struct {
 
 // Gate serializes cache opens and commits with physical deletion for the same
 // content cache key. Idle entries are removed as soon as their last user exits.
+// A caller holding both takes the upload permit before the content permit.
 type Gate struct {
 	shards [gateShardCount]gateShard
 }
@@ -89,7 +90,7 @@ func (g *Gate) TryHoldRead(cacheKey string) (func(), bool) {
 	return g.tryHold(cacheKey, 1)
 }
 
-// HoldUpload serializes publication and completion of one multipart upload.
+// HoldUpload serializes requests that change one multipart upload.
 func (g *Gate) HoldUpload(ctx context.Context, uploadID string) (func(), error) {
 	return g.hold(ctx, "multipart:"+uploadID, gateCapacity)
 }

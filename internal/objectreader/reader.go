@@ -416,6 +416,8 @@ func (r *Reader) reconcileCacheMiss(ctx context.Context, bucketName string, vers
 	})
 }
 
+// openCached does not verify the cached bytes. Opening a file whose residency
+// is unrecorded records it, so local maintenance skips verifying it.
 func (r *Reader) openCached(
 	ctx context.Context,
 	bucketName string,

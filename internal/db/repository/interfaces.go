@@ -201,8 +201,8 @@ type ObjectRepository interface {
 	// RecordContentCacheAccess advances LRU recency for one content payload
 	// without changing whether its bytes are present.
 	RecordContentCacheAccess(ctx context.Context, contentID int64, accessedAt time.Time) error
-	// RecordContentCacheCommit marks a newly written cache file present and
-	// advances its recency in the same write.
+	// RecordContentCacheCommit marks a cache file present and advances its
+	// recency in the same write.
 	RecordContentCacheCommit(ctx context.Context, contentID int64, accessedAt time.Time) error
 	// CountByState returns object counts grouped by state.
 	CountByState(ctx context.Context) ([]ObjectStateCount, error)

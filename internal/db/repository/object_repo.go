@@ -838,8 +838,6 @@ func (r *BunObjectRepo) RecordContentCacheAccess(ctx context.Context, contentID 
 	return r.recordContentCacheAccess(ctx, contentID, accessedAt, false)
 }
 
-// RecordContentCacheCommit marks a freshly written cache file present and
-// advances its recency in the same write.
 func (r *BunObjectRepo) RecordContentCacheCommit(ctx context.Context, contentID int64, accessedAt time.Time) error {
 	return r.recordContentCacheAccess(ctx, contentID, accessedAt, true)
 }

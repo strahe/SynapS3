@@ -214,6 +214,7 @@ func (b *SynapseBackend) UploadPartCopy(ctx context.Context, input *s3.UploadPar
 	}
 
 	defer func() { _ = staged.Rollback() }()
+	// Release the source's read permit before publishPart takes the upload permit.
 	if err := srcResult.Body.Close(); err != nil {
 		return s3response.CopyPartResult{}, err
 	}
