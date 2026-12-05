@@ -1,0 +1,24 @@
+name: Bug report
+description: Report something that doesn't work as expected
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: SynapS3 version
+      description: Output of `synaps3 version`
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include the Filecoin network, and for an S3 request, the S3 client and command.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Logs or error output
+      description: Remove private keys, S3 secret keys, and other secrets first.
+      render: text
