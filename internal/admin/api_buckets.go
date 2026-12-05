@@ -1572,17 +1572,8 @@ func (s *Server) handleAPIBucketObjectDeletions(w http.ResponseWriter, r *http.R
 			offset = n
 		}
 	}
-	var deletions []model.ObjectDeletion
-	q := s.db.NewSelect().
-		Model(&deletions).
-		Where("bucket_id = ?", bucket.ID).
-		OrderExpr("deleted_at DESC, id DESC").
-		Limit(int64(limit)).
-		Offset(int64(offset))
-	if key := r.URL.Query().Get("key"); key != "" {
-		q = q.Where("key = ?", key)
-	}
-	if err := q.Scan(ctx); err != nil {
+	deletions, err := s.repos.Objects.ListDeletionsByBucket(ctx, bucket.ID, r.URL.Query().Get("key"), limit, offset)
+	if err != nil {
 		s.logger.Error("api: failed to list object deletions", "error", err, "bucket", bucketName)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return

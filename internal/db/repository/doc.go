@@ -1,6 +1,6 @@
-// Package repository is the runtime SQL boundary: runtime SQL belongs here;
-// database setup and migrations stay in internal/db. Writes that must be
-// atomic across repositories go through [Repositories.WithTx].
+// Package repository holds all runtime SQL; database setup and migrations
+// stay in internal/db. Writes that must be atomic across repositories go
+// through [Repositories.WithTx].
 //
 // Take row write locks with SELECT ... FOR NO KEY UPDATE, locking several rows
 // in key order in one statement. Use FOR UPDATE only to block new rows that

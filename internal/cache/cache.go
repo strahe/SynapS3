@@ -26,8 +26,7 @@ type ObjectInfo struct {
 }
 
 // StagedObject represents a cached file that has been written to a temp location
-// but not yet committed to the final cache path. This enables atomic "write then
-// commit" workflows.
+// but not yet committed to the final cache path.
 type StagedObject struct {
 	Info     *ObjectInfo
 	commit   func() error
@@ -112,10 +111,10 @@ type Cache interface {
 
 	// AssemblePartsStaged concatenates the specified parts in order into a
 	// staged file next to bucket/key, plus the ordered list of individual part
-	// MD5 hex digests. The caller names the final
-	// destination through Commit or CommitAs once the assembled checksum has
-	// resolved a content row. The part files are NOT deleted; call DeleteUpload.
-	// Capacity for the assembled size is held before assembly starts.
+	// MD5 hex digests. The caller names the final destination through Commit or
+	// CommitAs once the assembled checksum has resolved a content row. The part
+	// files are NOT deleted; call DeleteUpload. Capacity for the assembled size
+	// is held before assembly starts.
 	AssemblePartsStaged(ctx context.Context, bucket, key, uploadID string, partNumbers []int) (*StagedObject, []string, error)
 
 	// DeleteUpload removes all part files for the given upload ID.

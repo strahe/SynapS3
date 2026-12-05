@@ -826,6 +826,23 @@ func (r *BunObjectRepo) ListRecoverableDeleteMarkers(ctx context.Context, bucket
 	return items, nil
 }
 
+func (r *BunObjectRepo) ListDeletionsByBucket(ctx context.Context, bucketID int64, key string, limit, offset int) ([]model.ObjectDeletion, error) {
+	var deletions []model.ObjectDeletion
+	q := r.db.NewSelect().
+		Model(&deletions).
+		Where("bucket_id = ?", bucketID).
+		OrderExpr("deleted_at DESC, id DESC").
+		Limit(int64(limit)).
+		Offset(int64(offset))
+	if key != "" {
+		q = q.Where("key = ?", key)
+	}
+	if err := q.Scan(ctx); err != nil {
+		return nil, fmt.Errorf("listing object deletions: %w", err)
+	}
+	return deletions, nil
+}
+
 func (r *BunObjectRepo) SetVersionCachePresence(ctx context.Context, versionID string, inCache bool) error {
 	return r.runMaybeTx(ctx, func(db bun.IDB) error {
 		return setVersionCachePresence(ctx, db, versionID, inCache)

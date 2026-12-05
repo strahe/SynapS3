@@ -15,8 +15,8 @@ type Message interface {
 }
 
 // MessageHandler uses only the sender's transaction: no network calls or
-// in-memory changes. It must be safe to run again after a rollback; its error
-// rolls back the sender's transaction.
+// in-memory changes. It must be safe to run again after a rollback. Its error
+// is returned to the sender, which must return it to roll back its transaction.
 type MessageHandler func(context.Context, *repository.Repositories, Message) error
 
 type messageMode uint8

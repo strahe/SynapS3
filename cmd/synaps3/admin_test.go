@@ -627,6 +627,9 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 			"Restart required: no",
 			"Server",
 			"Filecoin",
+			"filecoin.observability.interval",
+			"filecoin.observability.timeout",
+			"filecoin.observability.concurrency",
 			"Cache",
 			"100.00 GiB",
 			"cache.lru_high_watermark_percent",
@@ -662,8 +665,11 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 			}
 		}
 		for field, want := range map[string]any{
-			"worker.tasks.removal_max_pieces": 100,
-			"worker.tasks.removal_max_wait":   "30m0s",
+			"worker.tasks.removal_max_pieces":    100,
+			"worker.tasks.removal_max_wait":      "30m0s",
+			"filecoin.observability.interval":    "5m0s",
+			"filecoin.observability.timeout":     "5s",
+			"filecoin.observability.concurrency": 8,
 		} {
 			value, err := adminSettingsFieldValue(settings, field)
 			if err != nil || value != want {
@@ -804,6 +810,16 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 				if filecoin["with_cdn"] != true {
 					t.Fatalf("filecoin.with_cdn = %#v, want true", filecoin["with_cdn"])
 				}
+				observability := filecoin["observability"].(map[string]any)
+				if observability["interval"] != "10m" {
+					t.Fatalf("filecoin.observability.interval = %#v, want 10m", observability["interval"])
+				}
+				if observability["timeout"] != "10s" {
+					t.Fatalf("filecoin.observability.timeout = %#v, want 10s", observability["timeout"])
+				}
+				if observability["concurrency"] != float64(4) {
+					t.Fatalf("filecoin.observability.concurrency = %#v, want 4", observability["concurrency"])
+				}
 				logging := body["logging"].(map[string]any)
 				if logging["level"] != "debug" {
 					t.Fatalf("logging.level = %#v, want debug", logging["level"])
@@ -828,7 +844,9 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 			"cache.lru_low_watermark_percent=70", "worker.tasks.poll_interval=9s",
 			"worker.tasks.upload_concurrency=6",
 			"worker.tasks.removal_max_pieces=150", "worker.tasks.removal_max_wait=10m",
-			"filecoin.with_cdn=true", "logging.level=debug",
+			"filecoin.with_cdn=true", "filecoin.observability.interval=10m",
+			"filecoin.observability.timeout=10s", "filecoin.observability.concurrency=4",
+			"logging.level=debug",
 			"logging.s3_access.enabled=false", "logging.s3_access.level=debug",
 		})
 		if err != nil {
@@ -1171,6 +1189,11 @@ func adminTestSettings(network string, allowPrivate bool) map[string]any {
 				"with_cdn":               false,
 				"allow_private_networks": allowPrivate,
 				"default_copies":         3,
+				"observability": map[string]any{
+					"interval":    "5m0s",
+					"timeout":     "5s",
+					"concurrency": 8,
+				},
 			},
 			"cache": map[string]any{
 				"dir":                        "/tmp/cache",

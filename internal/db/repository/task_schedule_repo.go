@@ -25,7 +25,7 @@ func (r *BunTaskScheduleRepo) Ensure(ctx context.Context, key string, nextRunAt 
 func (r *BunTaskScheduleRepo) GetForUpdate(ctx context.Context, key string) (*model.TaskSchedule, error) {
 	row := new(model.TaskSchedule)
 	q := r.db.NewSelect().Model(row).Where("key = ?", key)
-	q.For("UPDATE")
+	q.For("NO KEY UPDATE")
 	if err := q.Scan(ctx); errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {

@@ -927,11 +927,18 @@ type adminSettingsFilecoinConfig struct {
 	DefaultCopies        int                                `json:"default_copies"`
 	AnchorProviderTier   string                             `json:"anchor_provider_tier"`
 	UploadSpeedTest      adminSettingsUploadSpeedTestConfig `json:"upload_speed_test"`
+	Observability        adminSettingsObservabilityConfig   `json:"observability"`
 }
 
 type adminSettingsUploadSpeedTestConfig struct {
 	AutoScope      string `json:"auto_scope"`
 	RetestInterval string `json:"retest_interval"`
+}
+
+type adminSettingsObservabilityConfig struct {
+	Interval    string `json:"interval"`
+	Timeout     string `json:"timeout"`
+	Concurrency int    `json:"concurrency"`
 }
 
 type adminSettingsCacheConfig struct {
@@ -1052,6 +1059,9 @@ var adminEditableSettings = map[string]adminSettingSpec{
 	"filecoin.anchor_provider_tier":              {path: []string{"filecoin", "anchor_provider_tier"}, kind: adminSettingString},
 	"filecoin.upload_speed_test.auto_scope":      {path: []string{"filecoin", "upload_speed_test", "auto_scope"}, kind: adminSettingString},
 	"filecoin.upload_speed_test.retest_interval": {path: []string{"filecoin", "upload_speed_test", "retest_interval"}, kind: adminSettingString},
+	"filecoin.observability.interval":            {path: []string{"filecoin", "observability", "interval"}, kind: adminSettingString},
+	"filecoin.observability.timeout":             {path: []string{"filecoin", "observability", "timeout"}, kind: adminSettingString},
+	"filecoin.observability.concurrency":         {path: []string{"filecoin", "observability", "concurrency"}, kind: adminSettingInt},
 	"filecoin.default_copies":                    {path: []string{"filecoin", "default_copies"}, kind: adminSettingInt},
 	"cache.dir":                                  {path: []string{"cache", "dir"}, kind: adminSettingString},
 	"cache.max_size_gb":                          {path: []string{"cache", "max_size_gb"}, kind: adminSettingInt},
@@ -1433,6 +1443,9 @@ func writeAdminSettingsSummary(w io.Writer, settings adminSettingsResponse) erro
 				{Name: "filecoin.anchor_provider_tier", Value: settings.Config.Filecoin.AnchorProviderTier},
 				{Name: "filecoin.upload_speed_test.auto_scope", Value: settings.Config.Filecoin.UploadSpeedTest.AutoScope},
 				{Name: "filecoin.upload_speed_test.retest_interval", Value: settings.Config.Filecoin.UploadSpeedTest.RetestInterval},
+				{Name: "filecoin.observability.interval", Value: settings.Config.Filecoin.Observability.Interval},
+				{Name: "filecoin.observability.timeout", Value: settings.Config.Filecoin.Observability.Timeout},
+				{Name: "filecoin.observability.concurrency", Value: strconv.Itoa(settings.Config.Filecoin.Observability.Concurrency)},
 				{Name: "filecoin.default_copies", Value: strconv.Itoa(settings.Config.Filecoin.DefaultCopies)},
 			},
 		},

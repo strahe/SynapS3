@@ -28,7 +28,7 @@ func UploadProgressPercent(uploaded, total int64) *int {
 }
 
 // StorageDataSetStatus has no failed value: a failed creation is recorded by
-// its ensure task and the generation's LastError.
+// its ensure task.
 type StorageDataSetStatus string
 
 const (

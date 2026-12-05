@@ -197,6 +197,9 @@ type ObjectRepository interface {
 	ListVersionsByBucketAtOrAfter(ctx context.Context, bucketID int64, prefix, fromKey string, maxKeys int) ([]ObjectVersionListItem, error)
 	ListVersionsByKey(ctx context.Context, bucketID int64, key, afterVersionID string, maxKeys int) ([]ObjectVersionListItem, error)
 	ListRecoverableDeleteMarkers(ctx context.Context, bucketID int64, prefix, afterKey string, maxKeys int) ([]RecoverableDeleteMarker, error)
+	// ListDeletionsByBucket returns deletion tombstones newest first; a
+	// non-empty key restricts them to that key.
+	ListDeletionsByBucket(ctx context.Context, bucketID int64, key string, limit, offset int) ([]model.ObjectDeletion, error)
 	SetVersionCachePresence(ctx context.Context, versionID string, inCache bool) error
 	// RecordContentCacheAccess advances LRU recency for one content payload
 	// without changing whether its bytes are present.

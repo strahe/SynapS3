@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -1547,5 +1546,3 @@ func (b *SynapseBackend) DiscardOrphanedContents(ctx context.Context, createdBef
 		}
 	}
 }
-
-var _ io.Reader = (*io.LimitedReader)(nil)

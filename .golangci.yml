@@ -11,15 +11,16 @@ linters:
         composition-root:
           files:
             - $all
-            - "!**/cmd/**"
-            - "!**/internal/systemtest/**"
+            - "!${config-path}/cmd/**"
+            - "!${config-path}/internal/systemtest/**"
+            - "!${config-path}/internal/app/*_test.go"
           deny:
             - pkg: github.com/strahe/synaps3/internal/app$
-              desc: only cmd starts the runtime
+              desc: only cmd and internal/systemtest start the runtime
         task-modules:
           list-mode: lax
           files:
-            - "**/internal/task/*/**"
+            - "${config-path}/internal/task/*/**"
           allow:
             - github.com/strahe/synaps3/internal/task/binding$
           deny:
