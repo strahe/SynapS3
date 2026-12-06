@@ -91,7 +91,7 @@ synaps3 admin task retry 42
 
 | 操作 | 恢复方式 |
 | --- | --- |
-| **Create data set** | **Retry** 会继续使用同一个存储提供方。要改用其他存储提供方，打开存储桶的 **Storage** 标签页替换存储提供方。 |
+| **Create data set** | 存储提供方拒绝请求时，任务立即失败。如果还没有对象等待写入该副本，且该副本不在存储提供方替换中，SynapS3 会自行把它换到另一个可用的存储提供方，并在 24 小时内的自动选择中跳过拒绝的那个。其他情况下，**Retry** 会继续使用同一个存储提供方。要改用其他存储提供方，打开存储桶的 **Storage** 标签页替换存储提供方。 |
 | **Upload data** | **Retry** 先检查存储提供方是否已有该数据，缺失时才重新上传。 |
 | **Replace provider** | 在存储桶的 **Storage** 标签页恢复。 |
 | **Commit batch** | 恢复依赖后点击 **Retry**。SynapS3 会先查询链上状态再重新提交批次。`synaps3 admin storage-confirmation list` 列出需要处理的批次。 |

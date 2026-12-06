@@ -113,7 +113,16 @@ export function ProviderSelect({ id, candidates, value, onInspect, disabled }: P
                     </span>
                   )}
                   {(disabledReason || note) && (
-                    <span className="block truncate text-xs text-muted-foreground">{disabledReason ?? note}</span>
+                    <span
+                      className={cn(
+                        'block truncate text-xs',
+                        !disabledReason && candidate.creation_refused_at
+                          ? 'text-status-warning'
+                          : 'text-muted-foreground'
+                      )}
+                    >
+                      {disabledReason ?? note}
+                    </span>
                   )}
                 </span>
               </button>

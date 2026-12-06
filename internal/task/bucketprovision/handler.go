@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,6 +111,15 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 		if err != nil {
 			return retryTask(err, "dataset_bindings_load_failed")
 		}
+		refused, err := h.deps.Repositories.Contents.ListReleasableRefusedDataSets(ctx, bucket.ID)
+		if err != nil {
+			return retryTask(err, "dataset_bindings_load_failed")
+		}
+		refused = slices.DeleteFunc(refused, func(binding model.StorageDataSet) bool { return binding.CopyIndex >= required })
+		refusedSlots := make(map[int]int64, len(refused))
+		for i := range refused {
+			refusedSlots[refused[i].CopyIndex] = refused[i].ID
+		}
 		// A generation that ended gives up its slot, so only live generations
 		// reach the body of this loop and provisioning always has a next move.
 		ready := 0
@@ -117,7 +127,7 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 		allPendingWorkBound := true
 		for i := range bindings {
 			binding := &bindings[i]
-			if !binding.IsCurrent || binding.CopyIndex >= required {
+			if !binding.IsCurrent || binding.CopyIndex >= required || refusedSlots[binding.CopyIndex] == binding.ID {
 				continue
 			}
 			covered++
@@ -142,7 +152,7 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 			return taskengine.Wait(model.TaskResumeModeExecute, "storage_service", "Preparing bucket storage", nil)
 		}
 
-		selected, err := h.deps.Selector.SelectBucketBindings(ctx, bucket, required)
+		selected, err := h.deps.Selector.SelectProvisionBindings(ctx, bucket, required, refused)
 		if err != nil {
 			if bindingtask.SelectionNeedsWait(err) {
 				reason, message := bindingtask.SelectionWait(err)
@@ -198,6 +208,13 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 			// sets are locked, so the bucket is locked first here too.
 			if err := repos.Buckets.LockByID(ctx, bucket.ID); err != nil {
 				return err
+			}
+			for i := range plan {
+				if id, ok := refusedSlots[plan[i].CopyIndex]; ok {
+					if err := repos.Contents.ReleaseRefusedDataSetSlot(ctx, id); err != nil {
+						return err
+					}
+				}
 			}
 			if err := bindingtask.ValidateSelection(ctx, repos, bucket.ID, plan); err != nil {
 				return err

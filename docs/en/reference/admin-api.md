@@ -156,7 +156,7 @@ The speed test summary returns `auto_scope`, `trusted` and `other` counts (`tota
 - Both modes keep the `filecoin.anchor_provider_tier` requirement.
 - If the chosen storage provider already holds a data set for this bucket on chain, the replacement stops with `failed` before the replica moves. Confirm again with another storage provider.
 
-The candidate list (`replacement/providers`) includes every storage provider with a health result, with `manual_selectable` and `manual_block_reason`: `current_source`, `already_serves_bucket`, `provider_unavailable`, `observation_stale`, `profile_missing`, `profile_url_changed`, `upload_speed_untested`, or `upload_speed_failed`.
+The candidate list (`replacement/providers`) includes every storage provider with a health result, with `manual_selectable` and `manual_block_reason`: `current_source`, `already_serves_bucket`, `provider_unavailable`, `observation_stale`, `profile_missing`, `profile_url_changed`, `upload_speed_untested`, or `upload_speed_failed`. A storage provider that automatic selection skips because it refused to create a data set in the last 24 hours also has `creation_refused_at`; the refusal does not change `manual_selectable`.
 
 Data set entries in bucket responses include `replaceable`, `replacement_blocked_reason`, and `setup_error`. A replica can be replaced when its data set is ready or its setup task has failed.
 

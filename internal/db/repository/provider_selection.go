@@ -2,7 +2,10 @@ package repository
 
 import (
 	"context"
+	"net/http"
+	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/providerselect"
 	"github.com/strahe/synaps3/internal/storagereplacement"
@@ -37,9 +40,45 @@ func (r *Repositories) EnrichProviderCandidates(ctx context.Context, in *provide
 	return nil
 }
 
+// CreationRefusalWindow is how long a refusal to create a data set keeps a
+// provider out of automatic selection.
+const CreationRefusalWindow = 24 * time.Hour
+
+// CreationRefusals maps each provider that automatic selection skips for the
+// bucket to its latest refusal within CreationRefusalWindow: any refusal of
+// this bucket, and a 401 or 403 of any bucket. A refusal counts only for the
+// record keeper it answered and while the provider keeps the profile URL it
+// had then, given in profileURLs by provider ID.
+func (r *Repositories) CreationRefusals(ctx context.Context, bucketID int64, recordKeeper common.Address, profileURLs map[string]string) (map[string]time.Time, error) {
+	rows, err := r.Contents.ListDataSetCreationRejections(ctx, time.Now().Add(-CreationRefusalWindow))
+	if err != nil {
+		return nil, err
+	}
+	refused := make(map[string]time.Time)
+	for i := range rows {
+		evidence := rows[i].CreationRejectionEvidence()
+		if evidence == nil || evidence.RecordKeeper != recordKeeper {
+			continue
+		}
+		if rows[i].BucketID != bucketID && evidence.StatusCode != http.StatusUnauthorized && evidence.StatusCode != http.StatusForbidden {
+			continue
+		}
+		key := rows[i].ProviderID.String()
+		if evidence.ServiceURL == "" || evidence.ServiceURL != profileURLs[key] {
+			continue
+		}
+		if evidence.RejectedAt.After(refused[key]) {
+			refused[key] = evidence.RejectedAt
+		}
+	}
+	return refused, nil
+}
+
 // ProviderSelectionState uses the existing binding and replacement ledgers.
 // Failed replacements remain reservations because their accepted target can retry.
-func (r *Repositories) ProviderSelectionState(ctx context.Context, bucketID, sourceID int64, admission providerselect.Admission) (map[string]providerselect.ExclusionReason, bool, error) {
+// A generation in released is about to give up its slot and no longer counts
+// as a trusted provider.
+func (r *Repositories) ProviderSelectionState(ctx context.Context, bucketID, sourceID int64, admission providerselect.Admission, released ...int64) (map[string]providerselect.ExclusionReason, bool, error) {
 	bindings, err := r.Contents.ListDataSetBindings(ctx, bucketID)
 	if err != nil {
 		return nil, false, err
@@ -49,6 +88,9 @@ func (r *Repositories) ProviderSelectionState(ctx context.Context, bucketID, sou
 		return nil, false, err
 	}
 	blocked := map[int64]bool{sourceID: true}
+	for _, id := range released {
+		blocked[id] = true
+	}
 	for _, row := range replacements {
 		if row.Status != storagereplacement.StatusCompleted && row.Status != storagereplacement.StatusSuperseded {
 			blocked[row.SourceDataSetID], blocked[row.TargetDataSetID] = true, true

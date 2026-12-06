@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -28,4 +29,23 @@ func (r DataSetCreationRejection) Valid() bool {
 	refused := r.StatusCode == http.StatusBadRequest || r.StatusCode == http.StatusUnauthorized || r.StatusCode == http.StatusForbidden
 	return r.Version == DataSetCreationRejectionVersion && refused && !r.RejectedAt.IsZero() &&
 		!r.ClientDataSetID.IsZero() && r.Payer != (common.Address{}) && r.ChainID != 0 && r.RecordKeeper != (common.Address{})
+}
+
+// CreationRejectionEvidence returns the refusal recorded for the generation's
+// own create request, or nil when it has none.
+func (d *StorageDataSet) CreationRejectionEvidence() *DataSetCreationRejection {
+	if len(d.CreationRejection) == 0 || d.ClientDataSetID == nil {
+		return nil
+	}
+	var evidence DataSetCreationRejection
+	if json.Unmarshal(d.CreationRejection, &evidence) != nil || !evidence.Valid() || !evidence.ClientDataSetID.Equal(*d.ClientDataSetID) {
+		return nil
+	}
+	return &evidence
+}
+
+// RefusedBeforeCreation reports a retired generation whose provider refused
+// to create its data set, so the provider never stored anything for it.
+func (d *StorageDataSet) RefusedBeforeCreation() bool {
+	return d.Status == StorageDataSetStatusRetired && d.DataSetID == nil && d.CreationRejectionEvidence() != nil
 }

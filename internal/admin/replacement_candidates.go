@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"time"
+
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/providerselect"
@@ -28,7 +30,11 @@ type replacementProviderCandidate struct {
 	Selection        providerselect.Candidate
 	// PreviouslyUsed excludes a provider from automatic replacement; manual
 	// selection permits reuse when all of its data sets in the bucket are retired.
+	// A generation the provider refused to create does not count as use.
 	PreviouslyUsed bool
+	// CreationRefusedAt is set while a refusal to create a data set excludes the
+	// provider from automatic selection; manual selection stays permitted.
+	CreationRefusedAt *time.Time
 }
 
 // replacementProviderCandidates lists manual choices and bucket usage for
@@ -42,7 +48,9 @@ func replacementProviderCandidates(
 	used := make(map[string]bool, len(bindings))
 	for i := range bindings {
 		key := bindings[i].ProviderID.String()
-		used[key] = true
+		if !bindings[i].RefusedBeforeCreation() {
+			used[key] = true
+		}
 		if bindings[i].Status != model.StorageDataSetStatusRetired {
 			serving[key] = true
 		}

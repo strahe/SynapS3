@@ -390,7 +390,7 @@ func (h *EnsureHandler) settleDataSetRefusal(
 	h.deps.Logger.Warn("storage provider refused data set creation",
 		"task_id", execution.ID(), "storage_data_set_id", binding.ID, "provider_id", binding.ProviderID,
 		"sends", checkpoint.Sends, "error", summary)
-	return taskengine.Fail(refusal, "dataset_provider_rejected", func(ctx context.Context, repos *repository.Repositories) error {
+	return taskengine.Fail(refusal, storagepipeline.DataSetProviderRejectedFailure, func(ctx context.Context, repos *repository.Repositories) error {
 		if err := keepCheckpoint(ctx, repos); err != nil {
 			return err
 		}

@@ -13,6 +13,10 @@ import (
 // UploadPlanReplacementWaitReason isolates uploads blocked by a reserved replacement slot.
 const UploadPlanReplacementWaitReason = "replacement"
 
+// DataSetProviderRejectedFailure is the failure reason of a data set ensure
+// task whose provider refused every send before submitting anything.
+const DataSetProviderRejectedFailure = "dataset_provider_rejected"
+
 // UploadPlanInput names the content to ingest. Ingest is a property of the
 // bytes, so two versions of identical content share one plan.
 type UploadPlanInput struct {

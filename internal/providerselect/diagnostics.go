@@ -15,12 +15,14 @@ const (
 	ExclusionPreviouslyUsed    ExclusionReason = "previously_used"
 	ExclusionContextOpenFailed ExclusionReason = "context_open_failed"
 	ExclusionSelected          ExclusionReason = "selected_this_round"
+	// ExclusionCreationRefused expires, so a shortage it causes is temporary.
+	ExclusionCreationRefused ExclusionReason = "creation_refused"
 )
 
 func (r ExclusionReason) Valid() bool {
 	//exhaustive:enforce
 	switch r {
-	case ExclusionBucketInUse, ExclusionPreviouslyUsed, ExclusionContextOpenFailed, ExclusionSelected:
+	case ExclusionBucketInUse, ExclusionPreviouslyUsed, ExclusionContextOpenFailed, ExclusionSelected, ExclusionCreationRefused:
 		return true
 	default:
 		return false
@@ -161,7 +163,7 @@ func exclusionReason(reason ExclusionReason) string {
 	switch reason {
 	case "", ExclusionSelected:
 		return ""
-	case ExclusionBucketInUse, ExclusionPreviouslyUsed, ExclusionContextOpenFailed:
+	case ExclusionBucketInUse, ExclusionPreviouslyUsed, ExclusionContextOpenFailed, ExclusionCreationRefused:
 		return string(reason)
 	default:
 		return "provider_unavailable"
