@@ -4,5 +4,5 @@
 // also needs the Admin settings API, the CLI settings tables in cmd/synaps3,
 // the setup-mode allowlist there if validation can reject it, and the
 // dashboard settings client, payload, and page. A removed option goes in the
-// removed-key lists that loading checks.
+// removed-key list that loading checks.
 package config

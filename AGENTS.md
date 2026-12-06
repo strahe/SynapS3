@@ -4,7 +4,7 @@ SynapS3 is a self-hosted S3-compatible gateway for Filecoin storage. An S3 write
 
 `internal/app` assembles the runtime. S3 requests go through VersityGW into `internal/backend`; `internal/admin` serves the Admin API and the dashboard built from `ui/`.
 
-`internal/worker` runs background tasks; their handlers live in `internal/task/<module>`. A module imports only `internal/task/binding` from `internal/task` and shares code with other modules through a domain package such as `internal/storagepipeline`. A package's invariants are in its `doc.go` where it has one.
+`internal/worker` runs background tasks; their handlers live in `internal/task/<module>`. A module imports only `internal/task/binding` from `internal/task` and shares code with other modules through a domain package such as `internal/storagepipeline`. A package's invariants are in its package comment.
 
 ## Project rules
 

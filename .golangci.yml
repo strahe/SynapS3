@@ -12,6 +12,7 @@ linters:
           list-mode: lax
           files:
             - "${config-path}/internal/task/*/**"
+            - "!$test"
           allow:
             - github.com/strahe/synaps3/internal/task/binding$
           deny:
