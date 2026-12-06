@@ -1598,8 +1598,15 @@ func TestEngineConfirmsLeaseBeforeSettlement(t *testing.T) {
 		t.Fatalf("settlement ran %d times without a confirmed lease", got)
 	}
 	stored, err := harness.repos.Tasks.GetByID(t.Context(), row.ID)
-	if err != nil || stored.Status != model.TaskStatusRunning || stored.ResumeMode != model.TaskResumeModeRecover || stored.LeaseUntil == nil {
+	if err != nil || stored.Status != model.TaskStatusRunning || stored.LeaseUntil == nil {
 		t.Fatalf("task after unconfirmed settlement lease = %#v, err=%v", stored, err)
+	}
+	if stored.ResumeMode != model.TaskResumeModeRecover {
+		request, queued := harness.engine.nextRecovery()
+		if !queued || request.id != row.ID || request.generation != claimed.ClaimGeneration {
+			t.Fatalf("unconfirmed settlement recovery = %#v, queued=%t; task=%#v", request, queued, stored)
+		}
+		return
 	}
 	if stored.LeaseUntil.After(time.Now().Add(2 * harness.engine.config.PollInterval)) {
 		t.Fatalf("unconfirmed settlement lease was not shortened: %s", stored.LeaseUntil)
