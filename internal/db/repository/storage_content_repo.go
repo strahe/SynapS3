@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -757,6 +758,30 @@ func (r *BunStorageContentRepo) RecordDataSetCreationError(ctx context.Context, 
 		return fmt.Errorf("recording storage data set creation error: %w", err)
 	}
 	return nil
+}
+
+// RecordDataSetCreationRejection keeps a provider's refusal on the generation
+// whose create request it answered. It applies only under the ensure fence and
+// while nothing shows that a request was submitted.
+func (r *BunStorageContentRepo) RecordDataSetCreationRejection(ctx context.Context, id, ensureTaskID int64, evidence model.DataSetCreationRejection) error {
+	const operation = "recording storage data set creation rejection"
+	if id <= 0 || ensureTaskID <= 0 || !evidence.Valid() {
+		return fmt.Errorf("%s: %w", operation, ErrInvalidInput)
+	}
+	encoded, err := json.Marshal(evidence)
+	if err != nil {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
+	result, err := r.db.NewUpdate().
+		Model((*model.StorageDataSet)(nil)).
+		Set("creation_rejection = ?", json.RawMessage(encoded)).
+		Set("updated_at = ?", time.Now()).
+		Where("id = ? AND ensure_task_id = ?", id, ensureTaskID).
+		Where("client_data_set_id = ?", evidence.ClientDataSetID).
+		Where("status IN (?, ?)", model.StorageDataSetStatusPending, model.StorageDataSetStatusCreating).
+		Where("data_set_id IS NULL AND tx_hash IS NULL AND confirmed_tx_hash IS NULL AND create_status_url IS NULL").
+		Exec(ctx)
+	return requireTaskFenceRows(result, err, operation)
 }
 
 // MarkDataSetCreating records a creation request that went out. A generation
