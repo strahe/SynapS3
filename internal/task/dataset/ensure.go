@@ -40,8 +40,10 @@ type dataSetCreationCheckpoint struct {
 	TransactionRejected bool      `json:"transaction_rejected,omitempty"`
 	StatusURL           string    `json:"status_url,omitempty"`
 	ClientDataSetID     string    `json:"client_data_set_id,omitempty"`
-	// Sends counts admitted requests carrying ClientDataSetID.
+	// Sends counts admitted requests carrying ClientDataSetID. Refusals counts
+	// those the provider refused before submitting anything.
 	Sends             int                       `json:"sends,omitempty"`
+	Refusals          int                       `json:"refusals,omitempty"`
 	NextResendAt      time.Time                 `json:"next_resend_at,omitzero"`
 	ProviderRejection *dataSetProviderRejection `json:"provider_rejection,omitempty"`
 }
@@ -233,6 +235,7 @@ func (h *EnsureHandler) sendDataSetCreation(
 		evidenceErr error
 		submission  storage.CreateDataSetSubmission
 		submitted   bool
+		notified    bool
 	)
 	createCtx, cancelCreate := context.WithCancel(ctx)
 	attempted, createErr := execution.WithCheckpointedEffect(ctx, fmt.Sprintf("ensure:%d", binding.ID), checkpoint,
@@ -244,6 +247,7 @@ func (h *EnsureHandler) sendDataSetCreation(
 			created, err = provider.CreateDataSet(createCtx, &storage.CreateDataSetOptions{
 				ClientDataSetID: &clientDataSetID,
 				OnSubmitted: func(sub storage.CreateDataSetSubmission) {
+					notified = true
 					submission = sub
 					if !submitted && sub.TransactionID != "" {
 						checkpoint.recordSubmission(sub.TransactionID)
@@ -324,6 +328,14 @@ func (h *EnsureHandler) sendDataSetCreation(
 	if submission.StatusURL != "" {
 		return h.recoverDataSetCreation(ctx, execution, binding, provider, checkpoint, clientDataSetID, false)
 	}
+	var keepRefusal taskengine.Settlement
+	if statusCode, refused := synapse.ClassifyDataSetCreationRejection(createErr); refused && !notified && !dataSetSubmissionRecorded(binding, checkpoint) {
+		checkpoint.Refusals++
+		keepRefusal = dataSetCheckpointSettlement(execution, binding.ID, checkpoint)
+		if result, settled := h.settleDataSetRefusal(ctx, execution, binding, provider, checkpoint, clientDataSetID, statusCode, createErr, keepRefusal); settled {
+			return result
+		}
+	}
 	if createErr == nil {
 		createErr = errors.New("data set creation has no confirmed result")
 	}
@@ -335,8 +347,75 @@ func (h *EnsureHandler) sendDataSetCreation(
 	}
 	return taskengine.RetryInMode(createErr, "provider_confirmation", model.TaskResumeModeRecover,
 		func(ctx context.Context, repos *repository.Repositories) error {
+			if keepRefusal != nil {
+				if err := keepRefusal(ctx, repos); err != nil {
+					return err
+				}
+			}
 			return repos.Contents.RecordDataSetCreationError(ctx, binding.ID, execution.ID(), summary)
-		})
+		}).WithContentionSettlement(keepRefusal)
+}
+
+// settleDataSetRefusal resolves a create request the provider refused before
+// submitting anything. It ends the task when the chain already has the data
+// set, or when every send of the request was refused and the chain has none;
+// otherwise the caller retries.
+func (h *EnsureHandler) settleDataSetRefusal(
+	ctx context.Context,
+	execution taskengine.Execution,
+	binding *model.StorageDataSet,
+	provider synapse.ProviderTarget,
+	checkpoint dataSetCreationCheckpoint,
+	clientDataSetID sdktypes.BigInt,
+	statusCode int,
+	refusal error,
+	keepCheckpoint taskengine.Settlement,
+) (taskengine.Result, bool) {
+	ref, found, lookupErr := provider.FindDataSetByClientDataSetID(ctx, clientDataSetID)
+	if errors.Is(lookupErr, storage.ErrDataSetCorrelationConflict) {
+		return taskengine.Fail(errors.Join(refusal, lookupErr), "dataset_correlation_conflict", keepCheckpoint).WithContentionSettlement(keepCheckpoint), true
+	}
+	if lookupErr != nil {
+		return taskengine.RetryInMode(errors.Join(refusal, lookupErr), "dataset_observation_failed", model.TaskResumeModeRecover, keepCheckpoint).WithContentionSettlement(keepCheckpoint), true
+	}
+	if found {
+		dataSetID, foundClientID, identityErr := bindings.DataSetRefIDs(binding, ref)
+		if identityErr != nil {
+			return taskengine.Fail(errors.Join(refusal, identityErr), "dataset_identity_mismatch", keepCheckpoint).WithContentionSettlement(keepCheckpoint), true
+		}
+		return h.completeDataSetEnsure(binding, execution.ID(), dataSetID, foundClientID, nil), true
+	}
+	if checkpoint.Refusals != checkpoint.Sends {
+		return taskengine.Result{}, false
+	}
+	evidence := model.DataSetCreationRejection{
+		Version: model.DataSetCreationRejectionVersion, StatusCode: statusCode, RejectedAt: time.Now().UTC(),
+		ClientDataSetID: idtypes.OnChainIDFromSDK(clientDataSetID),
+		Payer:           checkpoint.Identity.Payer, ChainID: uint64(checkpoint.Identity.ChainID), RecordKeeper: checkpoint.Identity.RecordKeeper,
+	}
+	summary := errtext.Format(refusal)
+	h.deps.Logger.Warn("storage provider refused data set creation",
+		"task_id", execution.ID(), "storage_data_set_id", binding.ID, "provider_id", binding.ProviderID,
+		"sends", checkpoint.Sends, "error", summary)
+	return taskengine.Fail(refusal, "dataset_provider_rejected", func(ctx context.Context, repos *repository.Repositories) error {
+		if err := keepCheckpoint(ctx, repos); err != nil {
+			return err
+		}
+		profiles, err := repos.Observability.ProviderProfiles(ctx, []idtypes.OnChainID{binding.ProviderID})
+		if err != nil {
+			return err
+		}
+		evidence.ServiceURL = profiles[binding.ProviderID.String()].ServiceURL
+		if err := repos.Contents.RecordDataSetCreationRejection(ctx, binding.ID, execution.ID(), evidence); err != nil {
+			return err
+		}
+		return repos.Contents.RecordDataSetCreationError(ctx, binding.ID, execution.ID(), summary)
+	}).WithContentionSettlement(keepCheckpoint), true
+}
+
+func dataSetSubmissionRecorded(binding *model.StorageDataSet, checkpoint dataSetCreationCheckpoint) bool {
+	return checkpoint.TxHash != "" || checkpoint.ConfirmedTxHash != "" || checkpoint.StatusURL != "" ||
+		binding.TxHash != nil || binding.ConfirmedTxHash != nil || binding.CreateStatusURL != nil
 }
 
 // recoverDataSetCreation settles a sent request from the chain: only the data
@@ -575,7 +654,7 @@ func decodeFailure(taskType string, err error) taskengine.Result {
 	return taskengine.Fail(fmt.Errorf("decoding %s input: %w", taskType, err), "invalid_input", nil)
 }
 
-func dataSetCreationEvidenceSettlement(execution taskengine.Execution, bindingID int64, clientID idtypes.OnChainID, checkpoint dataSetCreationCheckpoint, cause error) taskengine.Settlement {
+func dataSetCheckpointSettlement(execution taskengine.Execution, bindingID int64, checkpoint dataSetCreationCheckpoint) taskengine.Settlement {
 	return func(ctx context.Context, repos *repository.Repositories) error {
 		if _, err := repos.Contents.AuthorizeDataSetEnsureTask(ctx, bindingID, execution.ID()); err != nil {
 			return err
@@ -584,7 +663,14 @@ func dataSetCreationEvidenceSettlement(execution taskengine.Execution, bindingID
 		if err != nil {
 			return err
 		}
-		if err := repos.Tasks.WriteCheckpoint(ctx, execution.ID(), execution.ClaimGeneration(), raw); err != nil {
+		return repos.Tasks.WriteCheckpoint(ctx, execution.ID(), execution.ClaimGeneration(), raw)
+	}
+}
+
+func dataSetCreationEvidenceSettlement(execution taskengine.Execution, bindingID int64, clientID idtypes.OnChainID, checkpoint dataSetCreationCheckpoint, cause error) taskengine.Settlement {
+	keepCheckpoint := dataSetCheckpointSettlement(execution, bindingID, checkpoint)
+	return func(ctx context.Context, repos *repository.Repositories) error {
+		if err := keepCheckpoint(ctx, repos); err != nil {
 			return err
 		}
 		if err := repos.Contents.MarkDataSetCreating(ctx, repository.MarkDataSetCreatingInput{
