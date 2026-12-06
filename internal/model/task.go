@@ -9,7 +9,10 @@ import (
 	"github.com/uptrace/bun"
 )
 
-// TaskType is the only persistent classification of asynchronous work.
+// TaskType is the only persistent classification of asynchronous work. A new
+// type needs entries in internal/admin/api_tasks.go, ui/src/lib/tasks.ts,
+// ui/src/routes/tasks.tsx, and the task type tables in
+// docs/{en,zh}/reference/cli.md.
 type TaskType string
 
 const (
@@ -45,7 +48,8 @@ const (
 	TaskSubjectStorageRemovalRequest = "storage_removal_request"
 )
 
-// RecurringSystemTaskTypes returns the scheduled maintenance task types.
+// RecurringSystemTaskTypes returns the scheduled maintenance task types. A new
+// one also needs a schedule in internal/app/runtime.go.
 func RecurringSystemTaskTypes() []TaskType {
 	return []TaskType{TaskTypeCacheCapacityReconcile, TaskTypeCacheLocalReconcile, TaskTypeObservabilityRefresh, TaskTypeApprovedProviderRefresh, TaskTypeEndorsedProviderRefresh}
 }

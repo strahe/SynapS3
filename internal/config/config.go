@@ -514,7 +514,7 @@ func (c *Config) FieldValidationErrors() []FieldError {
 		add("filecoin.observability.concurrency", fmt.Sprintf("must be >= 1, got %d", c.Filecoin.Observability.Concurrency))
 	}
 
-	// S3 credentials.
+	// S3 region.
 	if strings.TrimSpace(c.S3.Region) == "" {
 		add("s3.region", "must be non-empty")
 	}

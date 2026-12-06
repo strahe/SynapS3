@@ -14,6 +14,9 @@ type Message interface {
 	MessageType() string
 }
 
+// MessageHandler uses only the sender's transaction: no network calls or
+// in-memory changes. It must be safe to run again after a rollback. Its error
+// is returned to the sender, which must return it to roll back its transaction.
 type MessageHandler func(context.Context, *repository.Repositories, Message) error
 
 type messageMode uint8
@@ -41,10 +44,13 @@ type Messenger struct {
 	notices   map[string]struct{}
 }
 
+// OwnHandover registers the single receiver of a handover kind.
 func (r *Registry) OwnHandover(id, kind string, handler MessageHandler) error {
 	return r.registerMessage(id, kind, messageHandover, handler)
 }
 
+// Subscribe adds a receiver of a notice kind. Receivers of one kind run in
+// ascending id order, so ids encode that order.
 func (r *Registry) Subscribe(id, kind string, handler MessageHandler) error {
 	return r.registerMessage(id, kind, messageNotice, handler)
 }

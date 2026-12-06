@@ -1,3 +1,5 @@
+// Package task registers the domain task handlers implemented in its
+// subpackages.
 package task
 
 import (

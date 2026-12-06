@@ -28,6 +28,8 @@ type CacheEvictionRepository interface {
 	ListLRUCandidates(ctx context.Context, limit int, after ...CacheLRUCursor) ([]cacheeviction.Candidate, error)
 	ActiveEvictionBytes(ctx context.Context) (int64, error)
 	ReclaimableLRUBytes(ctx context.Context) (int64, error)
+	// AuthorizeDeletion requires the caller to hold the content deletion gate
+	// around its transaction.
 	AuthorizeDeletion(ctx context.Context, contentID, generation, taskID int64, expectedAccess *time.Time) (*cacheeviction.AuthorizedDeletion, error)
 	RecordDeletion(ctx context.Context, contentID, generation, taskID int64) error
 	DeletionRecorded(ctx context.Context, contentID, generation int64) (bool, error)

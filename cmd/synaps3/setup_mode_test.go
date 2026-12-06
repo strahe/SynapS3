@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/strahe/synaps3/internal/config"
 )
@@ -35,10 +36,13 @@ func TestShouldStartSetupModeAllowsEditableConfigErrors(t *testing.T) {
 	cfg.Server.Port = "not-a-port"
 	cfg.S3.Region = ""
 	cfg.Filecoin.RPCURL = "ftp://example.invalid/rpc"
+	cfg.Filecoin.AnchorProviderTier = "unknown"
 	cfg.Cache.MaxSizeGB = 0
 	cfg.Worker.Tasks.Concurrency = 0
 	cfg.Worker.Tasks.PollInterval = 0
 	cfg.Worker.Tasks.LeaseDuration = 0
+	cfg.Worker.Tasks.RemovalMaxPieces = 0
+	cfg.Worker.Tasks.RemovalMaxWait = time.Hour
 	cfg.Logging.Level = "verbose"
 	cfg.Logging.S3Access.Level = "verbose"
 

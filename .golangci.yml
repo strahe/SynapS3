@@ -3,8 +3,21 @@ version: "2"
 linters:
   default: standard
   enable:
+    - depguard
     - exhaustive
   settings:
+    depguard:
+      rules:
+        task-modules:
+          list-mode: lax
+          files:
+            - "${config-path}/internal/task/*/**"
+            - "!$test"
+          allow:
+            - github.com/strahe/synaps3/internal/task/binding$
+          deny:
+            - pkg: github.com/strahe/synaps3/internal/task/
+              desc: task modules import only binding from internal/task; move shared code to a domain package
     exhaustive:
       # Only switches marked //exhaustive:enforce must name every constant, so
       # a new value fails lint where it has to be classified.

@@ -27,9 +27,8 @@ const (
 // persisted. LRU eviction must remain paused for the rest of the process.
 var ErrLRUAccessUncertain = errors.New("cache access is not reliable enough for LRU eviction")
 
-// Store persists foreground cache access and cache commit metadata.
-// Store persists cache recency. The unit is the content payload, because one
-// cache file backs every version that shares those bytes.
+// Store persists cache presence and recency. The unit is the content payload,
+// because one cache file backs every version that shares those bytes.
 type Store interface {
 	RecordContentCacheAccess(context.Context, int64, time.Time) error
 	RecordContentCacheCommit(context.Context, int64, time.Time) error
@@ -124,8 +123,8 @@ func (t *Tracker) RecordAccess(
 	return t.record(ctx, contentID, durableAccess, false)
 }
 
-// RecordCommit records a successful local cache commit and forces the presence
-// and access metadata write.
+// RecordCommit marks the content's cache file present and writes its access
+// time without coalescing.
 func (t *Tracker) RecordCommit(
 	ctx context.Context,
 	contentID int64,
@@ -134,7 +133,7 @@ func (t *Tracker) RecordCommit(
 	return t.record(ctx, contentID, durableAccess, true)
 }
 
-// Latest returns the latest exact in-process access for one version.
+// Latest returns the latest exact in-process access for one content.
 func (t *Tracker) Latest(contentID int64) time.Time {
 	shard := t.shard(contentID)
 	shard.mu.Lock()
@@ -145,14 +144,14 @@ func (t *Tracker) Latest(contentID int64) time.Time {
 	return time.Time{}
 }
 
-// FlushWhileGuarded persists one version's latest access. The caller must hold
-// the version's cache gate.
+// FlushWhileGuarded persists one content's latest access. The caller must hold
+// the content's cache gate.
 func (t *Tracker) FlushWhileGuarded(ctx context.Context, contentID int64) error {
 	return t.flush(ctx, contentID, cacheeviction.NormalizeAccessTime(t.now()), true)
 }
 
 // Forget removes tracking state after the cache entry is deleted or its
-// version is permanently removed.
+// content is permanently removed.
 func (t *Tracker) Forget(contentID int64) {
 	shard := t.shard(contentID)
 	shard.mu.Lock()

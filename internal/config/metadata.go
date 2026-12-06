@@ -6,7 +6,8 @@ import (
 	"strings"
 )
 
-// FieldMetadata describes a config field for admin settings clients.
+// FieldMetadata describes a config field for admin settings clients. It also
+// sets the field's environment variable name and its TOML comment.
 type FieldMetadata struct {
 	Label       string `json:"label"`
 	Description string `json:"description"`

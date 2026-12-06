@@ -26,8 +26,7 @@ type ObjectInfo struct {
 }
 
 // StagedObject represents a cached file that has been written to a temp location
-// but not yet committed to the final cache path. This enables atomic "write then
-// commit" workflows where a DB transaction runs between write and commit.
+// but not yet committed to the final cache path.
 type StagedObject struct {
 	Info     *ObjectInfo
 	commit   func() error
@@ -36,7 +35,6 @@ type StagedObject struct {
 }
 
 // Commit renames the staged file to the final cache path (atomic).
-// Must be called exactly once. After Commit, Rollback is a no-op.
 func (s *StagedObject) Commit() error { return s.commit() }
 
 // CommitAs commits to a different final path than the one the object was staged
@@ -74,7 +72,7 @@ type Cache interface {
 	// atomically renames the temp file to the final path. If Commit is not
 	// called, Rollback removes the temp file. The capacity held for size, as
 	// in Put, lasts until Commit or Rollback.
-	// Callers choose whether to commit before or after their DB transaction.
+	// Callers commit before the transaction that records the object version.
 	PutStaged(ctx context.Context, bucket, key string, r io.Reader, size int64) (*StagedObject, error)
 
 	// Get opens a cached object for reading. Returns os.ErrNotExist if the
@@ -89,7 +87,8 @@ type Cache interface {
 	// Exists reports whether an object is present in the cache.
 	Exists(ctx context.Context, bucket, key string) bool
 
-	// UsedBytes returns the total bytes consumed by committed cached objects.
+	// UsedBytes returns the total bytes consumed by committed cache files,
+	// including quarantined files and multipart parts.
 	UsedBytes() int64
 
 	CapacitySnapshot() CapacitySnapshot
@@ -112,10 +111,10 @@ type Cache interface {
 
 	// AssemblePartsStaged concatenates the specified parts in order into a
 	// staged file next to bucket/key, plus the ordered list of individual part
-	// MD5 hex digests (for S3 ETag computation). The caller names the final
-	// destination through Commit or CommitAs once the assembled checksum has
-	// resolved a content row. The part files are NOT deleted; call DeleteUpload.
-	// Capacity for the assembled size is held before assembly starts.
+	// MD5 hex digests. The caller names the final destination through Commit or
+	// CommitAs once the assembled checksum has resolved a content row. The part
+	// files are NOT deleted; call DeleteUpload. Capacity for the assembled size
+	// is held before assembly starts.
 	AssemblePartsStaged(ctx context.Context, bucket, key, uploadID string, partNumbers []int) (*StagedObject, []string, error)
 
 	// DeleteUpload removes all part files for the given upload ID.

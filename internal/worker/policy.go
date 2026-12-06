@@ -16,6 +16,10 @@ type BackoffPolicy struct {
 	Jitter       float64       `json:"jitter"`
 }
 
+// ExecutionPolicy belongs to a task type and is not stored on task rows, so
+// after a restart existing tasks follow the current definition. MaxAttempts
+// limits the next Retry; a run already scheduled still executes. ResendBackoff
+// gives resend times through Execution.ResendAt.
 type ExecutionPolicy struct {
 	MaxAttempts         int            `json:"max_attempts"`
 	DependencyRetries   int            `json:"dependency_retries,omitempty"`

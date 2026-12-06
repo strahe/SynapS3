@@ -1,4 +1,3 @@
-// Package task owns the workflow-neutral task contract and execution engine.
 package worker
 
 import (
@@ -288,6 +287,8 @@ func Complete(message string, settlement Settlement) Result {
 	return Result{kind: resultComplete, message: message, settlement: settlement}
 }
 
+// Wait reschedules the task without consuming an attempt. A wake can run it
+// early, even before a WaitUntil deadline.
 func Wait(mode model.TaskResumeMode, reason, message string, settlement Settlement) Result {
 	return Result{
 		kind: resultWait, resumeMode: mode,
@@ -301,6 +302,8 @@ func WaitForObservation(mode model.TaskResumeMode, reason, message string, settl
 	return r
 }
 
+// WaitUntil takes its deadline from the type's policy, configuration, or an
+// external response such as Retry-After, never from a handler constant.
 func WaitUntil(mode model.TaskResumeMode, until time.Time, reason, message string, settlement Settlement) Result {
 	r := Wait(mode, reason, message, settlement)
 	until = until.UTC()
@@ -308,6 +311,9 @@ func WaitUntil(mode model.TaskResumeMode, until time.Time, reason, message strin
 	return r
 }
 
+// Retry consumes one attempt and reschedules the task after the type's Backoff
+// delay, in recover mode unless RetryInMode chooses another. When no attempt
+// remains the task fails with attempts_exhausted.
 func Retry(err error, failureReason string, settlement Settlement) Result {
 	return Result{
 		kind: resultRetry, resumeMode: model.TaskResumeModeRecover,
@@ -319,6 +325,8 @@ func Fail(err error, failureReason string, settlement Settlement) Result {
 	return Result{kind: resultFail, err: err, failureReason: failureReason, settlement: settlement}
 }
 
+// Cancel ends a round whose domain work is gone, no longer needed, or owned by
+// another task.
 func Cancel(message string, settlement Settlement) Result {
 	return Result{kind: resultCancel, message: message, settlement: settlement}
 }
@@ -363,7 +371,8 @@ func (e Execution) WriteCheckpointWith(ctx context.Context, value any, settlemen
 
 // RecordEffectEvidence persists evidence an external effect already returned.
 // It survives caller cancellation so shutdown cannot drop an obtained
-// credential; the claim fence is still checked in the same transaction.
+// credential; the claim fence is still checked in the same transaction. Call it
+// even when the effect also returned an error.
 func (e Execution) RecordEffectEvidence(ctx context.Context, value any, settlement Settlement) error {
 	if e.checkpoint == nil {
 		return errors.New("checkpoint writer is unavailable")
@@ -376,7 +385,9 @@ func (e Execution) RecordEffectEvidence(ctx context.Context, value any, settleme
 // WithCheckpointedEffect admits an external effect, persists its recovery
 // evidence, and only then invokes effect. A false attempted result guarantees
 // that effect was not called; recovery after a process crash must still rely on
-// the durable checkpoint rather than this return value.
+// the durable checkpoint rather than this return value. An operation admits one
+// effect per attempt (ErrEffectAlreadyAdmitted); another operationKey is
+// refused until ResolveOperation clears the current operation.
 func (e Execution) WithCheckpointedEffect(
 	ctx context.Context,
 	operationKey string,
@@ -408,6 +419,8 @@ func DecodeInput[T any](execution Execution) (T, error) {
 	return value, err
 }
 
+// DecodeCheckpoint also reads checkpoints written by earlier releases: add
+// fields, but never change the type or meaning of an existing one.
 func DecodeCheckpoint[T any](execution Execution) (T, bool, error) {
 	var value T
 	raw := execution.Checkpoint()
@@ -454,6 +467,9 @@ func (e Execution) ResendAt(sentAt time.Time, sends int) (time.Time, error) {
 	return sentAt.UTC().Add(time.Duration(p.baseDelay(sends - 1))), nil
 }
 
+// DependencyRetryAt returns when a coordinator may retry a dependency it has
+// already retried retries times in this round, from the type's
+// DependencyRetries and Backoff; false means the budget is spent.
 func (e Execution) DependencyRetryAt(retries int) (time.Time, bool) {
 	if retries < 0 || retries >= e.policy.DependencyRetries {
 		return time.Time{}, false

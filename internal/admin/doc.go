@@ -1,0 +1,7 @@
+// Package admin serves the Admin API and dashboard. Responses carry product
+// fields only, never task input, checkpoints, resume mode, or claim
+// generations. Action availability comes from server flags such as retryable
+// and acknowledgeable. Tasks offer only Retry and Acknowledge; a failed task
+// recovers only through Retry. User-facing text uses product terms;
+// error details it shows are redacted with internal/errtext.
+package admin

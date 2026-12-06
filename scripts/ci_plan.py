@@ -38,6 +38,10 @@ SHARED_GO_HELPERS = (
     "internal/systemtest/", "internal/testutil/", "internal/testpg/",
     "cmd/synaps3-systemtest/",
 )
+GUIDANCE_FILES = {
+    "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "ui/AGENTS.md", "ui/CLAUDE.md",
+    ".github/pull_request_template.md",
+}
 DEPLOYMENT_FILES = {
     ".env.example", "compose.yaml", "compose.local.yaml",
     "compose.admin-https.yaml", "compose.postgres.yaml",
@@ -73,6 +77,8 @@ def selected_flags(path):
     if path.startswith(("tests/system/", "tests/testutil/")):
         return {"system", "s3_compatibility"}
     if path.startswith(("ui/e2e/", "ui/test/")) or path == "ui/playwright.config.ts":
+        return set()
+    if path in GUIDANCE_FILES or path.startswith(".github/ISSUE_TEMPLATE/"):
         return set()
     if path.startswith("ui/"):
         return {"verify", "docker_image"}

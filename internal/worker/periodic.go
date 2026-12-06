@@ -10,6 +10,8 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 )
 
+// ScheduleDefinition runs Type every Interval, counted from when the previous
+// cycle settles; missed cycles are not run.
 type ScheduleDefinition struct {
 	Key      string
 	Type     model.TaskType
