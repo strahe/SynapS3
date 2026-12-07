@@ -1179,3 +1179,86 @@ func (f *replacementAPIFixture) replacementTaskID(t *testing.T, id int64) int64 
 	}
 	return *row.TaskID
 }
+
+func TestReplacementSelectionTreatsACreationRefusalAsTemporary(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mode         string
+		otherBucket  bool
+		submitted    bool
+		age          time.Duration
+		wantProvider string
+		wantCode     string
+	}{
+		{name: "automatic skips a provider that refused another bucket", mode: "automatic", otherBucket: true, wantCode: "no_eligible_provider"},
+		{name: "automatic returns to a provider after its refusal expires", mode: "automatic", age: repository.CreationRefusalWindow + time.Hour, wantProvider: "202"},
+		{name: "automatic stays away from a provider that was sent a transaction", mode: "automatic", submitted: true, age: repository.CreationRefusalWindow + time.Hour, wantCode: storagereplacement.CodeNoEligibleProvider},
+		{name: "manual accepts a recent refusal", mode: "manual", wantProvider: "202"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newReplacementAPIFixture(t, &stubProviderSelector{providers: []string{"202"}})
+			fixture.srv.WithProviderTier(providerselect.TierNone)
+			fixture.srv.WithObjectStorage(&testutil.MockStorageClient{})
+			ctx := t.Context()
+			if _, err := fixture.srv.db.NewUpdate().Model((*model.StorageDataSet)(nil)).
+				Set("generation = 2").Where("id = ?", fixture.source.ID).Exec(ctx); err != nil {
+				t.Fatal(err)
+			}
+			bucketID := fixture.bucket.ID
+			if tc.otherBucket {
+				other := &model.Bucket{Name: "other-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
+				if err := fixture.srv.repos.Buckets.Create(ctx, other); err != nil {
+					t.Fatal(err)
+				}
+				bucketID = other.ID
+			}
+			clientID := onChainIDValue("9001")
+			evidence, err := json.Marshal(model.DataSetCreationRejection{
+				Version: model.DataSetCreationRejectionVersion, StatusCode: http.StatusForbidden, RejectedAt: time.Now().UTC().Add(-tc.age),
+				ClientDataSetID: clientID, Payer: testutil.DefaultContextIdentity.Payer, ChainID: uint64(testutil.DefaultContextIdentity.ChainID),
+				RecordKeeper: testutil.DefaultContextIdentity.RecordKeeper, ServiceURL: "https://provider.example",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.OpenBucketReplicaSlots(t, fixture.srv.db, bucketID, 1)
+			previous := &model.StorageDataSet{
+				BucketID: bucketID, ProviderID: onChainIDValue("202"), CopyIndex: 0, Generation: 1, IsCurrent: false,
+				Status: model.StorageDataSetStatusRetired, ClientDataSetID: &clientID, CreationRejection: evidence,
+			}
+			if tc.submitted {
+				txHash := "0xsubmitted"
+				previous.TxHash = &txHash
+			}
+			if _, err := fixture.srv.db.NewInsert().Model(previous).Exec(ctx); err != nil {
+				t.Fatalf("seed refused generation: %v", err)
+			}
+
+			var listed struct {
+				Providers []replacementProviderResponse `json:"providers"`
+			}
+			if rec := fixture.listProviders(t); rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &listed) != nil || len(listed.Providers) != 1 {
+				t.Fatalf("providers: %d %s", rec.Code, rec.Body.String())
+			}
+			refused := listed.Providers[0]
+			if !refused.ManualSelectable || refused.PreviouslyUsed != tc.submitted || (refused.CreationRefusedAt != "") != (tc.age == 0) {
+				t.Fatalf("listed provider = %#v", refused)
+			}
+
+			body := `{"mode":"automatic"}`
+			if tc.mode == "manual" {
+				body = `{"mode":"manual","provider_id":"202"}`
+			}
+			rec := fixture.start(t, body)
+			if tc.wantCode != "" {
+				if rec.Code != http.StatusConflict || decodeAPIError(t, rec)["code"] != tc.wantCode {
+					t.Fatalf("status = %d body=%s, want %s", rec.Code, rec.Body.String(), tc.wantCode)
+				}
+				return
+			}
+			if rec.Code != http.StatusCreated || decodeReplacement(t, rec).Target.ProviderID != tc.wantProvider {
+				t.Fatalf("status = %d body=%s, want provider %s", rec.Code, rec.Body.String(), tc.wantProvider)
+			}
+		})
+	}
+}

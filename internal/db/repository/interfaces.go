@@ -531,6 +531,9 @@ type StorageContentRepository interface {
 	MarkDataSetCreating(ctx context.Context, input MarkDataSetCreatingInput) error
 	RecordDataSetCreationError(ctx context.Context, id, taskID int64, message string) error
 	RecordDataSetCreationRejection(ctx context.Context, id, ensureTaskID int64, evidence model.DataSetCreationRejection) error
+	ListDataSetCreationRejections(ctx context.Context, since time.Time) ([]model.StorageDataSet, error)
+	ListReleasableRefusedDataSets(ctx context.Context, bucketID int64) ([]model.StorageDataSet, error)
+	ReleaseRefusedDataSetSlot(ctx context.Context, id int64) error
 	// RecordDataSetClientID ties a generation to the client data set ID of its
 	// create request before sending, under the expected ensure fence. The ID
 	// never changes later. A refusal recorded for an earlier send is dropped.

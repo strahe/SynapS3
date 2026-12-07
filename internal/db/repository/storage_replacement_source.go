@@ -37,7 +37,7 @@ func replacementSourceEligibility(ctx context.Context, db bun.IDB, source *model
 	}
 	if initializing {
 		if len(outgoing) == 0 {
-			if err := failedInitializationOwner(ctx, db, source); err != nil {
+			if _, err := failedInitializationOwner(ctx, db, source); err != nil {
 				return false, err
 			}
 		} else if _, err := replaceableEarlierTargets(ctx, db, source.ID); err != nil {
@@ -104,7 +104,7 @@ func replaceableEarlierTargets(ctx context.Context, db bun.IDB, sourceDataSetID 
 		return nil, storagereplacement.ErrTargetCreating
 	}
 	for i := range targets {
-		if err := failedInitializationOwner(ctx, db, &targets[i]); err != nil {
+		if _, err := failedInitializationOwner(ctx, db, &targets[i]); err != nil {
 			if errors.Is(err, storagereplacement.ErrSourceRunning) || errors.Is(err, storagereplacement.ErrSourceOutcomeUnknown) {
 				return nil, storagereplacement.ErrTargetCreating
 			}
@@ -114,32 +114,34 @@ func replaceableEarlierTargets(ctx context.Context, db bun.IDB, sourceDataSetID 
 	return targets, nil
 }
 
-func failedInitializationOwner(ctx context.Context, db bun.IDB, binding *model.StorageDataSet) error {
+// failedInitializationOwner returns the failed ensure task that still owns a
+// generation no copy, pull, or sealed commit has used.
+func failedInitializationOwner(ctx context.Context, db bun.IDB, binding *model.StorageDataSet) (*model.Task, error) {
 	if binding.Status == model.StorageDataSetStatusReady || binding.Status == model.StorageDataSetStatusRetired || binding.EnsureTaskID == nil {
-		return storagereplacement.ErrSourceOutcomeUnknown
+		return nil, storagereplacement.ErrSourceOutcomeUnknown
 	}
 	task, err := (&BunTaskRepo{db: db}).GetByID(ctx, *binding.EnsureTaskID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if task == nil || task.Type != model.TaskTypeStorageDataSetEnsure || task.SubjectType != "storage_data_set" ||
 		task.SubjectKey != strconv.FormatInt(binding.ID, 10) || task.SupersededAt != nil {
-		return storagereplacement.ErrSourceOutcomeUnknown
+		return nil, storagereplacement.ErrSourceOutcomeUnknown
 	}
 	if task.Status == model.TaskStatusPending || task.Status == model.TaskStatusRunning {
-		return storagereplacement.ErrSourceRunning
+		return nil, storagereplacement.ErrSourceRunning
 	}
 	if task.Status != model.TaskStatusFailed {
-		return storagereplacement.ErrSourceOutcomeUnknown
+		return nil, storagereplacement.ErrSourceOutcomeUnknown
 	}
 	effects, err := dataSetHasExternalEffects(ctx, db, binding.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if effects {
-		return storagereplacement.ErrSourceOutcomeUnknown
+		return nil, storagereplacement.ErrSourceOutcomeUnknown
 	}
-	return nil
+	return task, nil
 }
 
 func locallyEndedDataSet(source *model.StorageDataSet) bool {

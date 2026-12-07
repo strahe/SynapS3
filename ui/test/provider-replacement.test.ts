@@ -15,6 +15,7 @@ import {
   providerCandidateLabel,
   providerCandidateMatches,
   providerCandidateNote,
+  providerCandidateRefusalWarning,
   providerCandidateRegistryLine,
   providerSelectionBlockedReason,
   replacementConfirmationDescription,
@@ -361,6 +362,7 @@ test('recorded selection exclusions explain each known obstacle', () => {
     upload_speed_untested: 'Run an upload speed test before selecting this provider.',
     upload_speed_failed: 'The upload speed test failed. Retry it before selecting this provider.',
     previously_used: 'This provider has already been used by the bucket. Choose it manually to reuse it.',
+    creation_refused: 'Recently refused to set up storage.',
   }
   for (const [reason, message] of Object.entries(reasons)) assert.equal(providerSelectionBlockedReason(reason), message)
   assert.equal(providerSelectionBlockedReason('unknown'), 'Provider unavailable')
@@ -413,6 +415,21 @@ test('a previously used provider is choosable but flagged', () => {
   assert.equal(providerCandidateNote(candidate({ previously_used: true })), 'Used by this bucket before')
   assert.equal(providerCandidateNote(candidate()), null)
   assert.equal(providerCandidateNote(candidate({ manual_selectable: false, previously_used: true })), null)
+})
+
+// Automatic selection skips a provider that recently refused to set up storage;
+// choosing it manually stays allowed, with the refusal shown ahead of earlier use.
+test('a provider that refused setup is choosable with a warning', () => {
+  const refused = candidate({
+    creation_refused_at: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
+    previously_used: true,
+  })
+  assert.equal(providerCandidateNote(refused), 'Refused to set up storage 3h ago')
+  assert.equal(
+    providerCandidateRefusalWarning(refused),
+    'This provider refused to set up storage 3h ago and may refuse again.'
+  )
+  assert.equal(providerCandidateRefusalWarning(candidate()), null)
 })
 
 // Operators search by whichever they have to hand.

@@ -701,6 +701,8 @@ export interface ReplacementProviderCandidate extends ProviderUploadSpeedEligibi
   manual_block_reason?: string
   approved_fresh: boolean
   previously_used: boolean
+  /** Set while automatic selection skips the provider for refusing to set up storage. */
+  creation_refused_at?: string
   provider_identity?: ProviderIdentity
   provider_profile?: ProviderProfile
   observation?: ObservabilityProviderObservation

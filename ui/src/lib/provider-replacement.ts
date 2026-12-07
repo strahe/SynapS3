@@ -7,7 +7,7 @@ import type {
 } from '../api/client'
 import { APIError } from '../api/client.ts'
 import { providerDisplayName, providerRegistryLabel } from './provider-display.ts'
-import { formatBytes, formatNumber } from './utils.ts'
+import { formatBytes, formatNumber, timeAgo } from './utils.ts'
 
 const replacementStatusLabels: Record<ProviderReplacementStatus, string> = {
   preparing_target: 'Preparing new provider',
@@ -206,6 +206,7 @@ const providerIneligibleReasons: Record<string, string> = {
   upload_speed_untested: 'Run an upload speed test before selecting this provider.',
   upload_speed_failed: 'The upload speed test failed. Retry it before selecting this provider.',
   previously_used: 'This provider has already been used by the bucket. Choose it manually to reuse it.',
+  creation_refused: 'Recently refused to set up storage.',
   required_provider_unavailable: 'This choice would leave the bucket without a required provider.',
 }
 
@@ -241,8 +242,15 @@ export function providerCandidateRegistryLine(candidate: ReplacementProviderCand
 
 /** Extra context for a choosable provider, or null when there is nothing to add. */
 export function providerCandidateNote(candidate: ReplacementProviderCandidate) {
-  if (!candidate.manual_selectable || !candidate.previously_used) return null
-  return 'Used by this bucket before'
+  if (!candidate.manual_selectable) return null
+  if (candidate.creation_refused_at) return `Refused to set up storage ${timeAgo(candidate.creation_refused_at)}`
+  return candidate.previously_used ? 'Used by this bucket before' : null
+}
+
+/** What choosing a provider that recently refused to set up storage risks, or null. */
+export function providerCandidateRefusalWarning(candidate: ReplacementProviderCandidate) {
+  if (!candidate.creation_refused_at) return null
+  return `This provider refused to set up storage ${timeAgo(candidate.creation_refused_at)} and may refuse again.`
 }
 
 /**

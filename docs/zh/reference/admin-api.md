@@ -156,7 +156,7 @@ description: 查询 SynapS3 Admin API 的认证方式、端点、请求字段和
 - 两种模式都遵守 `filecoin.anchor_provider_tier` 的要求。
 - 所选存储提供方在链上已持有该存储桶的数据集时，替换会在副本迁移前以 `failed` 停止。请换一个存储提供方重新确认。
 
-候选列表（`replacement/providers`）包含所有有健康检查结果的存储提供方，带有 `manual_selectable` 和 `manual_block_reason`：`current_source`、`already_serves_bucket`、`provider_unavailable`、`observation_stale`、`profile_missing`、`profile_url_changed`、`upload_speed_untested` 或 `upload_speed_failed`。
+候选列表（`replacement/providers`）包含所有有健康检查结果的存储提供方，带有 `manual_selectable` 和 `manual_block_reason`：`current_source`、`already_serves_bucket`、`provider_unavailable`、`observation_stale`、`profile_missing`、`profile_url_changed`、`upload_speed_untested` 或 `upload_speed_failed`。因过去 24 小时内拒绝创建数据集而被自动选择跳过的存储提供方还带有 `creation_refused_at`；这次拒绝不影响 `manual_selectable`。
 
 存储桶响应中的数据集条目包含 `replaceable`、`replacement_blocked_reason` 和 `setup_error`。副本的数据集已就绪，或其创建任务已失败时，可以替换该副本。
 

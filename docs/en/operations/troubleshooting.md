@@ -91,7 +91,7 @@ Fix the cause first: RPC connectivity, storage provider reachability, wallet fun
 
 | Operation | Recovery |
 | --- | --- |
-| **Create data set** | **Retry** continues with the same storage provider. To use another one instead, open the bucket's **Storage** tab and replace the provider. |
+| **Create data set** | A storage provider that refuses the request fails the task at once, and automatic selection skips it for 24 hours. If no object is waiting for that replica and no provider replacement involves it, SynapS3 moves the replica to another available storage provider by itself. Otherwise, **Retry** continues with the same storage provider. To use another one instead, open the bucket's **Storage** tab and replace the provider. |
 | **Upload data** | **Retry** checks whether the storage provider already has the data and uploads it again only if it is missing. |
 | **Replace provider** | Recover from the bucket's **Storage** tab. |
 | **Commit batch** | Restore the dependency, then **Retry**. SynapS3 checks the chain before it resubmits the batch. `synaps3 admin storage-confirmation list` lists batches that need attention. |

@@ -47,6 +47,7 @@ import {
   type UploadTransferProgress,
   validateFOCUploadSize,
 } from '@/api/client'
+import { Banner } from '@/components/app/Banner'
 import { BreadcrumbCurrentPage } from '@/components/app/BreadcrumbCurrentPage'
 import { CopyableValue, OptionalCopyableValue } from '@/components/app/CopyableValue'
 import { CursorPagination } from '@/components/app/CursorPagination'
@@ -173,6 +174,7 @@ import {
   dataSetSetupMessage,
   providerCandidateDisabledReason,
   providerCandidateLabel,
+  providerCandidateRefusalWarning,
   replacementConfirmationDescription,
   replacementConfirmationSummary,
   replacementErrorMessage,
@@ -1804,6 +1806,11 @@ function ReplaceProviderDialog({
                 </div>
                 {!inspectedProvider.manual_selectable && (
                   <p className="text-sm text-muted-foreground">{providerCandidateDisabledReason(inspectedProvider)}</p>
+                )}
+                {inspectedProvider.manual_selectable && providerCandidateRefusalWarning(inspectedProvider) && (
+                  <Banner tone="warning" icon={TriangleAlert}>
+                    {providerCandidateRefusalWarning(inspectedProvider)}
+                  </Banner>
                 )}
                 <ProviderProfileDetails
                   profile={inspectedProvider.provider_profile}

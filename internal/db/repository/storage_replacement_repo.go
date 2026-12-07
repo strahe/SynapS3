@@ -83,19 +83,25 @@ func (r *BunStorageReplacementRepo) Authorize(ctx context.Context, input Authori
 			return fmt.Errorf("authorizing provider replacement: %w", storagereplacement.ErrInvalidTarget)
 		}
 		// Unretired generations reserve the provider across all replica slots.
-		var total, inUse int
-		err = db.NewSelect().
-			Model((*model.StorageDataSet)(nil)).
-			ColumnExpr("COUNT(*), COUNT(*) FILTER (WHERE status <> ?)", model.StorageDataSetStatusRetired).
+		var held []model.StorageDataSet
+		if err := db.NewSelect().Model(&held).
 			Where("bucket_id = ? AND provider_id = ?", input.BucketID, input.TargetProviderID).
-			Scan(ctx, &total, &inUse)
-		if err != nil {
+			Scan(ctx); err != nil {
 			return fmt.Errorf("checking replacement target provider: %w", err)
+		}
+		var used, inUse int
+		for i := range held {
+			if held[i].Status != model.StorageDataSetStatusRetired {
+				inUse++
+			}
+			if !held[i].RefusedBeforeCreation() {
+				used++
+			}
 		}
 		if inUse > 0 {
 			return fmt.Errorf("authorizing provider replacement: %w", storagereplacement.ErrTargetInUse)
 		}
-		if input.SelectionMode == storagereplacement.SelectionModeAutomatic && total > 0 {
+		if input.SelectionMode == storagereplacement.SelectionModeAutomatic && used > 0 {
 			return fmt.Errorf("authorizing provider replacement: %w", storagereplacement.ErrNoEligibleProvider)
 		}
 		if err := abandonUnsentReplacementTargets(ctx, db, source.ID); err != nil {

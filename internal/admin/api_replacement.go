@@ -417,15 +417,18 @@ func (s *Server) resolveReplacementProvider(ctx context.Context, bucket *model.B
 	if err != nil {
 		return idtypes.OnChainID{}, admission, err
 	}
-	for _, binding := range bindings {
-		key := binding.ProviderID.String()
-		if excluded[key] != providerselect.ExclusionBucketInUse {
+	for i := range bindings {
+		key := bindings[i].ProviderID.String()
+		if excluded[key] != providerselect.ExclusionBucketInUse && !bindings[i].RefusedBeforeCreation() {
 			excluded[key] = providerselect.ExclusionPreviouslyUsed
 		}
 	}
 	in := providerselect.Inventory{Admission: admission, UploadSpeedRequired: true}
 	for _, candidate := range candidates {
 		in.Candidates = append(in.Candidates, candidate.Selection)
+		if key := candidate.ProviderID.String(); candidate.CreationRefusedAt != nil && excluded[key] == "" {
+			excluded[key] = providerselect.ExclusionCreationRefused
+		}
 	}
 	selected, err := providerselect.Select(in, bucket.ProviderSelectionStrategy, 1, excluded, hasTrusted)
 	if err != nil {
@@ -503,8 +506,15 @@ func (s *Server) replacementProviderCandidatesFor(
 	if err := s.repos.EnrichProviderCandidates(ctx, &in); err != nil {
 		return nil, err
 	}
+	refused, err := s.creationRefusals(ctx, bucket.ID, in.Candidates)
+	if err != nil {
+		return nil, err
+	}
 	for i, c := range in.Candidates {
 		candidates[i].Selection = c
+		if at, ok := refused[c.ID.String()]; ok {
+			candidates[i].CreationRefusedAt = &at
+		}
 		if !candidates[i].Eligible {
 			continue
 		}
@@ -520,6 +530,16 @@ func (s *Server) replacementProviderCandidatesFor(
 		}
 	}
 	return candidates, nil
+}
+
+// creationRefusals reports the candidates automatic selection skips because
+// they recently refused to create a data set. Without a storage client the
+// record keeper is unknown and nothing is skipped.
+func (s *Server) creationRefusals(ctx context.Context, bucketID int64, candidates []providerselect.Candidate) (map[string]time.Time, error) {
+	if s.objectStorage == nil {
+		return nil, nil
+	}
+	return s.repos.CreationRefusals(ctx, bucketID, s.objectStorage.ContextIdentity().RecordKeeper, candidates)
 }
 
 var (
@@ -551,7 +571,7 @@ func (s *Server) writeReplacementError(w http.ResponseWriter, err error, bucketN
 		}
 		writeJSON(w, http.StatusConflict, map[string]string{"error": message, "code": "required_provider_unavailable"})
 	case errors.Is(err, providerselect.ErrCandidatesTemporarilyUnavailable):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "No provider is currently available for this replica. Refresh providers and try again.", "code": "no_eligible_provider"})
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "No provider is currently available for automatic selection. Refresh providers and try again, or choose a provider manually.", "code": "no_eligible_provider"})
 	case errors.Is(err, errApprovalCheckUnavailable):
 		s.logger.Warn("api: provider requirement check failed", "error", err)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not confirm the provider requirement. Try again.", "code": "approval_check_unavailable"})
@@ -902,6 +922,7 @@ type replacementProviderResponse struct {
 	ManualBlockReason            string                             `json:"manual_block_reason,omitempty"`
 	ApprovedFresh                bool                               `json:"approved_fresh"`
 	PreviouslyUsed               bool                               `json:"previously_used"`
+	CreationRefusedAt            string                             `json:"creation_refused_at,omitempty"`
 	ProviderIdentity             *providerIdentityResponse          `json:"provider_identity,omitempty"`
 	ProviderProfile              *observability.ProviderProfile     `json:"provider_profile,omitempty"`
 	Observation                  *observability.ProviderObservation `json:"observation,omitempty"`
@@ -998,6 +1019,9 @@ func (s *Server) handleAPIListDataSetReplacementProviders(w http.ResponseWriter,
 			ProviderIdentity:  providerIdentityFromSnapshot(identities, candidate.ProviderID),
 			Observation:       candidate.Observation,
 			ProviderProfile:   candidate.Profile,
+		}
+		if candidate.CreationRefusedAt != nil {
+			view.CreationRefusedAt = candidate.CreationRefusedAt.UTC().Format(time.RFC3339)
 		}
 		var test *providerbenchmark.Result
 		if row, ok := speedTests[candidate.ProviderID.String()]; ok {
