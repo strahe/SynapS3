@@ -290,12 +290,76 @@ func TestRefusalAfterUnknownOutcomeKeepsFiniteBudget(t *testing.T) {
 	}
 }
 
+func TestResendDropsTheEarlierRefusal(t *testing.T) {
+	runtime, fixture, creates := refusedDataSetCreation(t, 3, false, http.StatusForbidden, http.StatusInternalServerError)
+	failed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusFailed)
+	next, err := runtime.service.Retry(t.Context(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	waitForTask(t, runtime.repos, next.ID, func(*model.Task) bool { return creates.Load() >= 2 })
+	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
+	if err != nil || len(binding.CreationRejection) != 0 {
+		t.Fatalf("a request with an unknown outcome still reads as refused: %s err=%v", binding.CreationRejection, err)
+	}
+}
+
 func TestRefusedDataSetCreationCompletesWhenChainHasTheDataSet(t *testing.T) {
 	runtime, fixture, creates := refusedDataSetCreation(t, 3, true, http.StatusForbidden)
 	completed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusCompleted)
 	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
 	if err != nil || binding.Status != model.StorageDataSetStatusReady || binding.DataSetID == nil || len(binding.CreationRejection) != 0 || completed.RetryCount != 0 || creates.Load() != 1 {
 		t.Fatalf("refusal hid a created data set: task=%#v binding=%#v err=%v", completed, binding, err)
+	}
+}
+
+func TestRetriedRefusalFailsAtOnceAgain(t *testing.T) {
+	runtime, fixture, creates := refusedDataSetCreation(t, 3, false, http.StatusForbidden)
+	failed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusFailed)
+	next, err := runtime.service.Retry(t.Context(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	again := waitForTask(t, runtime.repos, next.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	if again.FailureReason == nil || *again.FailureReason != "dataset_provider_rejected" || again.RetryCount != 0 || creates.Load() != 2 {
+		t.Fatalf("second refusal: failure=%v retries=%d calls=%d", again.FailureReason, again.RetryCount, creates.Load())
+	}
+}
+
+func TestRefusalSurvivesAFailedChainLookup(t *testing.T) {
+	sequence := storedObjectSequence.Add(1)
+	providerID := testOnChainID(t, 143000+sequence)
+	var creates, lookups atomic.Int64
+	target := &testutil.MockStorageTarget{
+		ProviderIDValue: providerID.SDK(),
+		CreateDataSetFunc: func(context.Context, *storage.CreateDataSetOptions) (*storage.CreateDataSetResult, error) {
+			creates.Add(1)
+			return nil, &pdp.HTTPError{Method: http.MethodPost, URL: "https://provider.example/pdp/data-sets", StatusCode: http.StatusForbidden}
+		},
+		FindDataSetByClientIDFunc: func(context.Context, sdktypes.BigInt) (storage.DataSetRef, bool, error) {
+			if lookups.Add(1) == 1 {
+				return storage.DataSetRef{}, false, errors.New("chain lookup unavailable")
+			}
+			return storage.DataSetRef{}, false, nil
+		},
+	}
+	budget := 3
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{
+		storage: &testutil.MockStorageClient{OpenProviderTargetFunc: func(context.Context, sdktypes.BigInt, storage.NewProviderContextOptions) (synapse.ProviderTarget, error) {
+			return target, nil
+		}},
+		policy: cache.EvictionPolicyNone, maxAttempts: &budget,
+	})
+	fixture := seedDataSetEnsure(t, runtime, providerID, fmt.Sprintf("refusal-lookup-%d", sequence))
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	if failed.FailureReason == nil || *failed.FailureReason != "dataset_provider_rejected" || creates.Load() != 2 {
+		t.Fatalf("refusal after a failed lookup: failure=%v calls=%d", failed.FailureReason, creates.Load())
 	}
 }
 

@@ -328,11 +328,9 @@ func (h *EnsureHandler) sendDataSetCreation(
 	if submission.StatusURL != "" {
 		return h.recoverDataSetCreation(ctx, execution, binding, provider, checkpoint, clientDataSetID, false)
 	}
-	var keepRefusal taskengine.Settlement
 	if statusCode, refused := synapse.ClassifyDataSetCreationRejection(createErr); refused && !notified && !dataSetSubmissionRecorded(binding, checkpoint) {
 		checkpoint.Refusals++
-		keepRefusal = dataSetCheckpointSettlement(execution, binding.ID, checkpoint)
-		if result, settled := h.settleDataSetRefusal(ctx, execution, binding, provider, checkpoint, clientDataSetID, statusCode, createErr, keepRefusal); settled {
+		if result, settled := h.settleDataSetRefusal(ctx, execution, binding, provider, checkpoint, clientDataSetID, statusCode, createErr); settled {
 			return result
 		}
 	}
@@ -347,19 +345,14 @@ func (h *EnsureHandler) sendDataSetCreation(
 	}
 	return taskengine.RetryInMode(createErr, "provider_confirmation", model.TaskResumeModeRecover,
 		func(ctx context.Context, repos *repository.Repositories) error {
-			if keepRefusal != nil {
-				if err := keepRefusal(ctx, repos); err != nil {
-					return err
-				}
-			}
 			return repos.Contents.RecordDataSetCreationError(ctx, binding.ID, execution.ID(), summary)
-		}).WithContentionSettlement(keepRefusal)
+		})
 }
 
 // settleDataSetRefusal resolves a create request the provider refused before
-// submitting anything. It ends the task when the chain already has the data
-// set, or when every send of the request was refused and the chain has none;
-// otherwise the caller retries.
+// submitting anything. It returns false only when the chain has no data set
+// for the request and not every send of it was refused; the caller then
+// retries.
 func (h *EnsureHandler) settleDataSetRefusal(
 	ctx context.Context,
 	execution taskengine.Execution,
@@ -369,8 +362,8 @@ func (h *EnsureHandler) settleDataSetRefusal(
 	clientDataSetID sdktypes.BigInt,
 	statusCode int,
 	refusal error,
-	keepCheckpoint taskengine.Settlement,
 ) (taskengine.Result, bool) {
+	keepCheckpoint := dataSetCheckpointSettlement(execution, binding.ID, checkpoint)
 	ref, found, lookupErr := provider.FindDataSetByClientDataSetID(ctx, clientDataSetID)
 	if errors.Is(lookupErr, storage.ErrDataSetCorrelationConflict) {
 		return taskengine.Fail(errors.Join(refusal, lookupErr), "dataset_correlation_conflict", keepCheckpoint).WithContentionSettlement(keepCheckpoint), true

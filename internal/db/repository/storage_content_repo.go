@@ -833,6 +833,7 @@ func (r *BunStorageContentRepo) RecordDataSetClientID(ctx context.Context, id, e
 	res, err := r.db.NewUpdate().
 		Model((*model.StorageDataSet)(nil)).
 		Set("client_data_set_id = ?", clientDataSetID).
+		Set("creation_rejection = NULL").
 		Set("updated_at = ?", time.Now()).
 		Where("id = ?", id).
 		Where("ensure_task_id = ?", ensureTaskID).

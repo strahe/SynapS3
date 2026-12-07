@@ -533,7 +533,7 @@ type StorageContentRepository interface {
 	RecordDataSetCreationRejection(ctx context.Context, id, ensureTaskID int64, evidence model.DataSetCreationRejection) error
 	// RecordDataSetClientID ties a generation to the client data set ID of its
 	// create request before sending, under the expected ensure fence. The ID
-	// never changes later.
+	// never changes later. A refusal recorded for an earlier send is dropped.
 	RecordDataSetClientID(ctx context.Context, id, ensureTaskID int64, clientDataSetID types.OnChainID) error
 	MarkDataSetReady(ctx context.Context, input MarkDataSetReadyInput) error
 	BackfillClientDataSetID(ctx context.Context, input BackfillClientDataSetIDInput) error
