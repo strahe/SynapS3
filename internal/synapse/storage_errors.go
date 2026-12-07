@@ -193,6 +193,22 @@ func ClassifyRemovalRejection(err error) RemovalRejection {
 	return RemovalRejectedByProvider
 }
 
+// ClassifyDataSetCreationRejection reports the status of a CreateDataSet error
+// that is a provider refusal. Curio answers 400, 401, and 403 before sending a
+// transaction, so a refused request never reached the chain.
+func ClassifyDataSetCreationRejection(err error) (statusCode int, rejected bool) {
+	httpErr, ok := errors.AsType[*pdp.HTTPError](err)
+	if !ok {
+		return 0, false
+	}
+	switch httpErr.StatusCode {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
+		return httpErr.StatusCode, true
+	default:
+		return 0, false
+	}
+}
+
 func providerOperationUnavailable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false

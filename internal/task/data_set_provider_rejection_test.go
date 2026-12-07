@@ -37,9 +37,6 @@ func TestDataSetCreationErrorsUseFiniteBudgetAndPreserveRequest(t *testing.T) {
 		failEvidence bool
 		wrongResult  bool
 	}{
-		{name: "400", status: 400},
-		{name: "401", status: 401},
-		{name: "403", status: 403},
 		{name: "500", status: 500},
 		{name: "recorded refusal", status: 403, priorRefusal: true},
 		{name: "submitted and pending", pending: true},
@@ -215,6 +212,154 @@ func TestDataSetCreationErrorsUseFiniteBudgetAndPreserveRequest(t *testing.T) {
 				t.Fatal("provider replacement allowed during manual retry")
 			}
 		})
+	}
+}
+
+// refusedDataSetCreation seeds a create task whose provider answers each send
+// with the next status; the last one repeats. found reports the chain lookup.
+func refusedDataSetCreation(t *testing.T, budget int, found bool, statuses ...int) (handlerTestRuntime, dataSetEnsureFixture, *atomic.Int64) {
+	t.Helper()
+	sequence := storedObjectSequence.Add(1)
+	providerID := testOnChainID(t, 141000+sequence)
+	creates := new(atomic.Int64)
+	target := &testutil.MockStorageTarget{
+		ProviderIDValue: providerID.SDK(),
+		CreateDataSetFunc: func(context.Context, *storage.CreateDataSetOptions) (*storage.CreateDataSetResult, error) {
+			status := statuses[min(int(creates.Add(1)), len(statuses))-1]
+			return nil, &pdp.HTTPError{Method: http.MethodPost, URL: "https://provider.example/pdp/data-sets", StatusCode: status}
+		},
+		FindDataSetByClientIDFunc: func(_ context.Context, clientID sdktypes.BigInt) (storage.DataSetRef, bool, error) {
+			if !found {
+				return storage.DataSetRef{}, false, nil
+			}
+			ref, err := storage.NewDataSetRef(providerID.SDK(), sdktypes.NewBigInt(uint64(142000+sequence)), clientID)
+			return ref, err == nil, err
+		},
+	}
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{
+		storage: &testutil.MockStorageClient{OpenProviderTargetFunc: func(context.Context, sdktypes.BigInt, storage.NewProviderContextOptions) (synapse.ProviderTarget, error) {
+			return target, nil
+		}},
+		policy: cache.EvictionPolicyNone, maxAttempts: &budget,
+	})
+	seedProviderSelection(t, runtime, providerID.SDK())
+	return runtime, seedDataSetEnsure(t, runtime, providerID, fmt.Sprintf("creation-refused-%d", sequence)), creates
+}
+
+func TestRefusedDataSetCreationFailsAtOnce(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			runtime, fixture, creates := refusedDataSetCreation(t, 3, false, status)
+			failed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusFailed)
+			if failed.FailureReason == nil || *failed.FailureReason != "dataset_provider_rejected" || failed.RetryCount != 0 || creates.Load() != 1 {
+				t.Fatalf("refusal outcome: failure=%v retries=%d calls=%d", failed.FailureReason, failed.RetryCount, creates.Load())
+			}
+			binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
+			if err != nil || !binding.IsCurrent || binding.EnsureTaskID == nil || *binding.EnsureTaskID != failed.ID || binding.DataSetID != nil || binding.ClientDataSetID == nil {
+				t.Fatalf("refused generation lost its request or owner: %#v err=%v", binding, err)
+			}
+			var evidence model.DataSetCreationRejection
+			if err := json.Unmarshal(binding.CreationRejection, &evidence); err != nil || !evidence.Valid() || evidence.StatusCode != status ||
+				!evidence.ClientDataSetID.Equal(*binding.ClientDataSetID) || evidence.ServiceURL != "https://provider.example" ||
+				evidence.RecordKeeper != testutil.DefaultContextIdentity.RecordKeeper {
+				t.Fatalf("refusal record: %s err=%v", binding.CreationRejection, err)
+			}
+			if _, local, err := runtime.repos.Replacements.SourceEligibility(t.Context(), binding.ID); err != nil || !local {
+				t.Fatalf("refused source eligibility: local=%v err=%v", local, err)
+			}
+			next, err := runtime.service.Retry(t.Context(), failed.ID)
+			if err != nil || next.Status != model.TaskStatusPending || string(next.Checkpoint) != string(failed.Checkpoint) {
+				t.Fatalf("manual retry: next=%#v err=%v", next, err)
+			}
+		})
+	}
+}
+
+func TestRefusalAfterUnknownOutcomeKeepsFiniteBudget(t *testing.T) {
+	const budget = 3
+	runtime, fixture, creates := refusedDataSetCreation(t, budget, false, http.StatusInternalServerError, http.StatusForbidden)
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
+		return task.Status == model.TaskStatusFailed
+	})
+	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
+	if err != nil || failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || creates.Load() != budget || len(binding.CreationRejection) != 0 {
+		t.Fatalf("refusal after an unknown outcome: failure=%v calls=%d rejection=%s err=%v", failed.FailureReason, creates.Load(), binding.CreationRejection, err)
+	}
+}
+
+func TestResendDropsTheEarlierRefusal(t *testing.T) {
+	runtime, fixture, creates := refusedDataSetCreation(t, 3, false, http.StatusForbidden, http.StatusInternalServerError)
+	failed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusFailed)
+	next, err := runtime.service.Retry(t.Context(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	waitForTask(t, runtime.repos, next.ID, func(*model.Task) bool { return creates.Load() >= 2 })
+	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
+	if err != nil || len(binding.CreationRejection) != 0 {
+		t.Fatalf("a request with an unknown outcome still reads as refused: %s err=%v", binding.CreationRejection, err)
+	}
+}
+
+func TestRefusedDataSetCreationCompletesWhenChainHasTheDataSet(t *testing.T) {
+	runtime, fixture, creates := refusedDataSetCreation(t, 3, true, http.StatusForbidden)
+	completed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusCompleted)
+	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
+	if err != nil || binding.Status != model.StorageDataSetStatusReady || binding.DataSetID == nil || len(binding.CreationRejection) != 0 || completed.RetryCount != 0 || creates.Load() != 1 {
+		t.Fatalf("refusal hid a created data set: task=%#v binding=%#v err=%v", completed, binding, err)
+	}
+}
+
+func TestRetriedRefusalFailsAtOnceAgain(t *testing.T) {
+	runtime, fixture, creates := refusedDataSetCreation(t, 3, false, http.StatusForbidden)
+	failed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusFailed)
+	next, err := runtime.service.Retry(t.Context(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	again := waitForTask(t, runtime.repos, next.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	if again.FailureReason == nil || *again.FailureReason != "dataset_provider_rejected" || again.RetryCount != 0 || creates.Load() != 2 {
+		t.Fatalf("second refusal: failure=%v retries=%d calls=%d", again.FailureReason, again.RetryCount, creates.Load())
+	}
+}
+
+func TestRefusalSurvivesAFailedChainLookup(t *testing.T) {
+	sequence := storedObjectSequence.Add(1)
+	providerID := testOnChainID(t, 143000+sequence)
+	var creates, lookups atomic.Int64
+	target := &testutil.MockStorageTarget{
+		ProviderIDValue: providerID.SDK(),
+		CreateDataSetFunc: func(context.Context, *storage.CreateDataSetOptions) (*storage.CreateDataSetResult, error) {
+			creates.Add(1)
+			return nil, &pdp.HTTPError{Method: http.MethodPost, URL: "https://provider.example/pdp/data-sets", StatusCode: http.StatusForbidden}
+		},
+		FindDataSetByClientIDFunc: func(context.Context, sdktypes.BigInt) (storage.DataSetRef, bool, error) {
+			if lookups.Add(1) == 1 {
+				return storage.DataSetRef{}, false, errors.New("chain lookup unavailable")
+			}
+			return storage.DataSetRef{}, false, nil
+		},
+	}
+	budget := 3
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{
+		storage: &testutil.MockStorageClient{OpenProviderTargetFunc: func(context.Context, sdktypes.BigInt, storage.NewProviderContextOptions) (synapse.ProviderTarget, error) {
+			return target, nil
+		}},
+		policy: cache.EvictionPolicyNone, maxAttempts: &budget,
+	})
+	fixture := seedDataSetEnsure(t, runtime, providerID, fmt.Sprintf("refusal-lookup-%d", sequence))
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	if failed.FailureReason == nil || *failed.FailureReason != "dataset_provider_rejected" || creates.Load() != 2 {
+		t.Fatalf("refusal after a failed lookup: failure=%v calls=%d", failed.FailureReason, creates.Load())
 	}
 }
 
