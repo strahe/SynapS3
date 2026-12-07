@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/systemtest"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
@@ -63,7 +64,7 @@ func TestSystemGoldenPath(t *testing.T) {
 	if err != nil || adminBody != string(content) {
 		t.Fatalf("Admin download: bytes=%d, error=%v", len(adminBody), err)
 	}
-	e2e.Eventually(t, t.Context(), time.Second, "client transfer metrics", func(ctx context.Context) (string, bool, error) {
+	e2e.Eventually(t, t.Context(), testwait.Timeout, "client transfer metrics", func(ctx context.Context) (string, bool, error) {
 		metrics, err := admin.GetJSON(ctx, "/metrics", nil)
 		upload := fmt.Sprintf("synaps3_transfer_bytes_total{direction=\"upload\",scope=\"client\"} %d\n", len(content))
 		download := fmt.Sprintf("synaps3_transfer_bytes_total{direction=\"download\",scope=\"client\"} %d\n", 2*len(content))
@@ -97,7 +98,7 @@ func TestSystemGoldenPath(t *testing.T) {
 	})
 
 	provenancePath := "/api/v1/buckets/" + bucket + "/objects/provenance?version_id=" + url.QueryEscape(object.VersionID)
-	provenance := e2e.Eventually(t, t.Context(), 5*time.Second, "three readable committed copies", func(ctx context.Context) (e2e.ProvenanceResponse, bool, error) {
+	provenance := e2e.Eventually(t, t.Context(), testwait.Timeout, "three readable committed copies", func(ctx context.Context) (e2e.ProvenanceResponse, bool, error) {
 		var value e2e.ProvenanceResponse
 		_, err := admin.GetJSON(ctx, provenancePath, &value)
 		if err != nil {
@@ -117,7 +118,7 @@ func TestSystemGoldenPath(t *testing.T) {
 		t.Fatalf("provenance state = %q, want stored", provenance.State)
 	}
 
-	e2e.Eventually(t, t.Context(), 5*time.Second, "completed upload tasks", func(ctx context.Context) (string, bool, error) {
+	e2e.Eventually(t, t.Context(), testwait.Timeout, "completed upload tasks", func(ctx context.Context) (string, bool, error) {
 		var tasks e2e.TaskListResponse
 		raw, err := admin.GetJSON(ctx, "/api/v1/tasks?scope=history&type=upload_plan&limit=100", &tasks)
 		if err != nil {
@@ -140,7 +141,7 @@ func TestSystemGoldenPath(t *testing.T) {
 		return raw, completed > 0 && failed == 0, nil
 	})
 
-	e2e.Eventually(t, t.Context(), 5*time.Second, "automatic cache eviction", func(ctx context.Context) (string, bool, error) {
+	e2e.Eventually(t, t.Context(), testwait.Timeout, "automatic cache eviction", func(ctx context.Context) (string, bool, error) {
 		var list e2e.ObjectListResponse
 		raw, err := admin.GetJSON(ctx, "/api/v1/buckets/"+bucket+"/objects?prefix="+url.QueryEscape(key), &list)
 		if err != nil {
@@ -151,7 +152,7 @@ func TestSystemGoldenPath(t *testing.T) {
 	})
 	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
 
-	e2e.Eventually(t, t.Context(), 5*time.Second, "provider and dataset observability snapshots", func(ctx context.Context) (string, bool, error) {
+	e2e.Eventually(t, t.Context(), testwait.Timeout, "provider and dataset observability snapshots", func(ctx context.Context) (string, bool, error) {
 		var providers e2e.ProviderObservationPage
 		providerRaw, err := admin.GetJSON(ctx, "/api/v1/observability/providers?limit=20", &providers)
 		if err != nil {
@@ -167,12 +168,13 @@ func TestSystemGoldenPath(t *testing.T) {
 		return providerRaw + "\n" + dataSetRaw,
 			providers.Summary.Available == systemtest.MemoryFilecoinProviders && dataSets.Summary.Available == 3, nil
 	})
+	e2e.WaitForNoLiveTasks(t, t.Context(), admin, "upload_plan", "cache_evict")
 	if _, err := s3Client.DeleteObject(t.Context(), &awss3.DeleteObjectInput{
 		Bucket: aws.String(bucket), Key: aws.String(key), VersionId: aws.String(object.VersionID),
 	}); err != nil {
 		t.Fatalf("DeleteObject: %v", err)
 	}
-	e2e.Eventually(t, t.Context(), 15*time.Second, "three removal batches and content cleanup complete", func(ctx context.Context) (string, bool, error) {
+	e2e.Eventually(t, t.Context(), testwait.Timeout, "three removal batches and content cleanup complete", func(ctx context.Context) (string, bool, error) {
 		var batches, cleanups e2e.TaskListResponse
 		batchRaw, err := admin.GetJSON(ctx, "/api/v1/tasks?scope=history&type=storage_removal&limit=100", &batches)
 		if err != nil {

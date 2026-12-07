@@ -17,6 +17,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectdeletion"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/storage"
 )
 
@@ -106,7 +107,7 @@ func TestOpenVersionDoesNotRehydrateAfterPermanentDeletion(t *testing.T) {
 	}()
 	select {
 	case <-downloadStarted:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("provider download did not start")
 	}
 
@@ -144,7 +145,7 @@ func TestOpenVersionDoesNotRehydrateAfterPermanentDeletion(t *testing.T) {
 	var opened openResult
 	select {
 	case opened = <-openDone:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("OpenVersion did not return after provider download resumed")
 	}
 	if opened.err != nil {

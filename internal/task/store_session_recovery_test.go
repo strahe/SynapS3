@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -526,19 +525,8 @@ func TestStoreSessionObservationStartsAfterUploadAdmission(t *testing.T) {
 			}
 			if outcome == "canceled settlement rollback" {
 				retries := newSettlementRetryController()
-				var excluded []int64
-				if err := runtime.db.NewSelect().Model((*model.Task)(nil)).Column("id").Where("id <> ?", row.ID).Scan(t.Context(), &excluded); err != nil {
-					t.Fatal(err)
-				}
-				repos := *runtime.repos
-				repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1, excludedTaskIDs: excluded}
-				engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-					Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-					SettlementRetryWait: retries.wait,
-				}, &repos, handlerExecutionRegistry(t, runtime), slog.Default())
-				if err != nil {
-					t.Fatal(err)
-				}
+				repos, _ := singleTaskRepositories(runtime, runtime.repos, row, 1)
+				engine := newTestEngine(t, runtime, testEngineOptions{repos: repos, settlementRetryWait: retries.wait})
 				restore := testutil.FailWrites(t, runtime.db, "tasks", "UPDATE", fmt.Sprintf("NEW.id = %d AND OLD.status = 'running' AND NEW.status = 'pending'", row.ID), "observation settlement rejected")
 				restored := false
 				defer func() {
@@ -549,9 +537,7 @@ func TestStoreSessionObservationStartsAfterUploadAdmission(t *testing.T) {
 				cancel, done := runEngine(t, engine)
 				defer stopHandlerEngine(t, cancel, done)
 				retries.allowRetries(t, row.ID, row.ClaimGeneration+1)
-				row = waitForTask(t, runtime.repos, row.ID, func(current *model.Task) bool {
-					return current.Status == model.TaskStatusRunning && current.ResumeMode == model.TaskResumeModeRecover && current.LeaseUntil != nil && current.LeaseUntil.Before(time.Now().Add(2*handlerTestPollInterval))
-				}, 3*handlerTestLeaseDuration)
+				row = awaitAbandonedClaim(t, runtime, row.ID)
 				stopHandlerEngine(t, cancel, done)
 				var beforeRecovery struct {
 					Started time.Time `json:"observation_started_at"`
@@ -564,7 +550,7 @@ func TestStoreSessionObservationStartsAfterUploadAdmission(t *testing.T) {
 				restored = true
 				row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
 			} else {
-				row = runStorageTaskClaims(t, runtime, row, model.TaskStatusPending, 1, 3*handlerTestLeaseDuration)
+				row = runStorageTaskClaims(t, runtime, row, model.TaskStatusPending, 1)
 			}
 			var finished time.Time
 			select {

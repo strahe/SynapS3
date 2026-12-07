@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 func TestGateDeletionWaitExpiresWithoutBlockingLaterReaders(t *testing.T) {
@@ -154,8 +155,8 @@ func TestGateWaitsForOpenedBodyBeforeDeletion(t *testing.T) {
 	if err := opened.Body.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	waitForGateSignal(t, deleteStarted, time.Second, "deletion start")
-	waitForGateSignal(t, deleteDone, time.Second, "deletion completion")
+	waitForGateSignal(t, deleteStarted, "deletion start")
+	waitForGateSignal(t, deleteDone, "deletion completion")
 }
 
 func TestGateHoldReadProtectsMultipleOpensAsOneOperation(t *testing.T) {
@@ -194,8 +195,8 @@ func TestGateHoldReadProtectsMultipleOpensAsOneOperation(t *testing.T) {
 	}()
 	release()
 	release()
-	waitForGateSignal(t, deleteStarted, time.Second, "deletion after shared read guard")
-	waitForGateSignal(t, deleteDone, time.Second, "deletion completion")
+	waitForGateSignal(t, deleteStarted, "deletion after shared read guard")
+	waitForGateSignal(t, deleteDone, "deletion completion")
 	assertGateRetired(t, gate, "content-1")
 }
 
@@ -219,9 +220,9 @@ func TestGateBlocksAccessWhileDeletionRuns(t *testing.T) {
 			}()
 			t.Cleanup(func() {
 				releaseDeletion()
-				waitForGateSignal(t, deleteDone, time.Second, "deletion completion")
+				waitForGateSignal(t, deleteDone, "deletion completion")
 			})
-			waitForGateSignal(t, deleteStarted, time.Second, "deletion start")
+			waitForGateSignal(t, deleteStarted, "deletion start")
 
 			var accessCalled atomic.Bool
 			access := func(ctx context.Context) error {
@@ -267,7 +268,7 @@ func TestGateBlocksAccessWhileDeletionRuns(t *testing.T) {
 				t.Fatal("canceled cache access entered its callback")
 			}
 			releaseDeletion()
-			waitForGateSignal(t, deleteDone, time.Second, "deletion completion")
+			waitForGateSignal(t, deleteDone, "deletion completion")
 			if err := access(t.Context()); err != nil || !accessCalled.Load() {
 				t.Fatalf("cache access after deletion: called=%v err=%v", accessCalled.Load(), err)
 			}
@@ -291,7 +292,7 @@ func TestGateSerializesCommitWithDeletion(t *testing.T) {
 		}
 		close(commitDone)
 	}()
-	waitForGateSignal(t, commitStarted, time.Second, "commit start")
+	waitForGateSignal(t, commitStarted, "commit start")
 
 	deleteStarted := make(chan struct{})
 	go func() {
@@ -306,8 +307,8 @@ func TestGateSerializesCommitWithDeletion(t *testing.T) {
 	}
 
 	close(releaseCommit)
-	waitForGateSignal(t, commitDone, time.Second, "commit completion")
-	waitForGateSignal(t, deleteStarted, time.Second, "deletion start")
+	waitForGateSignal(t, commitDone, "commit completion")
+	waitForGateSignal(t, deleteStarted, "deletion start")
 }
 
 func TestGateRetiresIdleEntries(t *testing.T) {
@@ -343,11 +344,11 @@ func assertGateRetired(t *testing.T, gate *Gate, key string) {
 	}
 }
 
-func waitForGateSignal(t *testing.T, signal <-chan struct{}, timeout time.Duration, name string) {
+func waitForGateSignal(t *testing.T, signal <-chan struct{}, name string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(timeout):
+	case <-time.After(testwait.Timeout):
 		t.Fatalf("timed out waiting for %s", name)
 	}
 }
@@ -357,7 +358,7 @@ func waitForGateResult(t *testing.T, result <-chan error, name string) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatalf("timed out waiting for %s", name)
 		return nil
 	}

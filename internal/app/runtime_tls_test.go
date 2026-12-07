@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/strahe/synaps3/internal/config"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/versity/versitygw/auth"
 	"github.com/versity/versitygw/backend"
 	"github.com/versity/versitygw/s3api"
@@ -86,7 +87,7 @@ func TestS3ServerTLSHealthAndShutdown(t *testing.T) {
 		address = addrs[0].String()
 	case err := <-served:
 		t.Fatalf("ServeMultiPort returned before binding: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("S3 server did not report its bound address")
 	}
 	trusted, err := x509.ParseCertificate(der)

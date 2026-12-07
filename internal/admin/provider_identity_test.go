@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 type actorIdentityResolverFunc func(context.Context, common.Address) (string, string, error)
@@ -145,7 +146,7 @@ func waitForActorSignal[T any](t *testing.T, channel <-chan T) T {
 	select {
 	case value := <-channel:
 		return value
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("actor lookup did not complete")
 		var zero T
 		return zero

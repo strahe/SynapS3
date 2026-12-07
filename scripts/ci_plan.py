@@ -35,7 +35,7 @@ S3_TESTS = {
     "tests/system/s3_upgrade_test.go",
 }
 SHARED_GO_HELPERS = (
-    "internal/systemtest/", "internal/testutil/", "internal/testpg/",
+    "internal/systemtest/", "internal/testutil/", "internal/testpg/", "internal/testwait/",
     "cmd/synaps3-systemtest/",
 )
 GUIDANCE_FILES = {

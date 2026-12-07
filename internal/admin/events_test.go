@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 func TestAdminEventsStopForInvalidatedSessions(t *testing.T) {
@@ -129,7 +131,7 @@ func TestAdminEventHubPublishesEnvelopeToSubscribers(t *testing.T) {
 		if payload.Seq != 1 || payload.Topic != "provider_identity_updated" || payload.ProviderID != "101" || payload.Identity != nil {
 			t.Fatalf("payload = %#v, want provider ID only", payload)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("event was not delivered")
 	}
 }
@@ -145,7 +147,7 @@ func TestAdminEventHubDoesNotBlockOnSlowSubscribers(t *testing.T) {
 		hub.publish("provider_identity_updated", map[string]any{"provider_id": "101"})
 		select {
 		case <-fast:
-		case <-time.After(time.Second):
+		case <-time.After(testwait.Timeout):
 			t.Fatal("fast subscriber did not receive event while slow subscriber filled")
 		}
 	}
@@ -159,7 +161,7 @@ func TestAdminEventHubDoesNotBlockOnSlowSubscribers(t *testing.T) {
 		if event.seq != adminEventSubscriberBuffer+1 {
 			t.Fatalf("fast event seq = %d, want latest event after slow subscriber filled", event.seq)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("fast subscriber was blocked by slow subscriber")
 	}
 }
@@ -342,22 +344,31 @@ func TestAdminEventsHandlerReturnsUnavailableWithoutHub(t *testing.T) {
 
 func readSSEEventLines(t *testing.T, reader *bufio.Reader) []string {
 	t.Helper()
-	lines := make([]string, 0, 4)
-	deadline := time.After(time.Second)
-	for {
-		select {
-		case <-deadline:
-			t.Fatalf("timed out reading SSE event lines: %#v", lines)
-		default:
+	type event struct {
+		lines []string
+		err   error
+	}
+	read := make(chan event, 1)
+	go func() {
+		lines := make([]string, 0, 4)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || line == "\n" {
+				read <- event{lines: lines, err: err}
+				return
+			}
+			lines = append(lines, line)
 		}
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			t.Fatalf("read SSE event: %v", err)
+	}()
+	select {
+	case got := <-read:
+		if got.err != nil {
+			t.Fatalf("read SSE event: %v", got.err)
 		}
-		if line == "\n" {
-			return lines
-		}
-		lines = append(lines, line)
+		return got.lines
+	case <-time.After(testwait.Timeout):
+		t.Fatal("timed out reading SSE event lines")
+		return nil
 	}
 }
 
@@ -391,7 +402,7 @@ func receiveAdminEvent(t *testing.T, events <-chan adminEvent) adminEvent {
 	select {
 	case event := <-events:
 		return event
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("event was not delivered")
 		return adminEvent{}
 	}
@@ -401,7 +412,7 @@ func waitForClosed(t *testing.T, done <-chan struct{}, name string) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatalf("%s did not finish", name)
 	}
 }

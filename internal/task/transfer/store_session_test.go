@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/strahe/synaps3/internal/cacheaccess"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/piece"
 )
 
@@ -53,7 +54,7 @@ func TestStoreContextReaderCloseIsIdempotent(t *testing.T) {
 				if !errors.Is(err, closeErr) || raw.closes.Load() != 1 {
 					t.Fatalf("repeated Close: calls=%d err=%v", raw.closes.Load(), err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("repeated Close did not return")
 			}
 		})
@@ -86,7 +87,7 @@ func TestStoreContextReaderCancellationStopsPieceCalculation(t *testing.T) {
 	}()
 	select {
 	case <-raw.started:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("piece calculation did not start reading cached bytes")
 	}
 	cancel()
@@ -95,7 +96,7 @@ func TestStoreContextReaderCancellationStopsPieceCalculation(t *testing.T) {
 		if err == nil {
 			t.Fatal("canceled piece calculation returned success")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("piece calculation did not stop after cancellation")
 	}
 	if err := reader.Close(); err != nil {
@@ -150,19 +151,19 @@ func TestStoreCancellationRetainsCacheLockUntilReadExits(t *testing.T) {
 	}()
 	select {
 	case <-raw.started:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("upload did not start reading cached bytes")
 	}
 	cancel()
 	select {
 	case <-raw.unwinding:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("cancellation did not close the underlying cache reader")
 	}
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- body.Close() }()
 	deleteDone := make(chan error, 1)
-	deleteCtx, cancelDelete := context.WithTimeout(t.Context(), time.Second)
+	deleteCtx, cancelDelete := context.WithTimeout(t.Context(), testwait.Timeout)
 	defer cancelDelete()
 	go func() {
 		deleteDone <- gate.GuardDeletion(deleteCtx, "store-body", func() {
@@ -182,7 +183,7 @@ func TestStoreCancellationRetainsCacheLockUntilReadExits(t *testing.T) {
 		if err == nil {
 			t.Fatal("canceled upload read succeeded")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("upload read did not exit")
 	}
 	select {
@@ -190,7 +191,7 @@ func TestStoreCancellationRetainsCacheLockUntilReadExits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("close canceled body: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("upload body did not close after the underlying read exited")
 	}
 	select {
@@ -198,7 +199,7 @@ func TestStoreCancellationRetainsCacheLockUntilReadExits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cache lock was not released after cancellation: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("cache deletion remained blocked after the upload reader exited")
 	}
 }

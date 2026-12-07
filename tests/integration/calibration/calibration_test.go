@@ -27,6 +27,7 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/synapse"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 	sdktypes "github.com/strahe/synapse-go/types"
 )
@@ -507,14 +508,19 @@ func TestCalibrationRuntimeCloseReturnsAfterDeadline(t *testing.T) {
 
 func waitForCloseHelperReady(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatalf("close helper did not become ready")
+		}
 	}
-	t.Fatalf("close helper did not become ready")
 }
 
 func TestCalibrationRuntimeCloseHelperProcess(t *testing.T) {

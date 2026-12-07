@@ -9,6 +9,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 type blockingProgressRepository struct {
@@ -38,7 +39,7 @@ func TestUploadProgressCloseWaitsForInflightWrites(t *testing.T) {
 	reporter.OnProgress(5)
 	select {
 	case <-store.entered:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("progress write did not start")
 	}
 	closed := make(chan struct{})
@@ -54,7 +55,7 @@ func TestUploadProgressCloseWaitsForInflightWrites(t *testing.T) {
 	close(store.release)
 	select {
 	case <-closed:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("Close did not return after the in-flight write completed")
 	}
 	reporter.OnProgress(9)

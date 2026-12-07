@@ -231,7 +231,7 @@ func dropDatabase(ctx context.Context, admin *sql.DB, maintenance, name string) 
 
 func waitForDatabaseClients(ctx context.Context, admin *sql.DB, name string) (int, error) {
 	// PostgreSQL processes Terminate asynchronously after the client closes.
-	deadline := time.Now().Add(250 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var clients int
 		if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity

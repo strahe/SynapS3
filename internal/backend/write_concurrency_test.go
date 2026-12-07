@@ -11,14 +11,17 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/s3response"
 )
 
 func waitForBackendPostgresLockWait(t *testing.T, db *bun.DB, table string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		var waiting int
 		if err := db.NewRaw(`SELECT count(*) FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE ?`,
@@ -28,9 +31,12 @@ func waitForBackendPostgresLockWait(t *testing.T, db *bun.DB, table string) {
 		if waiting > 0 {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatalf("PUT did not wait for a lock on %s", table)
+		}
 	}
-	t.Fatalf("PUT did not wait for a lock on %s", table)
 }
 
 func TestIdenticalPutReadsPipelineStateAfterConcurrentUploadPlanSettlement(t *testing.T) {

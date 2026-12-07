@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/storage"
@@ -151,14 +151,12 @@ func TestDataSetCreationErrorsUseFiniteBudgetAndPreserveRequest(t *testing.T) {
 					t.Fatalf("submitted creation consumed its confirmation budget: task=%#v creates=%d confirmations=%d", waiting, creates.Load(), confirmations.Load())
 				}
 				waiting = setDataSetConfirmationStart(t, runtime, waiting, time.Now().UTC().Add(-31*time.Minute))
-				terminal = runStorageTaskClaims(t, runtime, waiting, model.TaskStatusFailed, int64(budget))
+				terminal = runStorageTaskClaims(t, runtime, waiting, model.TaskStatusFailed, budget)
 			} else {
 				terminal = func() *model.Task {
 					cancel, done := runHandlerEngine(t, runtime)
 					defer stopHandlerEngine(t, cancel, done)
-					return waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
-						return task.Status == model.TaskStatusFailed
-					})
+					return awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusFailed)
 				}()
 			}
 			binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
@@ -281,9 +279,7 @@ func TestRefusalAfterUnknownOutcomeKeepsFiniteBudget(t *testing.T) {
 	runtime, fixture, creates := refusedDataSetCreation(t, budget, false, http.StatusInternalServerError, http.StatusForbidden)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusFailed)
 	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
 	if err != nil || failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || creates.Load() != budget || len(binding.CreationRejection) != 0 {
 		t.Fatalf("refusal after an unknown outcome: failure=%v calls=%d rejection=%s err=%v", failed.FailureReason, creates.Load(), binding.CreationRejection, err)
@@ -293,13 +289,12 @@ func TestRefusalAfterUnknownOutcomeKeepsFiniteBudget(t *testing.T) {
 func TestResendDropsTheEarlierRefusal(t *testing.T) {
 	runtime, fixture, creates := refusedDataSetCreation(t, 3, false, http.StatusForbidden, http.StatusInternalServerError)
 	failed := runOneStorageTask(t, runtime, fixture.ensureTask, model.TaskStatusFailed)
-	next, err := runtime.service.Retry(t.Context(), failed.ID)
-	if err != nil {
+	if _, err := runtime.service.Retry(t.Context(), failed.ID); err != nil {
 		t.Fatal(err)
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, next.ID, func(*model.Task) bool { return creates.Load() >= 2 })
+	waitForCalls(t, creates, 2)
 	binding, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), fixture.binding.ID)
 	if err != nil || len(binding.CreationRejection) != 0 {
 		t.Fatalf("a request with an unknown outcome still reads as refused: %s err=%v", binding.CreationRejection, err)
@@ -324,7 +319,7 @@ func TestRetriedRefusalFailsAtOnceAgain(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	again := waitForTask(t, runtime.repos, next.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	again := awaitTask(t, runtime, next.ID, model.TaskStatusFailed)
 	if again.FailureReason == nil || *again.FailureReason != "dataset_provider_rejected" || again.RetryCount != 0 || creates.Load() != 2 {
 		t.Fatalf("second refusal: failure=%v retries=%d calls=%d", again.FailureReason, again.RetryCount, creates.Load())
 	}
@@ -357,7 +352,7 @@ func TestRefusalSurvivesAFailedChainLookup(t *testing.T) {
 	fixture := seedDataSetEnsure(t, runtime, providerID, fmt.Sprintf("refusal-lookup-%d", sequence))
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	failed := awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "dataset_provider_rejected" || creates.Load() != 2 {
 		t.Fatalf("refusal after a failed lookup: failure=%v calls=%d", failed.FailureReason, creates.Load())
 	}
@@ -768,9 +763,7 @@ func TestUncreatedReplacementCoordinatorWaitsForReadyTarget(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 			if state == "retryable task stopped" || state == "previous replacement failed" {
-				waitForTask(t, runtime.repos, coordinator.ID, func(task *model.Task) bool {
-					return task.Status == model.TaskStatusFailed
-				})
+				awaitTask(t, runtime, coordinator.ID, model.TaskStatusFailed)
 				stopHandlerEngine(t, cancel, done)
 				if err := runtime.repos.Replacements.RetryEligibility(t.Context(), row.ID); err != nil {
 					t.Fatalf("failed setup could not be recovered: %v", err)
@@ -793,7 +786,7 @@ func TestUncreatedReplacementCoordinatorWaitsForReadyTarget(t *testing.T) {
 			if state == "pending" {
 				select {
 				case <-createStarted:
-				case <-time.After(5 * time.Second):
+				case <-time.After(testwait.Timeout):
 					close(allowCreate)
 					t.Fatal("target creation did not start")
 				}
@@ -804,21 +797,18 @@ func TestUncreatedReplacementCoordinatorWaitsForReadyTarget(t *testing.T) {
 					t.Fatalf("pending target took the slot: A=%#v B=%#v %v %v", held, preparing, err, loadErr)
 				}
 			}
-			oldEnsure = waitForTask(t, runtime.repos, oldEnsure.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+			oldEnsure = awaitTask(t, runtime, oldEnsure.ID, model.TaskStatusFailed)
 			oldSource, err := runtime.repos.Contents.GetDataSetBindingByID(t.Context(), source.ID)
 			if err != nil || oldSource.EnsureTaskID != nil || oldEnsure.ClaimGeneration != 1 {
 				t.Fatalf("replaced source retained execution authority: %#v, task=%#v, %v", oldSource, oldEnsure, err)
 			}
 			if targetEnsure != nil {
-				waitForTask(t, runtime.repos, targetEnsure.ID, func(task *model.Task) bool {
-					return task.Status == model.TaskStatusFailed || task.Status == model.TaskStatusCompleted || task.Status == model.TaskStatusCancelled
+				awaitTask(t, runtime, targetEnsure.ID, model.TaskStatusFailed, model.TaskStatusCompleted, model.TaskStatusCancelled)
+				awaitTransitionWaking(t, runtime, coordinator.ID, func() { wakeTask(t, runtime, coordinator.ID) }, func(task *model.Task) bool {
+					return terminalTaskStatus(task.Status)
 				})
-				waitForTask(t, runtime.repos, coordinator.ID, func(task *model.Task) bool { return task.Status != model.TaskStatusRunning })
-				wakeTask(t, runtime, coordinator.ID)
 			}
-			waitForTask(t, runtime.repos, coordinator.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusFailed || task.Status == model.TaskStatusCompleted
-			})
+			awaitTask(t, runtime, coordinator.ID, model.TaskStatusFailed, model.TaskStatusCompleted)
 			stored, err := runtime.repos.Replacements.GetByID(t.Context(), row.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -903,27 +893,21 @@ func TestReadyLocalTargetSchedulesRequiredContentRecovery(t *testing.T) {
 	}
 	coordinator = runStorageTaskClaims(t, runtime, coordinator, model.TaskStatusPending, 2)
 	settled := make(chan struct{}, 1)
-	runtime.engine, err = taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-		OnTaskSettled: func(claimed *model.Task, _ repository.TaskTransition) {
-			if claimed.ID == coordinator.ID {
-				select {
-				case settled <- struct{}{}:
-				default:
-				}
+	runtime.engine = newTestEngine(t, runtime, testEngineOptions{onSettled: func(claimed *model.Task, _ repository.TaskTransition) {
+		if claimed.ID == coordinator.ID {
+			select {
+			case settled <- struct{}{}:
+			default:
 			}
-		},
-	}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
+		}
+	}})
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 	failedSource, err := runtime.repos.Tasks.GetByID(t.Context(), fixture.ensureTask.ID)
 	if err != nil || failedSource.Status != model.TaskStatusFailed || failedSource.FailureReason == nil || *failedSource.FailureReason != reason {
 		t.Fatalf("source creation failure evidence = %#v, %v", failedSource, err)
 	}
-	waitForTask(t, runtime.repos, oldCopyTask.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCancelled })
+	awaitTask(t, runtime, oldCopyTask.ID, model.TaskStatusCancelled)
 	waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*handlerTestLeaseDuration)
 	defer cancelWait()
 	for failed := false; !failed; {

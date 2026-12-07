@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 type settlementRetryStage struct {
@@ -46,7 +48,7 @@ func (c *settlementRetryController) next(t *testing.T, taskID, generation int64,
 		return func() { close(stage.proceed) }
 	case <-t.Context().Done():
 		t.Fatal("test canceled before settlement retry")
-	case <-time.After(3 * handlerTestLeaseDuration):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("task did not reach settlement retry")
 	}
 	return nil

@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 func newTestCache(t *testing.T) *Filesystem {
@@ -888,7 +890,7 @@ func TestDeleteDoesNotWaitForPartBodyOnSharedShard(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Timeout):
 		close(body.released)
 		t.Fatal("Delete waited for a part upload body on the same shard")
 	}
@@ -1046,7 +1048,7 @@ func TestPutStagedCommitAndRollbackCanOverlap(t *testing.T) {
 	}()
 
 	// Keep Commit and Rollback unordered for the race detector.
-	timeout := time.After(5 * time.Second)
+	timeout := time.After(testwait.Timeout)
 	for !fs.Exists(ctx, "bkt", "overlap-key") {
 		select {
 		case <-timeout:

@@ -119,22 +119,15 @@ func TestCommittedSourceWakesPeerPullPlanWaitingForSource(t *testing.T) {
 	requestID, sourceTaskID := fixture.collect(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency:  1,
-		PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-		OnTaskSettled: func(claimed *model.Task, transition repository.TaskTransition) {
-			if claimed.ID == sourceTaskID && transition.Status == model.TaskStatusCompleted {
-				cancel()
-			}
-		},
-	}, repos, handlerExecutionRegistry(t, runtime), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := newTestEngine(t, runtime, testEngineOptions{repos: repos, onSettled: func(claimed *model.Task, transition repository.TaskTransition) {
+		if claimed.ID == sourceTaskID && transition.Status == model.TaskStatusCompleted {
+			cancel()
+		}
+	}})
 	done := make(chan struct{})
 	go func() { _ = engine.Run(ctx); close(done) }()
 	defer stopHandlerEngine(t, cancel, done)
-	waitForCommitTask(t, runtime, sourceTaskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCommitTransition(t, runtime, sourceTaskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	stopHandlerEngine(t, cancel, done)
 	if request := fixture.request(t, requestID); request.Status != storagecommit.RequestStatusConfirmed {
 		t.Fatalf("source request = %#v", request)

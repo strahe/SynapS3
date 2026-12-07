@@ -142,14 +142,14 @@ func TestTrackerSweepDoesNotPersistForgottenCommitAfterDeletion(t *testing.T) {
 		}
 		close(deleteDone)
 	}()
-	waitForGateSignal(t, deleteStarted, time.Second, "deletion start")
+	waitForGateSignal(t, deleteStarted, "deletion start")
 
 	if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
 		t.Fatalf("sweep of busy content: failed=%d err=%v", failed, err)
 	}
 
 	close(releaseDelete)
-	waitForGateSignal(t, deleteDone, time.Second, "deletion completion")
+	waitForGateSignal(t, deleteDone, "deletion completion")
 	if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
 		t.Fatalf("sweep after deletion: failed=%d err=%v", failed, err)
 	}

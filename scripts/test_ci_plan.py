@@ -45,6 +45,7 @@ class RoutingTest(unittest.TestCase):
             ("internal/systemtest/harness_test.go", core),
             ("internal/testutil/mocks.go", core),
             ("internal/testpg/postgres.go", core),
+            ("internal/testwait/testwait.go", core),
             ("cmd/synaps3-systemtest/main.go", core),
             ("tests/system/s3_matrix_test.go", {"s3_compatibility"}),
             ("tests/system/s3_clients_test.go", {"s3_compatibility"}),

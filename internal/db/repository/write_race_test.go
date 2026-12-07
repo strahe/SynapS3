@@ -13,6 +13,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/uptrace/bun"
 )
 
@@ -80,12 +81,14 @@ func waitForPostgresLockWait(t *testing.T, db *bun.DB, table string, backendPID 
 	if len(backendPID) > 0 {
 		select {
 		case pid = <-backendPID[0]:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testwait.Timeout):
 			t.Fatal("competing transaction did not report its backend PID")
 		}
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
 		var waiting int
 		if err := db.NewRaw(`SELECT count(*) FROM pg_stat_activity
 			WHERE datname = current_database() AND (? = 0 OR pid = ?)
@@ -96,9 +99,12 @@ func waitForPostgresLockWait(t *testing.T, db *bun.DB, table string, backendPID 
 		if waiting > 0 {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatalf("transaction %d did not wait for a lock on %s", pid, table)
+		}
 	}
-	t.Fatalf("transaction %d did not wait for a lock on %s", pid, table)
 }
 
 func TestPostgresPermanentDeleteDoesNotWaitForTaskSettlement(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 type unavailableSessionStore struct{ adminsession.Store }
@@ -104,13 +105,13 @@ func TestAdminAuthDatabaseValidationHasDeadlineAndHonorsCancellation(t *testing.
 		if deadline.IsZero() || deadline.After(started.Add(adminSessionStoreTimeout+time.Second)) {
 			t.Fatalf("session validation deadline=%s", deadline)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("session validation did not enter store")
 	}
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("session validation ignored request cancellation")
 	}
 	if rr.Code != http.StatusServiceUnavailable || len(rr.Result().Cookies()) != 0 {

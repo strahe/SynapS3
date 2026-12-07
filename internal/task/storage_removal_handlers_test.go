@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math/big"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 	"github.com/strahe/synaps3/internal/storageremoval"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/storage"
@@ -125,11 +125,8 @@ func (f *removalFixture) step(t *testing.T, status model.TaskStatus) *model.Task
 
 func (f *removalFixture) advance(t *testing.T) {
 	t.Helper()
-	cancel, done := f.start(t)
-	f.row = waitForTask(t, f.runtime.repos, f.row.ID, func(row *model.Task) bool {
-		return row.ClaimGeneration > f.row.ClaimGeneration && row.Status != model.TaskStatusRunning
-	})
-	stopHandlerEngine(t, cancel, done)
+	wakeTask(t, f.runtime, f.row.ID)
+	f.row = stepTask(t, f.runtime, f.row, 1)
 	var err error
 	f.request, err = f.runtime.repos.StorageRemoval.GetRemovalRequest(t.Context(), f.request.RequestID)
 	if err != nil {
@@ -137,20 +134,12 @@ func (f *removalFixture) advance(t *testing.T) {
 	}
 }
 
+// start lets an engine claim the removal task once.
 func (f *removalFixture) start(t *testing.T) (context.CancelFunc, <-chan struct{}) {
 	t.Helper()
 	wakeTask(t, f.runtime, f.row.ID)
-	var excluded []int64
-	if err := f.runtime.db.NewSelect().Model((*model.Task)(nil)).Column("id").Where("id <> ?", f.row.ID).Scan(t.Context(), &excluded); err != nil {
-		t.Fatal(err)
-	}
-	repos := *f.runtime.repos
-	repos.Tasks = &limitedClaimRepository{TaskRepository: f.runtime.repos.Tasks, maximum: 1, excludedTaskIDs: excluded}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration}, &repos, handlerExecutionRegistry(t, f.runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return runEngine(t, engine)
+	repos, _ := singleTaskRepositories(f.runtime, f.runtime.repos, f.row, 1)
+	return runEngine(t, newTestEngine(t, f.runtime, testEngineOptions{repos: repos}))
 }
 
 func (f *removalFixture) sends(t *testing.T) []storageremoval.Send {
@@ -943,7 +932,7 @@ func TestRemovalRetainsHashReturnedDuringShutdown(t *testing.T) {
 	cancel, done := f.start(t)
 	select {
 	case <-reached:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("removal did not send")
 	}
 	stopHandlerEngine(t, cancel, done)
@@ -977,14 +966,13 @@ func TestRemovalPersistentEvidenceFailureRecoversFromAdmissionWithoutExtraSend(t
 	}
 	removeFault := testutil.FailWrites(t, f.runtime.db, "storage_removal_sends", "UPDATE OF tx_hash", "NEW.tx_hash IS NOT NULL AND nextval('removal_persistent_fault') > 0", "injected removal evidence failure")
 	cancel, done := f.start(t)
-	f.row = waitForTask(t, f.runtime.repos, f.row.ID, func(row *model.Task) bool {
-		var failures int64
-		if err := f.runtime.db.NewRaw("SELECT last_value FROM removal_persistent_fault").Scan(t.Context(), &failures); err != nil {
-			t.Fatal(err)
-		}
-		return failures >= 2 && row.Status == model.TaskStatusRunning && calls.Load() == 1
-	})
+	waitForFaultCount(t, f.runtime, "removal_persistent_fault", 2)
 	stopHandlerEngine(t, cancel, done)
+	var err error
+	f.row, err = f.runtime.repos.Tasks.GetByID(t.Context(), f.row.ID)
+	if err != nil || f.row.Status != model.TaskStatusRunning || calls.Load() != 1 {
+		t.Fatalf("removal under persistent evidence failure = %#v calls=%d err=%v", f.row, calls.Load(), err)
+	}
 	removeFault()
 	before := f.sends(t)
 	if len(before) != 1 || before[0].TxHash != nil || len(before[0].Pieces) != 1 || before[0].AttemptedAt == nil || before[0].TaskID == nil {

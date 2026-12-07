@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -19,7 +18,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
-	taskengine "github.com/strahe/synaps3/internal/worker"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
@@ -157,17 +156,11 @@ func TestStorePreparationFailuresRetainCheckpointAndRetry(t *testing.T) {
 					runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
 				}
 				settled := make(chan repository.TaskTransition, 8)
-				runtime.engine, err = taskengine.NewEngine(taskengine.EngineConfig{
-					Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-					OnTaskSettled: func(claimed *model.Task, transition repository.TaskTransition) {
-						if claimed.ID == row.ID {
-							settled <- transition
-						}
-					},
-				}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-				if err != nil {
-					t.Fatal(err)
-				}
+				runtime.engine = newTestEngine(t, runtime, testEngineOptions{onSettled: func(claimed *model.Task, transition repository.TaskTransition) {
+					if claimed.ID == row.ID {
+						settled <- transition
+					}
+				}})
 				cancel, done := runHandlerEngine(t, runtime)
 				t.Cleanup(func() { stopHandlerEngine(t, cancel, done) })
 				waitCtx, cancelWait := context.WithTimeout(t.Context(), 2*handlerTestLeaseDuration)
@@ -243,7 +236,7 @@ func TestStorePreparationFailuresRetainCheckpointAndRetry(t *testing.T) {
 				ready.Store(true)
 				opensBeforeRecovery := cacheOpens.Load()
 				cancel, done = runHandlerEngine(t, runtime)
-				completed := waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+				completed := awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 				if completed.RetryCount != 1 || stores.Load() != 0 || cacheOpens.Load() != opensBeforeRecovery {
 					t.Fatalf("recovery did not confirm the existing piece: task=%#v stores=%d cache_opens=%d", completed, stores.Load(), cacheOpens.Load())
 				}
@@ -291,7 +284,7 @@ func TestStoreReadyCheckpointWriteFailureRetriesWithoutSending(t *testing.T) {
 	runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: baseTasks, maximum: 1}
 	cancel, done := runHandlerEngine(t, runtime)
 	t.Cleanup(func() { stopHandlerEngine(t, cancel, done) })
-	retrying := waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool {
+	retrying := awaitTransition(t, runtime, row.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.RetryCount == 1 && task.ResumeMode == model.TaskResumeModeRecover
 	})
 	if len(retrying.Checkpoint) != 0 || stores.Load() != 0 || checks.Load() != 1 {
@@ -301,7 +294,7 @@ func TestStoreReadyCheckpointWriteFailureRetriesWithoutSending(t *testing.T) {
 	restore()
 	runtime.repos.Tasks = baseTasks
 	cancel, done = runHandlerEngine(t, runtime)
-	completed := waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	completed := awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 	if completed.RetryCount != 1 || len(completed.Checkpoint) == 0 || stores.Load() != 0 || checks.Load() < 2 {
 		t.Fatalf("Ready write recovery = task:%#v stores:%d checks:%d", completed, stores.Load(), checks.Load())
 	}
@@ -379,7 +372,7 @@ func TestStoreAdmissionStopsWithoutRecoveryEvidenceOrWithConflictingOperation(t 
 			} else {
 				cancel, done := runHandlerEngine(t, runtime)
 				defer stopHandlerEngine(t, cancel, done)
-				observed = waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+				observed = awaitTask(t, runtime, row.ID, model.TaskStatusFailed)
 				wantReason := "store_checkpoint_write_failed"
 				if tt.conflict {
 					wantReason = "store_checkpoint_conflict"
@@ -433,7 +426,7 @@ func TestStoreWorkStartsAfterHashPreparation(t *testing.T) {
 	runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskID, func(row *model.Task) bool {
+	awaitTransition(t, runtime, taskID, func(row *model.Task) bool {
 		return row.Status == model.TaskStatusPending && row.ResumeMode == model.TaskResumeModeRecover
 	})
 }
@@ -512,14 +505,14 @@ func TestStoreRechecksExecutionAfterWaitingForCacheReadLock(t *testing.T) {
 			})
 			select {
 			case <-observer.identityLoaded:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("store did not load its creation identity")
 			}
 			if scenario == "cancelled" {
 				cancel()
 				select {
 				case <-done:
-				case <-time.After(2 * time.Second):
+				case <-time.After(testwait.Timeout):
 					t.Fatal("canceled Store did not stop while deletion retained the cache gate")
 				}
 				select {
@@ -536,7 +529,7 @@ func TestStoreRechecksExecutionAfterWaitingForCacheReadLock(t *testing.T) {
 			if scenario == "claim lost" {
 				select {
 				case <-observer.lost:
-				case <-time.After(3 * time.Second):
+				case <-time.After(testwait.Timeout):
 					t.Fatal("store did not revalidate its lost claim")
 				}
 				cancel()
@@ -591,7 +584,7 @@ func TestStoreProcessingWaitAndQueryFailureRetainRecoveryEvidence(t *testing.T) 
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			observed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+			observed := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 				if tt.err != nil || tt.expired {
 					return task.Status == model.TaskStatusFailed
 				}
@@ -644,24 +637,18 @@ func TestStoreManualRetryUsesFreshCurrentPolicyBudget(t *testing.T) {
 	taskRow := bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStorageStore)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !runtime.service.Retryable(failed) || stores.Load() != 1 {
 		t.Fatalf("zero-retry Store = task:%#v uploads:%d", failed, stores.Load())
 	}
 	stopHandlerEngine(t, cancel, done)
 	runtime.testMaxAttempts = nil
 	settled := make(chan repository.TaskTransition, 32)
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-		OnTaskSettled: func(claimed *model.Task, transition repository.TaskTransition) {
-			if claimed.ID == taskRow.ID {
-				settled <- transition
-			}
-		},
-	}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := newTestEngine(t, runtime, testEngineOptions{onSettled: func(claimed *model.Task, transition repository.TaskTransition) {
+		if claimed.ID == taskRow.ID {
+			settled <- transition
+		}
+	}})
 	runtime.engine = engine
 	{
 		var retryErr error
@@ -766,15 +753,14 @@ func TestStoreStopsAfterConfiguredAutomaticRetransmissions(t *testing.T) {
 	runtime, pipeline, _ = storeRecoveryFixture(t, 9, payload, parked, cacheStore, target)
 	taskRow := bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStorageStore)
 	taskID = taskRow.ID
-	observationDeadline := time.Duration(handlerTaskMaxAttempts(t, runtime, taskRow)) * handlerTestLeaseDuration
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	failed := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		if task.Status == model.TaskStatusPending {
 			wakeTask(t, runtime, task.ID)
 		}
 		return task.Status == model.TaskStatusFailed
-	}, observationDeadline)
+	})
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !runtime.service.Retryable(failed) || stores.Load() != 10 || creates.Load() != 1 || finalizes.Load() != 9 || failed.RetryCount != 9 {
 		t.Fatalf("Store retry limit = task:%#v create:%d uploads:%d finalize:%d", failed, creates.Load(), stores.Load(), finalizes.Load())
 	}
@@ -855,9 +841,7 @@ func TestNewStoreTaskAdoptsPreviousCheckpoint(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			completed := waitForTask(t, runtime.repos, newTask.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusCompleted || task.Status == model.TaskStatusFailed
-			})
+			completed := awaitTask(t, runtime, newTask.ID, model.TaskStatusCompleted, model.TaskStatusFailed)
 			if tc.identityConflict {
 				if completed.Status != model.TaskStatusFailed || completed.LastError == nil || !strings.Contains(*completed.LastError, "identity conflicts") || completed.WorkStartedAt != nil || len(completed.Checkpoint) != 0 || storeCalls.Load() != 0 {
 					t.Fatalf("conflicting Store adoption = %#v, uploads:%d", completed, storeCalls.Load())
@@ -900,7 +884,7 @@ func TestNewStoreTaskWithoutCheckpointNeedsReadableCache(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "store_cache_missing" || len(failed.Checkpoint) != 0 {
 		t.Fatalf("uncached Store task = %#v", failed)
 	}
@@ -934,7 +918,7 @@ func TestNewStoreTaskWithoutCheckpointChecksProviderBeforeUploading(t *testing.T
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	completed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	completed := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		if task.Status == model.TaskStatusPending {
 			wakeTask(t, runtime, task.ID)
 		}
@@ -971,7 +955,7 @@ func TestNewStoreTaskWaitsForUnavailableProviderAfterEarlierUpload(t *testing.T)
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waiting := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	waiting := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "provider"
 	})
 	if waiting.RetryCount != 0 || len(waiting.Checkpoint) != 0 {
@@ -981,7 +965,7 @@ func TestNewStoreTaskWaitsForUnavailableProviderAfterEarlierUpload(t *testing.T)
 	if _, err := runtime.db.NewRaw(`UPDATE tasks SET available_at = ? WHERE id = ?`, time.Now().Add(-time.Second), taskRow.ID).Exec(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 }
 
 func TestStoreDoesNotUseOldProviderPieceForChangedTarget(t *testing.T) {
@@ -1014,7 +998,7 @@ func TestStoreDoesNotUseOldProviderPieceForChangedTarget(t *testing.T) {
 	seedStoreCheckpoint(t, runtime, taskRow.ID, pipeline.target.ID, pieceCID, "https://old.example", time.Now())
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	completed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	completed := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		if task.Status == model.TaskStatusPending {
 			wakeTask(t, runtime, task.ID)
 		}
@@ -1042,32 +1026,18 @@ func TestStoreRestartBeforeRetryCheckpointRechecksOldPiece(t *testing.T) {
 	runtime, pipeline, pieceCID := storeRecoveryFixture(t, 2, payload, parked, cacheStore, target)
 	taskRow := bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStorageStore)
 	seedStoreCheckpoint(t, runtime, taskRow.ID, pipeline.target.ID, pieceCID, target.ServiceURL(), time.Now())
-	limitedRepos := *runtime.repos
-	limitedRepos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
-	firstEngine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, &limitedRepos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel, done := runEngine(t, firstEngine)
-	before := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
-	})
-	stopHandlerEngine(t, cancel, done)
+	before := stepTask(t, runtime, taskRow, 1)
 	var checkpoint struct {
 		IngressAttempt int `json:"ingress_attempt"`
 	}
-	if err := json.Unmarshal(before.Checkpoint, &checkpoint); err != nil || checkpoint.IngressAttempt != 1 || stores.Load() != 0 {
-		t.Fatalf("before new checkpoint = attempt:%d uploads:%d err:%v", checkpoint.IngressAttempt, stores.Load(), err)
+	if err := json.Unmarshal(before.Checkpoint, &checkpoint); err != nil || before.Status != model.TaskStatusPending || before.ResumeMode != model.TaskResumeModeExecute ||
+		checkpoint.IngressAttempt != 1 || stores.Load() != 0 {
+		t.Fatalf("before new checkpoint = %s attempt:%d uploads:%d err:%v", describeTask(before), checkpoint.IngressAttempt, stores.Load(), err)
 	}
-	cancel, done = runHandlerEngine(t, runtime)
-	defer stopHandlerEngine(t, cancel, done)
-	after := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover && stores.Load() == 1
-	})
-	if err := json.Unmarshal(after.Checkpoint, &checkpoint); err != nil || checkpoint.IngressAttempt != 2 || after.RetryCount != 1 {
-		t.Fatalf("after new checkpoint = attempt:%d retry:%d err:%v", checkpoint.IngressAttempt, after.RetryCount, err)
+	after := stepTask(t, runtime, before, 1)
+	if err := json.Unmarshal(after.Checkpoint, &checkpoint); err != nil || after.Status != model.TaskStatusPending || after.ResumeMode != model.TaskResumeModeRecover ||
+		checkpoint.IngressAttempt != 2 || after.RetryCount != 1 || stores.Load() != 1 {
+		t.Fatalf("after new checkpoint = %s attempt:%d uploads:%d err:%v", describeTask(after), checkpoint.IngressAttempt, stores.Load(), err)
 	}
 }
 
@@ -1127,7 +1097,7 @@ func TestStoreRestartAfterRetryCheckpointOnlyQueriesProvider(t *testing.T) {
 			defer func() { stopHandlerEngine(t, cancel, done) }()
 			select {
 			case <-enteredStore:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("Store did not start after the new checkpoint")
 			}
 			inFlight, err := runtime.repos.Tasks.GetByID(t.Context(), taskRow.ID)
@@ -1149,12 +1119,7 @@ func TestStoreRestartAfterRetryCheckpointOnlyQueriesProvider(t *testing.T) {
 				Set("lease_until = ?", time.Now().Add(-time.Second)).Where("id = ?", taskRow.ID).Exec(t.Context()); err != nil {
 				t.Fatalf("expire stopped Store claim: %v", err)
 			}
-			restarted, err := taskengine.NewEngine(taskengine.EngineConfig{
-				Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-			}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+			restarted := newTestEngine(t, runtime, testEngineOptions{})
 			beforeRestart := time.Now().UTC()
 			cancel, done = runEngine(t, restarted)
 			nextQuery := func() chan struct{} {
@@ -1162,7 +1127,7 @@ func TestStoreRestartAfterRetryCheckpointOnlyQueriesProvider(t *testing.T) {
 				select {
 				case release := <-resumedQueries:
 					return release
-				case <-time.After(3 * time.Second):
+				case <-time.After(testwait.Timeout):
 					t.Fatal("restarted Store did not query provider")
 					return nil
 				}
@@ -1198,7 +1163,7 @@ func TestStoreRestartAfterRetryCheckpointOnlyQueriesProvider(t *testing.T) {
 				parkedState.Store(synapse.ParkedPieceReady)
 				close(release)
 			}
-			waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+			awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 			if stores.Load() != 1 || creates.Load() != 0 || finalizes.Load() != 1 {
 				t.Fatalf("Store calls after restart = create:%d uploads:%d finalize:%d", creates.Load(), stores.Load(), finalizes.Load())
 			}
@@ -1256,7 +1221,7 @@ func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
 	peerTask := bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, peerTask.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, peerTask.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "source"
 	})
 	pieceID := testOnChainID(t, 64001)
@@ -1267,5 +1232,5 @@ func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
 	if _, err := runtime.db.NewRaw(`UPDATE tasks SET available_at = ? WHERE id = ?`, time.Now().Add(-time.Second), peerTask.ID).Exec(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	waitForTask(t, runtime.repos, peerTask.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitTask(t, runtime, peerTask.ID, model.TaskStatusCompleted)
 }

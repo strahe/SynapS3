@@ -170,19 +170,26 @@ func TestRetirementResendsRelayOnlyWhenProviderHasNoRequest(t *testing.T) {
 			terminator := &relayRetirementTerminator{fallback: tc.fallback}
 			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: terminator, epochs: testEpochReader{epoch: 90}, retireOnly: true})
 			replacement, row := seedAbandonedTargetRetirement(t, runtime, storedObjectSequence.Add(1))
-			cancel, done := runHandlerEngine(t, runtime)
-			defer stopHandlerEngine(t, cancel, done)
 			if !tc.fallback {
-				waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+				cancel, done := runHandlerEngine(t, runtime)
+				defer stopHandlerEngine(t, cancel, done)
+				awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 				attempts, err := runtime.repos.Replacements.ListTerminationAttempts(t.Context(), []int64{replacement.ID})
 				if err != nil || len(attempts) != 1 || attempts[0].UnsentAt != nil || attempts[0].TxHash == nil || *attempts[0].TxHash != "0xresent" || terminator.calls.Load() != 2 {
 					t.Fatalf("released relay request: attempts=%#v requests=%d err=%v", attempts, terminator.calls.Load(), err)
 				}
 				return
 			}
-			settled := waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool {
-				return terminator.observations.Load() >= 3 && task.Status == model.TaskStatusPending
-			})
+			settled := row
+			for claims := 0; terminator.observations.Load() < 3; claims++ {
+				if claims == 10 {
+					t.Fatalf("retirement observed %d times in %d claims", terminator.observations.Load(), claims)
+				}
+				settled = stepTask(t, runtime, settled, 1)
+			}
+			if settled.Status != model.TaskStatusPending {
+				t.Fatalf("observed retirement = %s, want pending", describeTask(settled))
+			}
 			var checkpoint struct {
 				Unsent    bool `json:"unsent"`
 				RelayOnly bool `json:"relay_only"`
@@ -206,7 +213,7 @@ func TestRetirementKeepsARelayHashReportedAfterRelease(t *testing.T) {
 	replacement, row := seedAbandonedTargetRetirement(t, runtime, storedObjectSequence.Add(1))
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, row.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, row.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && strings.Contains(string(task.Checkpoint), terminator.late)
 	})
 	attempts, err := runtime.repos.Replacements.ListTerminationAttempts(t.Context(), []int64{replacement.ID})
@@ -574,7 +581,7 @@ func TestRetirementObservationPreservesSafeTerminationAndProtocolWait(t *testing
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 
-			settled := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+			settled := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 				wantStatus := model.TaskStatusPending
 				if tt.wantFailed {
 					wantStatus = model.TaskStatusFailed
@@ -589,7 +596,7 @@ func TestRetirementObservationPreservesSafeTerminationAndProtocolWait(t *testing
 			if tt.minimumDelay > 0 {
 				deadline, observations := settled.AvailableAt, terminator.observations.Load()
 				wakeTask(t, runtime, taskRow.ID)
-				waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+				awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 					return task.Status == model.TaskStatusPending && task.ClaimGeneration > settled.ClaimGeneration && task.AvailableAt.Equal(deadline)
 				})
 				if terminator.observations.Load() != observations || terminator.calls.Load() != 0 {
@@ -598,7 +605,7 @@ func TestRetirementObservationPreservesSafeTerminationAndProtocolWait(t *testing
 			}
 			if tt.wantRequests > 0 {
 				wakeTask(t, runtime, taskRow.ID)
-				waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+				awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 				if got := terminator.calls.Load(); got != tt.wantRequests {
 					t.Fatalf("termination requests after completion = %d, want %d", got, tt.wantRequests)
 				}

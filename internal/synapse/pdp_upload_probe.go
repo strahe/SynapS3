@@ -75,6 +75,7 @@ func (p *PDPBatchUploadProbe) Probe(ctx context.Context, serviceURL string) (pro
 		return providerbenchmark.Measurement{}, err
 	}
 	putURL := base.ResolveReference(&url.URL{Path: "pdp/piece/uploads/" + uuid})
+	started := time.Now()
 	putCtx, cancelPut := context.WithTimeoutCause(ctx, p.measurementWindow, errUploadMeasurementWindow)
 	defer cancelPut()
 	body := &uploadCountingReader{reader: bytes.NewReader(payload)}
@@ -85,7 +86,6 @@ func (p *PDPBatchUploadProbe) Probe(ctx context.Context, serviceURL string) (pro
 	}
 	putReq.ContentLength = providerbenchmark.SampleBytes
 	putReq.Header.Set("Content-Type", "application/octet-stream")
-	started := time.Now()
 	putResp, err := p.client.Do(putReq)
 	duration := time.Since(started)
 	if err != nil {

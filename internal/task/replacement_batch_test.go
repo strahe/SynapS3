@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +17,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/uptrace/bun"
 )
@@ -28,21 +28,11 @@ func runBatchTaskClaim(t *testing.T, runtime handlerTestRuntime, row *model.Task
 	if err != nil {
 		t.Fatal(err)
 	}
-	var excluded []int64
-	if err := runtime.db.NewSelect().Model((*model.Task)(nil)).Column("id").Where("id <> ?", row.ID).Scan(t.Context(), &excluded); err != nil {
-		t.Fatal(err)
+	current := stepTaskWith(t, runtime, row, 1, testEngineOptions{leaseDuration: cfg.Worker.Tasks.LeaseDuration}, nil)
+	if current.Status != model.TaskStatusPending {
+		t.Fatalf("batch task %d after one claim: %s, want pending", row.ID, describeTask(current))
 	}
-	repos := *runtime.repos
-	repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1, excludedTaskIDs: excluded}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: cfg.Worker.Tasks.LeaseDuration}, &repos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel, done := runEngine(t, engine)
-	defer stopHandlerEngine(t, cancel, done)
-	return waitForTask(t, runtime.repos, row.ID, func(current *model.Task) bool {
-		return current.ClaimGeneration == row.ClaimGeneration+1 && current.Status == model.TaskStatusPending
-	}, cfg.Worker.Tasks.LeaseDuration)
+	return current
 }
 
 func replacementBatchFixture(t *testing.T, count int, remoteSource bool, sizes ...int64) (handlerTestRuntime, *storagereplacement.Replacement, *model.Task) {
@@ -284,14 +274,11 @@ func TestReplacementSeedingRequiresCurrentCoordinator(t *testing.T) {
 			}
 			repos := *runtime.repos
 			repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration}, &repos, registry, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			engine := newTestEngine(t, runtime, testEngineOptions{repos: &repos, registry: registry})
 			cancel, done := runEngine(t, engine)
 			select {
 			case <-planned:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("coordinator did not prepare its settlement")
 			}
 			stopHandlerEngine(t, cancel, done)
@@ -369,10 +356,7 @@ func TestReplacementFailedCopyRecoveryRechecksLiveVersion(t *testing.T) {
 			repos := *runtime.repos
 			repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
 			settled := make(chan struct{})
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: cfg.Worker.Tasks.LeaseDuration, OnTaskSettled: func(*model.Task, repository.TaskTransition) { close(settled) }}, &repos, registry, slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+			engine := newTestEngine(t, runtime, testEngineOptions{repos: &repos, registry: registry, leaseDuration: cfg.Worker.Tasks.LeaseDuration, onSettled: func(*model.Task, repository.TaskTransition) { close(settled) }})
 			wakeTask(t, runtime, coordinator.ID)
 			cancel, done := runEngine(t, engine)
 			defer stopHandlerEngine(t, cancel, done)

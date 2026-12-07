@@ -1,10 +1,17 @@
 version: "2"
 
+run:
+  build-tags:
+    - systemtest
+    - s3compat
+    - integration
+
 linters:
   default: standard
   enable:
     - depguard
     - exhaustive
+    - forbidigo
   settings:
     depguard:
       rules:
@@ -22,7 +29,15 @@ linters:
       # Only switches marked //exhaustive:enforce must name every constant, so
       # a new value fails lint where it has to be classified.
       explicit-exhaustive: true
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: Wait for the event instead of sleeping; see Writing tests in CONTRIBUTING.md.
   exclusions:
+    rules:
+      - path-except: _test\.go$
+        linters:
+          - forbidigo
     paths:
       - ^versitygw/
       - ^synapse-sdk/

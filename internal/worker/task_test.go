@@ -14,6 +14,7 @@ import (
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/uptrace/bun"
 )
 
@@ -816,7 +817,7 @@ func TestUnexpectedClaimPanicForcesRecoveryWithoutKillingWorker(t *testing.T) {
 	harness.engine.executeClaimSafely(t.Context(), claimTestTask(t, harness))
 	controlled.fail.Store(false)
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Timeout)
 	done := make(chan struct{})
 	go func() {
 		harness.engine.runRecoveryQueue(ctx)
@@ -826,7 +827,7 @@ func TestUnexpectedClaimPanicForcesRecoveryWithoutKillingWorker(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testwait.Timeout):
 			t.Fatal("panic recovery queue did not stop")
 		}
 	}
@@ -932,13 +933,16 @@ func TestRecordEffectEvidenceSurvivesShutdownButNotAnExpiredLease(t *testing.T) 
 				definition: testDefinition(&limit, true),
 				execute: func(ctx context.Context, execution Execution) Result {
 					cancel()
-					deadline := time.Now().Add(5 * time.Second)
+					deadline := time.After(testwait.Timeout)
+					ticker := time.NewTicker(time.Millisecond)
+					defer ticker.Stop()
 					for !errors.Is(execution.WriteCheckpoint(context.WithoutCancel(ctx), map[string]string{"stage": "sending"}), repository.ErrTaskLeaseLost) {
-						if time.Now().After(deadline) {
+						select {
+						case <-ticker.C:
+						case <-deadline:
 							recordErr = errors.New("shutdown never marked the lease unsafe")
 							return Complete("", nil)
 						}
-						time.Sleep(time.Millisecond)
 					}
 					if tc.expire {
 						if _, err := harness.db.ExecContext(context.WithoutCancel(ctx), `UPDATE tasks SET lease_until = ? WHERE id = ?`, time.Now().Add(-time.Second), execution.ID()); err != nil {
@@ -960,8 +964,10 @@ func TestRecordEffectEvidenceSurvivesShutdownButNotAnExpiredLease(t *testing.T) 
 				t.Fatal(err)
 			}
 			var checkpoint map[string]string
-			if err := json.Unmarshal(stored.Checkpoint, &checkpoint); err != nil {
-				t.Fatalf("checkpoint %s: %v", stored.Checkpoint, err)
+			if len(stored.Checkpoint) > 0 {
+				if err := json.Unmarshal(stored.Checkpoint, &checkpoint); err != nil {
+					t.Fatalf("checkpoint %s: %v", stored.Checkpoint, err)
+				}
 			}
 			if tc.expire {
 				if !errors.Is(recordErr, repository.ErrTaskLeaseLost) || settled.Load() || checkpoint["stage"] == "submitted" {
@@ -1224,14 +1230,14 @@ func (r *delayedShortenRepository) ShortenLease(ctx context.Context, id, generat
 	err := r.TaskRepository.ShortenLease(ctx, id, generation, duration)
 	if err == nil {
 		r.shortened.Store(true)
-		time.Sleep(r.delay)
+		time.Sleep(r.delay) //nolint:forbidigo // holds the repository call open so a renewal could interleave
 	}
 	return err
 }
 
 func runLeaseShorteningRecovery(t *testing.T, engine *Engine, shortener *delayedShortenRepository) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Timeout)
 	done := make(chan struct{})
 	go func() {
 		engine.runRecoveryQueue(ctx)
@@ -1241,7 +1247,7 @@ func runLeaseShorteningRecovery(t *testing.T, engine *Engine, shortener *delayed
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testwait.Timeout):
 			t.Fatal("lease shortening recovery queue did not stop")
 		}
 	}()
@@ -1261,10 +1267,12 @@ func TestEngineRenewalFailureCancelsBeforeSafetyBoundary(t *testing.T) {
 	config := EngineConfig{
 		Concurrency: 1, PollInterval: 10 * time.Millisecond, LeaseDuration: 3 * time.Second,
 	}
+	var cancelledAt atomic.Int64
 	harness := newTaskHarness(t, scriptedHandler{
 		definition: testDefinition(&limit, true),
 		execute: func(ctx context.Context, _ Execution) Result {
 			<-ctx.Done()
+			cancelledAt.Store(time.Now().UnixNano())
 			return Complete("must be discarded", nil)
 		},
 	}, &config)
@@ -1274,20 +1282,18 @@ func TestEngineRenewalFailureCancelsBeforeSafetyBoundary(t *testing.T) {
 	controlled.fail.Store(true)
 	harness.repos.Tasks = controlled
 	harness.engine.renewalRetryDelays = []time.Duration{0, time.Second}
-	started := time.Now()
 	harness.engine.executeClaim(t.Context(), claimed)
-	if elapsed := time.Since(started); elapsed >= config.LeaseDuration-config.LeaseDuration/3+30*time.Millisecond {
-		t.Fatalf("renewal uncertainty cancelled after %s", elapsed)
+	boundary := claimed.LeaseUntil.Add(-config.LeaseDuration / 3)
+	if at := time.Unix(0, cancelledAt.Load()); cancelledAt.Load() == 0 || !at.Before(boundary) {
+		t.Fatalf("renewal uncertainty cancelled the handler at %s, want before the safety boundary %s", at, boundary)
 	}
 	stored, err := harness.repos.Tasks.GetByID(t.Context(), row.ID)
 	if err != nil || stored.Status != model.TaskStatusRunning {
 		t.Fatalf("renewal failure task = %#v, err=%v", stored, err)
 	}
-	if stored.ResumeMode != model.TaskResumeModeRecover {
-		request, queued := harness.engine.nextRecovery()
-		if !queued || request.id != row.ID || request.generation != claimed.ClaimGeneration {
-			t.Fatalf("renewal failure recovery = %#v, queued=%t; task=%#v", request, queued, stored)
-		}
+	request, queued := harness.engine.nextRecovery()
+	if !queued || request.id != row.ID || request.generation != claimed.ClaimGeneration {
+		t.Fatalf("renewal failure recovery = %#v, queued=%t; task=%#v", request, queued, stored)
 	}
 }
 
@@ -1309,17 +1315,20 @@ func TestEngineSuccessfulRenewalKeepsHealthCurrent(t *testing.T) {
 	stopped := make(chan struct{})
 	go harness.engine.renewLease(ctx, claimed, &leaseSafe, cancel, stop, stopped)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for !harness.engine.Healthy() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !harness.engine.Healthy() {
-		t.Fatal("successful lease renewal did not refresh engine health")
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !harness.engine.Healthy() {
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatal("successful lease renewal did not refresh engine health")
+		}
 	}
 	close(stop)
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("lease renewal did not stop")
 	}
 	if !leaseSafe.Load() {
@@ -1355,8 +1364,7 @@ func TestEngineSettlementFailureShortensLeaseAndRecovers(t *testing.T) {
 		t.Fatalf("lease renewed %d times after it was shortened", got)
 	}
 	if !ordered.shortened.Load() {
-		ordered.delay = 0
-		runLeaseShorteningRecovery(t, harness.engine, ordered)
+		t.Fatal("settlement failure did not shorten the lease")
 	}
 	stored, err := harness.repos.Tasks.GetByID(t.Context(), row.ID)
 	if err != nil || stored.Status != model.TaskStatusRunning || stored.ResumeMode != model.TaskResumeModeRecover || stored.LeaseUntil == nil {
@@ -1450,7 +1458,9 @@ func TestEngineRecoveryQueueDoesNotDropLeaseShorteningWork(t *testing.T) {
 		close(done)
 	}()
 
-	deadline := time.Now().Add(time.Second)
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for _, row := range claimed {
 		for {
 			stored, err := harness.repos.Tasks.GetByID(t.Context(), row.ID)
@@ -1461,16 +1471,17 @@ func TestEngineRecoveryQueueDoesNotDropLeaseShorteningWork(t *testing.T) {
 				stored.LeaseUntil.Before(time.Now().Add(2*config.PollInterval)) {
 				break
 			}
-			if time.Now().After(deadline) {
+			select {
+			case <-ticker.C:
+			case <-deadline:
 				t.Fatalf("task %d lease was not shortened: %#v", row.ID, stored)
 			}
-			time.Sleep(time.Millisecond)
 		}
 	}
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("recovery queue did not stop")
 	}
 }
@@ -1479,7 +1490,7 @@ func TestEngineRenewsLeaseWhileSettlementIsRetried(t *testing.T) {
 	limit := 5
 	var settlements atomic.Int64
 	config := EngineConfig{
-		Concurrency: 1, PollInterval: 10 * time.Millisecond, LeaseDuration: 3 * time.Second,
+		Concurrency: 1, PollInterval: 10 * time.Millisecond, LeaseDuration: 1500 * time.Millisecond,
 	}
 	harness := newTaskHarness(t, scriptedHandler{
 		definition: testDefinition(&limit, true),
@@ -1496,7 +1507,8 @@ func TestEngineRenewsLeaseWhileSettlementIsRetried(t *testing.T) {
 	claimed := claimTestTask(t, harness)
 	counting := &countingRenewRepository{TaskRepository: harness.repos.Tasks}
 	harness.repos.Tasks = counting
-	harness.engine.settlementRetryDelays = []time.Duration{0, 1200 * time.Millisecond, 1200 * time.Millisecond, 1200 * time.Millisecond}
+	wait := 5 * config.LeaseDuration / 6
+	harness.engine.settlementRetryDelays = []time.Duration{0, wait, wait, wait}
 
 	harness.engine.executeClaim(t.Context(), claimed)
 
@@ -1507,8 +1519,8 @@ func TestEngineRenewsLeaseWhileSettlementIsRetried(t *testing.T) {
 	if got := settlements.Load(); got != 4 {
 		t.Fatalf("settlement calls = %d, want 4", got)
 	}
-	if got := counting.renewals.Load(); got != 10 {
-		t.Fatalf("lease renewals = %d, want retries renewed before and during waits", got)
+	if got := counting.renewals.Load(); got < 10 {
+		t.Fatalf("lease renewals = %d, want one before each attempt and each wait, and at least one during each wait", got)
 	}
 }
 
@@ -1598,15 +1610,8 @@ func TestEngineConfirmsLeaseBeforeSettlement(t *testing.T) {
 		t.Fatalf("settlement ran %d times without a confirmed lease", got)
 	}
 	stored, err := harness.repos.Tasks.GetByID(t.Context(), row.ID)
-	if err != nil || stored.Status != model.TaskStatusRunning || stored.LeaseUntil == nil {
+	if err != nil || stored.Status != model.TaskStatusRunning || stored.ResumeMode != model.TaskResumeModeRecover || stored.LeaseUntil == nil {
 		t.Fatalf("task after unconfirmed settlement lease = %#v, err=%v", stored, err)
-	}
-	if stored.ResumeMode != model.TaskResumeModeRecover {
-		request, queued := harness.engine.nextRecovery()
-		if !queued || request.id != row.ID || request.generation != claimed.ClaimGeneration {
-			t.Fatalf("unconfirmed settlement recovery = %#v, queued=%t; task=%#v", request, queued, stored)
-		}
-		return
 	}
 	if stored.LeaseUntil.After(time.Now().Add(2 * harness.engine.config.PollInterval)) {
 		t.Fatalf("unconfirmed settlement lease was not shortened: %s", stored.LeaseUntil)

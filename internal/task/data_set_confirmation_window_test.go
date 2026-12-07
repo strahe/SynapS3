@@ -180,7 +180,7 @@ func TestDataSetGenerationCreatesOwnRequestAfterReturningToProvider(t *testing.T
 	func() {
 		cancel, done := runHandlerEngine(t, runtime)
 		defer stopHandlerEngine(t, cancel, done)
-		waitForTask(t, runtime.repos, coordinator.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+		awaitTask(t, runtime, coordinator.ID, model.TaskStatusCompleted)
 	}()
 	lateResultAvailable.Store(true)
 	second, _, err := runtime.repos.Replacements.Authorize(ctx, repository.AuthorizeReplacementInput{BucketID: bucket.ID, SourceDataSetID: first.TargetDataSetID, SelectionMode: storagereplacement.SelectionModeManual, TargetProviderID: providerA, ClientRequestID: "provider-a"})

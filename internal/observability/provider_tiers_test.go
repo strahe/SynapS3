@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/internal/types"
 	sdktypes "github.com/strahe/synapse-go/types"
 )
@@ -152,7 +153,7 @@ func TestApprovedRefreshDoesNotWaitForEndorsedRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("approved refresh waited for endorsed read")
 	}
 	close(release)
@@ -183,19 +184,25 @@ func TestConcurrentApprovedRefreshSharesOneReadAndCollectionTime(t *testing.T) {
 	go refresh()
 	select {
 	case <-source.started:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("approved read did not start")
 	}
 	go refresh()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for waiting := true; waiting; {
 		service.approvedRefresh.mu.Lock()
 		waiters := service.approvedRefresh.call.cancellableWaiters
 		service.approvedRefresh.mu.Unlock()
 		if waiters == 2 {
 			break
 		}
-		time.Sleep(time.Millisecond)
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			waiting = false
+		}
 	}
 	service.approvedRefresh.mu.Lock()
 	waiters := service.approvedRefresh.call.cancellableWaiters

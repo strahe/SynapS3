@@ -97,14 +97,14 @@ func TestUploadPlansResumeWhenLocalReplacementTakesTheSlot(t *testing.T) {
 				retries.allowRetries(t, upload.ID, upload.ClaimGeneration+1)
 			}
 			if stage == "failed replacement" {
-				waiting := waitForTask(t, runtime.repos, upload.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusPending && task.WaitReason != nil })
+				waiting := awaitTransition(t, runtime, upload.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusPending && task.WaitReason != nil })
 				if *waiting.WaitReason != "replacement" || waiting.StatusMessage == nil || *waiting.StatusMessage != "Storage replacement needs attention. Check it on the bucket page." {
 					t.Fatalf("failed replacement still implied setup would continue: %#v", waiting)
 				}
 				return
 			}
 			if stage == "after suspension" {
-				waiting := waitForTask(t, runtime.repos, upload.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusPending && task.WaitReason != nil })
+				waiting := awaitTransition(t, runtime, upload.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusPending && task.WaitReason != nil })
 				if *waiting.WaitReason != "replacement" || waiting.StatusMessage == nil || *waiting.StatusMessage != "Storage replacement needs attention. Check it on the bucket page." {
 					t.Fatalf("wrong dependency: %#v", waiting)
 				}
@@ -123,9 +123,7 @@ func TestUploadPlansResumeWhenLocalReplacementTakesTheSlot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			completed := waitForTask(t, runtime.repos, upload.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusCompleted || task.Status == model.TaskStatusFailed
-			}, 15*time.Second)
+			completed := awaitTask(t, runtime, upload.ID, model.TaskStatusCompleted, model.TaskStatusFailed)
 			if completed.Status != model.TaskStatusCompleted {
 				t.Fatalf("upload did not resume: %#v", completed)
 			}

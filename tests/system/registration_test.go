@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -20,14 +19,17 @@ import (
 
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/systemtest"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
 func TestSystemSmallObjectsRegisterTogether(t *testing.T) {
 	const objects = 12
 
+	const maxPieces = 4
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{})
+	wait, pieces := 30*time.Minute, maxPieces
+	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{CommitMaxWait: &wait, CommitMaxPieces: &pieces})
 	if err != nil {
 		t.Fatalf("NewHarness: %v", err)
 	}
@@ -102,28 +104,22 @@ func TestSystemSmallObjectsRegisterTogether(t *testing.T) {
 	}
 
 	// Uploads and Pull replicas share the same batching policy.
-	registrations := 0
-	path := "/api/v1/tasks?scope=history&type=storage_commit&limit=100"
-	for {
-		var tasks e2e.TaskListResponse
-		raw, err := admin.GetJSON(t.Context(), path, &tasks)
-		if err != nil {
-			t.Fatalf("list registration tasks: %v\n%s", err, raw)
-		}
-		for _, task := range tasks.Tasks {
-			if task.Status != "completed" {
-				t.Fatalf("registration task %d status = %q: %s", task.ID, task.Status, raw)
-			}
-			registrations++
-		}
-		if tasks.NextCursor == nil {
-			break
-		}
-		path = "/api/v1/tasks?scope=history&type=storage_commit&limit=100&cursor=" + strconv.FormatInt(*tasks.NextCursor, 10)
+	var page struct {
+		Batches []struct {
+			MemberCount int `json:"member_count"`
+		} `json:"batches"`
 	}
-	if registrations < config.DefaultFilecoinCopies || registrations > copies/2 {
-		t.Fatalf("registrations = %d for %d copies, want at least two copies per registration on average",
-			registrations, copies)
+	raw, err := admin.GetJSON(t.Context(), "/api/v1/commit-batches?status=confirmed&limit=100", &page)
+	if err != nil {
+		t.Fatalf("list confirmed batches: %v\n%s", err, raw)
+	}
+	if len(page.Batches) != copies/maxPieces {
+		t.Fatalf("confirmed batches = %d for %d copies, want %d full batches:\n%s", len(page.Batches), copies, copies/maxPieces, raw)
+	}
+	for _, batch := range page.Batches {
+		if batch.MemberCount != maxPieces {
+			t.Fatalf("confirmed batch members = %d, want %d:\n%s", batch.MemberCount, maxPieces, raw)
+		}
 	}
 }
 
@@ -163,7 +159,7 @@ func TestSystemManualSealBypassesLongCollectionWindow(t *testing.T) {
 		Deadline    *time.Time `json:"collection_deadline"`
 	}
 	for range 2 * config.DefaultFilecoinCopies {
-		ready := e2e.Eventually(t, t.Context(), 15*time.Second, "a batch waiting for manual sealing", func(ctx context.Context) (batch, bool, error) {
+		ready := e2e.Eventually(t, t.Context(), testwait.Timeout, "a batch waiting for manual sealing", func(ctx context.Context) (batch, bool, error) {
 			var page struct {
 				Batches []batch `json:"batches"`
 			}
@@ -205,7 +201,7 @@ func TestSystemManualSealBypassesLongCollectionWindow(t *testing.T) {
 		t.Fatalf("confirmed batches = %d", len(page.Batches))
 	}
 	for _, bucket := range []string{"manual-registration-a", "manual-registration-b"} {
-		e2e.Eventually(t, t.Context(), 15*time.Second, "stored object after manual sealing", func(ctx context.Context) (string, bool, error) {
+		e2e.Eventually(t, t.Context(), testwait.Timeout, "stored object after manual sealing", func(ctx context.Context) (string, bool, error) {
 			var list e2e.ObjectListResponse
 			raw, err := admin.GetJSON(ctx, "/api/v1/buckets/"+bucket+"/objects", &list)
 			return raw, len(list.Objects) == 1 && list.Objects[0].State == "stored" && list.Objects[0].Location.Filecoin, err

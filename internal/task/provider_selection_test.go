@@ -135,7 +135,7 @@ func TestProviderSelectionStopsForUnknownPersistedStrategy(t *testing.T) {
 				row := providerSelectionWork(t, runtime, bucket, taskType)
 				cancel, done := runHandlerEngine(t, runtime)
 				defer stopHandlerEngine(t, cancel, done)
-				row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusFailed })
+				row = awaitTask(t, runtime, row.ID, model.TaskStatusFailed)
 				if row.FailureReason == nil || *row.FailureReason != "invalid_provider_selection_strategy" || row.RetryCount != 0 || opened.Load() != 0 {
 					t.Fatalf("unknown strategy task = %#v, provider accesses = %d", row, opened.Load())
 				}
@@ -226,7 +226,7 @@ func TestProviderSelectionShortagesWaitWithoutConsumingBudget(t *testing.T) {
 				defer stopHandlerEngine(t, cancel, done)
 				for poll := 1; poll <= 7; poll++ {
 					previousClaim := row.ClaimGeneration
-					row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+					row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 						return row.ClaimGeneration > previousClaim && (row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && row.WaitReason != nil)
 					})
 					if row.Status != model.TaskStatusPending || row.RetryCount != 0 || row.LastError != nil || row.WaitReason == nil || *row.WaitReason != waitReason {
@@ -270,7 +270,7 @@ func TestProviderSelectionShortagesWaitWithoutConsumingBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 				wakeTask(t, runtime, row.ID)
-				row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+				row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 					return row.Status == model.TaskStatusCompleted || row.Status == model.TaskStatusFailed || row.RetryCount > 0
 				})
 				if row.Status != model.TaskStatusCompleted || row.RetryCount != 0 {
@@ -301,7 +301,7 @@ func TestProviderSelectionWaitPreservesAllocatedRetry(t *testing.T) {
 	row := providerSelectionWork(t, runtime, bucket, model.TaskTypeBucketProvision)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+	row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 		return row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && row.RetryCount == 1
 	})
 	if row.Status != model.TaskStatusPending || row.RetryCount != 1 {
@@ -313,7 +313,7 @@ func TestProviderSelectionWaitPreservesAllocatedRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	wakeTask(t, runtime, row.ID)
-	row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+	row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 		return row.ClaimGeneration == 2 && row.Status == model.TaskStatusPending && row.WaitReason != nil
 	})
 	if row.RetryCount != 1 || *row.WaitReason != "providers" {
@@ -349,7 +349,7 @@ func TestProviderSelectionExhaustsDeclaredBudget(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 			for attempt := 1; attempt <= attempts; attempt++ {
-				row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+				row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 					return row.ClaimGeneration == int64(attempt) && (row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && row.RetryCount == attempt)
 				})
 				if attempt < attempts {
@@ -405,7 +405,7 @@ func TestProviderSelectionRefreshesOnlyBlockingEvidence(t *testing.T) {
 			runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1, countType: model.TaskTypeBucketProvision}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+			row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusCompleted || row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && row.ClaimGeneration > 0
 			})
 			wantRefreshes := int64(1)
@@ -462,7 +462,7 @@ func TestProviderSelectionRefreshesEmptyInventoryOnce(t *testing.T) {
 				runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1, countType: taskType}
 				cancel, done := runHandlerEngine(t, runtime)
 				defer stopHandlerEngine(t, cancel, done)
-				row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+				row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 					return row.Status == model.TaskStatusCompleted || row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && row.ClaimGeneration > 0
 				})
 				if checker.calls.Load() != 1 {
@@ -531,7 +531,7 @@ func TestProviderSelectionRefreshRetainsMissingCandidateFailure(t *testing.T) {
 	runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1, countType: model.TaskTypeBucketProvision}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+	row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 		return row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && row.RetryCount > 0
 	})
 	var expectedID idtypes.OnChainID
@@ -615,7 +615,7 @@ func TestProviderSelectionContextFailuresRetainCauseAndDiagnostics(t *testing.T)
 			runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1, countType: model.TaskTypeBucketProvision}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+			row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusFailed || row.Status == model.TaskStatusPending && (row.RetryCount > 0 || row.WaitReason != nil)
 			})
 			reports := providerSelectionReports(t, runtime, row.ID)
@@ -810,7 +810,7 @@ func TestBucketProvisionDistinguishesMissingTierFromReadFailure(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+			row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusCompleted || row.Status == model.TaskStatusFailed || row.RetryCount > 0 || (row.WaitReason != nil && *row.WaitReason == "providers")
 			})
 			switch scenario {
@@ -872,7 +872,7 @@ func TestBucketProvisionReplansWhenAnotherBindingTakesTheSlot(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 	retries.allowRetries(t, row.ID, row.ClaimGeneration+1)
-	waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted }, 15*time.Second)
+	awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 	stopHandlerEngine(t, cancel, done)
 	bindings, err := runtime.repos.Contents.ListDataSetBindings(ctx, bucket.ID)
 	if err != nil || !openedSelected || len(bindings) != 1 || !bindings[0].ProviderID.Equal(idtypes.OnChainIDFromSDK(competingID)) || bindings[0].Status != model.StorageDataSetStatusReady {
@@ -928,7 +928,7 @@ func TestUploadPlanWaitsForRequiredProvider(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 			for generation := int64(1); generation <= 2; generation++ {
-				waiting := waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+				waiting := awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 					return row.ClaimGeneration == generation && (row.Status == model.TaskStatusFailed || (row.Status == model.TaskStatusPending && row.WaitReason != nil))
 				})
 				if waiting.Status != model.TaskStatusPending || waiting.WaitReason == nil || *waiting.WaitReason != "providers" || waiting.RetryCount != 0 || waiting.LastError != nil {
@@ -942,7 +942,7 @@ func TestUploadPlanWaitsForRequiredProvider(t *testing.T) {
 				t.Fatal(err)
 			}
 			wakeTask(t, runtime, row.ID)
-			waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 			copies, err := runtime.repos.Contents.ListCopies(ctx, content.ID)
 			if err != nil || len(copies) != 1 || !copies[0].ProviderID.Equal(idtypes.OnChainIDFromSDK(providerID)) {
 				t.Fatalf("upload did not resume after provider recovery: copies=%#v err=%v", copies, err)
@@ -1042,7 +1042,7 @@ func TestWorkerBindingSelectionRechecksUnfinishedReplacement(t *testing.T) {
 			}
 			replanned := runStorageTaskClaimsAfterStart(t, runtime, row, model.TaskStatusPending, 2, func() {
 				retries.allowRetries(t, row.ID, row.ClaimGeneration+1)
-			}, 15*time.Second)
+			})
 			if replanned.ClaimGeneration != 2 || replanned.WaitReason == nil || *replanned.WaitReason != "providers" || replanned.RetryCount != 0 || replanned.LastError != nil {
 				t.Fatalf("task did not wait after replanning: %#v", replanned)
 			}
@@ -1136,7 +1136,7 @@ func TestWorkerBindingSelectionRechecksUnfinishedReplacement(t *testing.T) {
 			wakeTask(t, runtime, row.ID)
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			row = waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+			row = awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusCompleted || row.Status == model.TaskStatusFailed || row.RetryCount > 0
 			})
 			if row.Status != model.TaskStatusCompleted || row.RetryCount != 0 {

@@ -15,6 +15,7 @@ import (
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 )
 
@@ -63,13 +64,11 @@ func TestCoordinatorDiscardsStaleFailureAfterDataSetReady(t *testing.T) {
 		if err != nil {
 			t.Fatalf("observation: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("coordinator did not read the refused target")
 	}
 	retries.allowRetries(t, coordinator.ID, coordinator.ClaimGeneration+1)
-	completed := waitForTask(t, runtime.repos, coordinator.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed || task.Status == model.TaskStatusCompleted
-	}, 15*time.Second)
+	completed := awaitTask(t, runtime, coordinator.ID, model.TaskStatusFailed, model.TaskStatusCompleted)
 	if completed.Status != model.TaskStatusCompleted {
 		t.Fatalf("stale refusal stopped coordinator: %#v", completed)
 	}
@@ -170,7 +169,7 @@ func TestReadyTargetAfterInitializationFailureKeepsReplacementReserved(t *testin
 			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: terminator})
 			row, target, coordinator, _ := seedFailedInitializationReplacement(t, runtime)
 			cancel, done := runHandlerEngine(t, runtime)
-			waitForTask(t, runtime.repos, coordinator.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+			awaitTask(t, runtime, coordinator.ID, model.TaskStatusFailed)
 			stopHandlerEngine(t, cancel, done)
 			if err := runtime.repos.WithTx(t.Context(), func(repos *repository.Repositories) error {
 				if err := repos.Contents.MarkDataSetReady(t.Context(), repository.MarkDataSetReadyInput{ID: target.ID, DataSetID: testOnChainID(t, 2002), ClientDataSetID: target.ClientDataSetID}); err != nil {
@@ -203,7 +202,7 @@ func TestReadyTargetAfterInitializationFailureKeepsReplacementReserved(t *testin
 			}
 			cancel, done = runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForTask(t, runtime.repos, coordinator.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+			awaitTask(t, runtime, coordinator.ID, model.TaskStatusCompleted)
 			target, err = runtime.repos.Contents.GetDataSetBindingByID(t.Context(), target.ID)
 			stored, loadErr := runtime.repos.Replacements.GetByID(t.Context(), row.ID)
 			if err != nil || loadErr != nil || !target.IsCurrent || stored.Status != storagereplacement.StatusCompleted || stored.FailureReason != nil || terminator.calls.Load() != 0 {

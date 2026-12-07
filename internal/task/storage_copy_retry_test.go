@@ -25,7 +25,7 @@ import (
 	"github.com/strahe/synaps3/internal/storagepull"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
-	taskengine "github.com/strahe/synaps3/internal/worker"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
@@ -62,7 +62,7 @@ func TestCopyRetryPullReachesCommittedWithFreshAuthorization(t *testing.T) {
 	old := bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStoragePull)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, old.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusFailed })
+	failed := awaitTask(t, runtime, old.ID, model.TaskStatusFailed)
 	if failed.LastError == nil || !strings.Contains(*failed.LastError, pipeline.target.ProviderID.String()) || !strings.Contains(*failed.LastError, pipeline.source.ProviderID.String()) {
 		t.Fatalf("failure=%+v", failed)
 	}
@@ -109,7 +109,7 @@ func TestCopyRetryPullReachesCommittedWithFreshAuthorization(t *testing.T) {
 			if err != nil {
 				t.Errorf("admin server shutdown: %v", err)
 			}
-		case <-time.After(handlerTestLeaseDuration):
+		case <-time.After(testwait.Timeout):
 			t.Error("admin server did not stop")
 		}
 	}()
@@ -135,8 +135,8 @@ func TestCopyRetryPullReachesCommittedWithFreshAuthorization(t *testing.T) {
 	if accepted.TaskID == 0 || accepted.TaskID == old.ID {
 		t.Fatalf("recovery work=%+v", accepted)
 	}
-	waitForCommitted(t, runtime, []*model.StorageCopy{pipeline.target})
-	waitForTask(t, runtime.repos, accepted.TaskID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitCopiesCommitted(t, runtime, []*model.StorageCopy{pipeline.target})
+	awaitTask(t, runtime, accepted.TaskID, model.TaskStatusCompleted)
 	var attempts []storagepull.Attempt
 	if err := runtime.db.NewSelect().Model(&attempts).Where("content_id = ?", pipeline.upload.ID).OrderExpr("attempted_at ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
@@ -425,25 +425,18 @@ func TestReadyAndPullFallbackTransfersReachCommitted(t *testing.T) {
 				row = bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStoragePull)
 			}
 
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-				Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-
-				OnTaskSettled: func(claimed *model.Task, transition repository.TaskTransition) {
-					if claimed.Type == model.TaskTypeStorageStore && transition.Status == model.TaskStatusPending && stores.Load() > 0 {
-						// Advance the parking poll after submission without waiting for the production interval.
-						if _, err := runtime.db.NewUpdate().Model((*model.Task)(nil)).Set("available_at = ?", time.Now()).Where("id = ? AND status = ?", claimed.ID, model.TaskStatusPending).Exec(t.Context()); err != nil {
-							t.Errorf("advance Store observation: %v", err)
-						}
+			engine := newTestEngine(t, runtime, testEngineOptions{onSettled: func(claimed *model.Task, transition repository.TaskTransition) {
+				if claimed.Type == model.TaskTypeStorageStore && transition.Status == model.TaskStatusPending && stores.Load() > 0 {
+					// Advance the parking poll after submission without waiting for the production interval.
+					if _, err := runtime.db.NewUpdate().Model((*model.Task)(nil)).Set("available_at = ?", time.Now()).Where("id = ? AND status = ?", claimed.ID, model.TaskStatusPending).Exec(t.Context()); err != nil {
+						t.Errorf("advance Store observation: %v", err)
 					}
-				},
-			}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+				}
+			}})
 			cancel, done := runEngine(t, engine)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForCommitted(t, runtime, []*model.StorageCopy{pipeline.target})
-			waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			awaitCopiesCommitted(t, runtime, []*model.StorageCopy{pipeline.target})
+			awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 			copyRow, err := runtime.repos.Contents.GetUploadCopyByID(t.Context(), pipeline.target.ID)
 			if err != nil || copyRow.TransferMethod != model.StorageCopyTransferMethodCacheRestore || pulls.Load() != wantPulls || stores.Load() != 1 {
 				t.Fatalf("fallback copy=%+v pulls=%d stores=%d err=%v", copyRow, pulls.Load(), stores.Load(), err)

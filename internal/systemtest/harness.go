@@ -59,9 +59,10 @@ type Harness struct {
 }
 
 type HarnessOptions struct {
-	CommitMaxWait *time.Duration
-	Storage       synapse.StorageClient
-	ServerTLS     config.TLSConfig
+	CommitMaxWait   *time.Duration
+	CommitMaxPieces *int
+	Storage         synapse.StorageClient
+	ServerTLS       config.TLSConfig
 }
 
 // NewHarness creates and starts an isolated production runtime.
@@ -151,6 +152,9 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	}
 	if len(options) > 0 && options[0].CommitMaxWait != nil {
 		cfg.Worker.Tasks.CommitMaxWait = *options[0].CommitMaxWait
+	}
+	if len(options) > 0 && options[0].CommitMaxPieces != nil {
+		cfg.Worker.Tasks.CommitMaxPieces = *options[0].CommitMaxPieces
 	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(AdminPassword), bcrypt.MinCost)
 	if err != nil {

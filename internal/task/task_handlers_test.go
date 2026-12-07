@@ -46,6 +46,7 @@ import (
 	"github.com/strahe/synaps3/internal/task/dataset"
 	"github.com/strahe/synaps3/internal/task/wallet"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	idtypes "github.com/strahe/synaps3/internal/types"
 	"github.com/strahe/synaps3/internal/walletoperation"
 	taskengine "github.com/strahe/synaps3/internal/worker"
@@ -75,6 +76,7 @@ type handlerTestRuntime struct {
 	service               *taskengine.Service
 	retries               *taskengine.Scheduler
 	engine                *taskengine.Engine
+	settled               *testutil.SettlementRecorder
 	testMaxAttempts       *int
 	testDependencyRetries *int
 	testBackoff           *taskengine.BackoffPolicy
@@ -233,14 +235,9 @@ func newHandlerTestRuntime(t *testing.T, options handlerRuntimeOptions) handlerT
 		storage: storageClient, ready: ready, entryPoints: entryPoints, registry: registry, service: service, retries: retries, engine: engine, testMaxAttempts: options.maxAttempts,
 		testBackoff: options.testBackoff, testDependencyRetries: options.dependencyRetries,
 		settlementRetryWait: options.settlementRetryWait,
+		settled:             testutil.NewSettlementRecorder(repos.Tasks),
 	}
-	runtime.engine, err = taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: concurrency, PollInterval: handlerTestPollInterval, LeaseDuration: leaseDuration,
-		SettlementRetryWait: options.settlementRetryWait,
-	}, repos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatalf("new task engine with test policies: %v", err)
-	}
+	runtime.engine = newTestEngine(t, runtime, testEngineOptions{concurrency: concurrency, leaseDuration: leaseDuration})
 	return runtime
 }
 
@@ -468,6 +465,14 @@ func runEngine(t *testing.T, engine *taskengine.Engine) (context.CancelFunc, <-c
 		_ = engine.Run(ctx)
 		close(done)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(testwait.Timeout):
+			t.Error("task engine did not stop")
+		}
+	})
 	return cancel, done
 }
 
@@ -476,36 +481,9 @@ func stopHandlerEngine(t *testing.T, cancel context.CancelFunc, done <-chan stru
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("task engine did not stop")
 	}
-}
-
-func waitForTask(t *testing.T, repos *repository.Repositories, id int64, predicate func(*model.Task) bool, timeout ...time.Duration) *model.Task {
-	t.Helper()
-	duration := 3 * time.Second
-	if len(timeout) > 0 {
-		duration = timeout[0]
-	}
-	deadline := time.Now().Add(duration)
-	for time.Now().Before(deadline) {
-		row, err := repos.Tasks.GetByID(t.Context(), id)
-		if err != nil {
-			t.Fatalf("get task %d: %v", id, err)
-		}
-		if row != nil && predicate(row) {
-			return row
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	row, _ := repos.Tasks.GetByID(t.Context(), id)
-	t.Fatalf("task %d did not reach expected state: status=%s resume=%s reason=%s error=%s message=%s",
-		id, taskField(row, func(r *model.Task) *string { s := string(r.Status); return &s }),
-		taskField(row, func(r *model.Task) *string { s := string(r.ResumeMode); return &s }),
-		taskField(row, func(r *model.Task) *string { return r.FailureReason }),
-		taskField(row, func(r *model.Task) *string { return r.LastError }),
-		taskField(row, func(r *model.Task) *string { return r.StatusMessage }))
-	return nil
 }
 
 // taskField renders one optional task field for a failure message.
@@ -645,8 +623,10 @@ func TestLRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess(t *testing.T) {
 	defer stopHandlerEngine(t, cancel, done)
 
 	var eviction *model.Task
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(handlerTestPollInterval)
+	defer ticker.Stop()
+	for eviction == nil {
 		page, listErr := runtime.repos.Tasks.List(t.Context(), repository.TaskListFilter{Type: model.TaskTypeCacheEvict, Limit: 10})
 		if listErr != nil {
 			t.Fatalf("list cache tasks: %v", listErr)
@@ -655,10 +635,11 @@ func TestLRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess(t *testing.T) {
 			eviction = &page.Tasks[0]
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if eviction == nil {
-		t.Fatalf("cache eviction did not block behind open reader; planner=%d", planner.ID)
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatalf("cache eviction did not block behind open reader; planner=%d", planner.ID)
+		}
 	}
 	if eviction.WorkStartedAt != nil {
 		t.Fatal("waiting for the cache lock started deletion timing")
@@ -669,7 +650,7 @@ func TestLRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess(t *testing.T) {
 	if err := opened.Body.Close(); err != nil {
 		t.Fatalf("close protected cache entry: %v", err)
 	}
-	cancelled := waitForTask(t, runtime.repos, eviction.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCancelled })
+	cancelled := awaitTask(t, runtime, eviction.ID, model.TaskStatusCancelled)
 	if cancelled.WorkStartedAt != nil {
 		t.Fatal("cancelled eviction invented a deletion start")
 	}
@@ -727,7 +708,7 @@ func TestObservabilityTaskRetriesAfterPartialCatalogSuccess(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(row *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(row *model.Task) bool {
 		return row.Status == model.TaskStatusPending && row.RetryCount > 0 && row.FailureReason != nil && *row.FailureReason == "observability_refresh_failed"
 	})
 	if checker.dataSetAttempts.Load() == 0 {
@@ -763,7 +744,7 @@ func TestStoreResultMismatchRetainsCopyAndCheckpoint(t *testing.T) {
 				return nil, fmt.Errorf("store piece identity = %#v, err=%v", pieceInfo, err)
 			}
 			options.OnProgress(6)
-			deadline := time.After(time.Second)
+			deadline := time.After(testwait.Timeout)
 			for {
 				select {
 				case event := <-events.events:
@@ -836,9 +817,7 @@ func TestStoreResultMismatchRetainsCopyAndCheckpoint(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failedTask := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failedTask := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if !handlerTaskRetryable(t, runtime, failedTask) || len(failedTask.Checkpoint) == 0 {
 		t.Fatal("Store result failure lost its recovery checkpoint")
 	}
@@ -896,7 +875,7 @@ func TestStorageCleanupContinuesPastUnsupportedCopy(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 	})
 	if deleteCalls.Load() != 0 {
@@ -931,9 +910,7 @@ func TestStorageCleanupFinalizesContent(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 	// An uncertain lease makes the engine run the handler again, and releasing
 	// the cached bytes is idempotent, so the count is a lower bound.
 	if cacheDeletes.Load() < 1 {
@@ -990,9 +967,7 @@ func TestStorageCleanupRecoveryIgnoresOwnUnacceptedCopy(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 }
 
 // A cleanup status this version does not know may record a paid request, so
@@ -1027,7 +1002,7 @@ func TestStorageCleanupLeavesUnknownCopyStatusUntouched(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "cleanup_status"
 	})
 	if stateChecks.Load() != 0 || deleteCalls.Load() != 0 {
@@ -1059,7 +1034,7 @@ func TestStorageCleanupRetriesCacheRelease(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 
-			releaseFailed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+			releaseFailed := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 				return task.Status == model.TaskStatusPending && task.RetryCount == 1
 			})
 			if releaseFailed.WorkStartedAt == nil {
@@ -1072,9 +1047,7 @@ func TestStorageCleanupRetriesCacheRelease(t *testing.T) {
 			if _, err := runtime.repos.Tasks.WakePending(ctx, []int64{taskRow.ID}); err != nil {
 				t.Fatalf("WakePending: %v", err)
 			}
-			releaseCompleted := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusCompleted
-			})
+			releaseCompleted := awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 			if releaseCompleted.WorkStartedAt == nil || !releaseCompleted.WorkStartedAt.Equal(*releaseFailed.WorkStartedAt) {
 				t.Fatal("local cache release retry reset its actual start time")
 			}
@@ -1172,7 +1145,7 @@ func TestCacheCapacityCompletesHourlyCycleWhenCleanupDisabled(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			stored := waitForTask(t, runtime.repos, planner.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			stored := awaitTask(t, runtime, planner.ID, model.TaskStatusCompleted)
 			if stored.FinishedAt == nil || stored.RetryCount != 0 || stored.WaitReason != nil {
 				t.Fatalf("disabled capacity round = %#v", stored)
 			}
@@ -1254,7 +1227,7 @@ func TestCacheCapacityTaskEvictsLRUItemsOnlyToCleanupTarget(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 			if tt.failCheckpoint {
-				waitForTask(t, runtime.repos, planner.ID, func(task *model.Task) bool {
+				awaitTransition(t, runtime, planner.ID, func(task *model.Task) bool {
 					return task.Status == model.TaskStatusPending && task.RetryCount > 0 &&
 						task.LastError != nil && strings.Contains(*task.LastError, "injected checkpoint failure")
 				})
@@ -1262,9 +1235,10 @@ func TestCacheCapacityTaskEvictsLRUItemsOnlyToCleanupTarget(t *testing.T) {
 				wakeTask(t, runtime, planner.ID)
 			}
 
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := time.After(testwait.Timeout)
 			var page repository.TaskPage
-			for time.Now().Before(deadline) {
+			for {
+				notify := runtime.settled.Notify()
 				page, err = runtime.repos.Tasks.List(t.Context(), repository.TaskListFilter{
 					Scope: repository.TaskScopeHistory, Type: model.TaskTypeCacheEvict, Status: model.TaskStatusCompleted, Limit: 10,
 				})
@@ -1274,7 +1248,11 @@ func TestCacheCapacityTaskEvictsLRUItemsOnlyToCleanupTarget(t *testing.T) {
 				if len(page.Tasks) >= tt.wantEvicted {
 					break
 				}
-				time.Sleep(5 * time.Millisecond)
+				select {
+				case <-notify:
+				case <-deadline:
+					t.Fatalf("completed cache tasks = %d, want %d", len(page.Tasks), tt.wantEvicted)
+				}
 			}
 			if len(page.Tasks) != tt.wantEvicted {
 				t.Fatalf("completed cache tasks = %#v, want %d", page.Tasks, tt.wantEvicted)
@@ -1349,14 +1327,9 @@ func TestCacheEvictionRecoverObservesBeforeReturningToExecute(t *testing.T) {
 
 	limitedRepos := *runtime.repos
 	limitedRepos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
-	firstPass, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, &limitedRepos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatalf("new limited task engine: %v", err)
-	}
+	firstPass := newTestEngine(t, runtime, testEngineOptions{repos: &limitedRepos})
 	cancelFirst, doneFirst := runEngine(t, firstPass)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
 	})
 	stopHandlerEngine(t, cancelFirst, doneFirst)
@@ -1366,9 +1339,7 @@ func TestCacheEvictionRecoverObservesBeforeReturningToExecute(t *testing.T) {
 
 	cancelExecute, doneExecute := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancelExecute, doneExecute)
-	stored := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	stored := awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 	if got := deleteCalls.Load(); got != 1 {
 		t.Fatalf("cache delete calls after execute = %d, want 1", got)
 	}
@@ -1425,9 +1396,7 @@ func TestCacheEvictionRecoverConvergesAfterDeletionWasAlreadyRecorded(t *testing
 
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 	if got := deleteCalls.Load(); got != 0 {
 		t.Fatalf("cache delete calls during recovery = %d, want 0", got)
 	}
@@ -1500,9 +1469,7 @@ func TestCacheEvictionRecoverCancelsAfterNewGenerationCompletes(t *testing.T) {
 
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	stored := waitForTask(t, runtime.repos, firstTask.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCancelled
-	})
+	stored := awaitTask(t, runtime, firstTask.ID, model.TaskStatusCancelled)
 	if stored.RetryCount != 0 || stored.LastError != nil {
 		t.Fatalf("superseded task diagnostics = retry_count=%d last_error=%v", stored.RetryCount, stored.LastError)
 	}
@@ -1552,9 +1519,7 @@ func TestCacheEvictionPersistentDeleteFailureRetainsOwner(t *testing.T) {
 
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			stored := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusFailed
-			})
+			stored := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 			if stored.FailureReason == nil || *stored.FailureReason != "attempts_exhausted" {
 				t.Fatalf("failure reason = %v, want attempts_exhausted", stored.FailureReason)
 			}
@@ -1735,7 +1700,7 @@ func TestInitialPeerPullWaitsForCommittedSourceEvenWithCache(t *testing.T) {
 			before := time.Now()
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waiting := waitForTask(t, runtime.repos, plan.ID, func(task *model.Task) bool {
+			waiting := awaitTransition(t, runtime, plan.ID, func(task *model.Task) bool {
 				return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "source"
 			})
 			interval := handlerTestPollInterval
@@ -1780,7 +1745,7 @@ func TestTransferPlanWaitsOnUnknownTransferMethod(t *testing.T) {
 	plan := bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStorageTransferPlan)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, plan.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, plan.ID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "transfer_method"
 	})
 	copyRow, err := runtime.repos.Contents.GetUploadCopyByID(t.Context(), pipeline.target.ID)
@@ -2132,9 +2097,7 @@ func TestBucketProvisionCreatesDataSetsBeforeMarkingReady(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 
 	stored, err := runtime.repos.Buckets.GetByID(t.Context(), bucket.ID)
 	if err != nil || stored == nil || stored.Status != model.BucketStatusReady {
@@ -2244,7 +2207,7 @@ func TestStoragePlanningFailuresConsumeBudgetAndKeepSanitizedErrors(t *testing.T
 				runtime.repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 4}
 				cancel, done := runHandlerEngine(t, runtime)
 				defer stopHandlerEngine(t, cancel, done)
-				waiting := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+				waiting := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 					return task.Status == model.TaskStatusPending && task.ClaimGeneration == 1 && task.LastError != nil
 				})
 				wantError := errtext.Format(phase.err)
@@ -2277,7 +2240,7 @@ func TestStoragePlanningFailuresConsumeBudgetAndKeepSanitizedErrors(t *testing.T
 					t.Fatal("waiting task omitted the blocked provider address")
 				}
 				wakeTask(t, runtime, taskRow.ID)
-				waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+				awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 					return task.ClaimGeneration == 2 && task.Status == model.TaskStatusPending && task.LastError != nil && *task.LastError == wantError
 				})
 				repeated, err := os.ReadFile(logFile.Name())
@@ -2287,7 +2250,7 @@ func TestStoragePlanningFailuresConsumeBudgetAndKeepSanitizedErrors(t *testing.T
 				dependencyStage.Store(1)
 				wakeTask(t, runtime, taskRow.ID)
 				wantChangedError := errtext.Format(changedErr)
-				waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+				awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 					return task.ClaimGeneration == 3 && task.Status == model.TaskStatusPending && task.LastError != nil && *task.LastError == wantChangedError
 				})
 				changed, err := os.ReadFile(logFile.Name())
@@ -2306,7 +2269,7 @@ func TestStoragePlanningFailuresConsumeBudgetAndKeepSanitizedErrors(t *testing.T
 				}
 				dependencyStage.Store(2)
 				wakeTask(t, runtime, taskRow.ID)
-				waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+				awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 					return task.ClaimGeneration == 4 && task.Status != model.TaskStatusRunning && task.LastError == nil
 				})
 				bindings, err := runtime.repos.Contents.ListDataSetBindings(t.Context(), bucket.ID)
@@ -2388,9 +2351,7 @@ func TestDataSetEnsureSchedulesBoundCopyWorkWhenReady(t *testing.T) {
 			runtime.repos.Tasks = limited
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForTask(t, runtime.repos, ensureTask.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusCompleted
-			})
+			awaitTask(t, runtime, ensureTask.ID, model.TaskStatusCompleted)
 			copyRow, err = runtime.repos.Contents.GetUploadCopyByID(t.Context(), copyRow.ID)
 			if err != nil || copyRow == nil || copyRow.ActiveTaskID == nil {
 				t.Fatalf("scheduled copy = %#v err=%v", copyRow, err)
@@ -2489,9 +2450,7 @@ func TestDataSetCreationAdmissionFailureRemainsSafeToRecover(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !handlerTaskRetryable(t, runtime, failed) || len(failed.Checkpoint) != 0 {
 		t.Fatalf("data set admission task = %#v", failed)
 	}
@@ -2509,7 +2468,7 @@ func TestDataSetCreationAdmissionFailureRemainsSafeToRecover(t *testing.T) {
 			t.Fatalf("retry data set admission task: %v", retryErr)
 		}
 	}
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 2 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
 	})
 	if createCalls.Load() != 0 {
@@ -2605,7 +2564,7 @@ func TestStoreTasksReachAndRespectTypeConcurrency(t *testing.T) {
 			for range limit {
 				select {
 				case <-entered:
-				case <-time.After(3 * time.Second):
+				case <-time.After(testwait.Timeout):
 					close(release)
 					t.Fatal("store tasks did not reach upload concurrency")
 				}
@@ -2633,12 +2592,12 @@ func TestStoreTasksReachAndRespectTypeConcurrency(t *testing.T) {
 				if waiting[taskRow.ID] {
 					continue
 				}
-				waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+				awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 					return task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 				})
 			}
 			for id := range waiting {
-				waitForTask(t, runtime.repos, id, func(task *model.Task) bool {
+				awaitTransition(t, runtime, id, func(task *model.Task) bool {
 					return task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 				})
 			}
@@ -2685,9 +2644,7 @@ func TestStoreAdmissionFailureDoesNotStartUploadOrProgress(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !handlerTaskRetryable(t, runtime, failed) || len(failed.Checkpoint) != 0 {
 		t.Fatalf("store admission task = %#v", failed)
 	}
@@ -2708,7 +2665,7 @@ func TestStoreAdmissionFailureDoesNotStartUploadOrProgress(t *testing.T) {
 			t.Fatalf("retry store admission task: %v", retryErr)
 		}
 	}
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 2 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
 	})
 	if storeCalls.Load() != 0 || cacheOpens.Load() != 0 {
@@ -3013,9 +2970,7 @@ func TestPullProviderFailureAtomicallyAbandonsAttemptAndCopy(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "pull_failed" {
 		t.Fatalf("pull task failure = %#v, want pull_failed", failed)
 	}
@@ -3155,15 +3110,10 @@ func TestPullRetryableProviderErrorKeepsCopyOpen(t *testing.T) {
 	)
 	limitedRepos := *runtime.repos
 	limitedRepos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, &limitedRepos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatalf("new limited task engine: %v", err)
-	}
+	engine := newTestEngine(t, runtime, testEngineOptions{repos: &limitedRepos})
 	cancel, done := runEngine(t, engine)
 	defer stopHandlerEngine(t, cancel, done)
-	pending := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	pending := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return pullCalls.Load() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 	})
 	if pending.RetryCount != 1 {
@@ -3260,7 +3210,7 @@ func TestPullRecoverWithoutCheckpointReturnsToExecute(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
 	})
 	if presignCalls.Load() != 0 || pullCalls.Load() != 0 || statusCalls.Load() != 0 {
@@ -3303,7 +3253,7 @@ func TestTransfersWaitForCommitBacklog(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 
-			waiting := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+			waiting := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 				return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "commit_backlog"
 			})
 			if waiting.ResumeMode != model.TaskResumeModeExecute || len(waiting.Checkpoint) != 0 {
@@ -3320,24 +3270,6 @@ type readyCopyCountRepo struct {
 
 func (r *readyCopyCountRepo) CountCommitBacklog(context.Context, int64) (int, error) {
 	return r.count, nil
-}
-
-func waitForCopy(t *testing.T, runtime handlerTestRuntime, copyID int64, predicate func(*model.StorageCopy) bool) *model.StorageCopy {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		copyRow, err := runtime.repos.Contents.GetUploadCopyByID(t.Context(), copyID)
-		if err != nil {
-			t.Fatalf("load copy %d: %v", copyID, err)
-		}
-		if predicate(copyRow) {
-			return copyRow
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("copy %d did not reach the expected state: %#v", copyID, copyRow)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 func TestWalletRecoveryObservesTransactionWithoutRebroadcast(t *testing.T) {
@@ -3385,7 +3317,7 @@ func TestWalletRecoveryObservesTransactionWithoutRebroadcast(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 	})
 	broadcast, err := runtime.repos.WalletOperations.GetByID(t.Context(), operation.ID)
@@ -3395,7 +3327,7 @@ func TestWalletRecoveryObservesTransactionWithoutRebroadcast(t *testing.T) {
 	if _, err := runtime.db.NewRaw(`UPDATE tasks SET available_at = ?, work_started_at = NULL WHERE id = ?`, time.Now().Add(-time.Second), taskRow.ID).Exec(t.Context()); err != nil {
 		t.Fatalf("make wallet recovery ready: %v", err)
 	}
-	completed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	completed := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 2 && task.Status == model.TaskStatusCompleted
 	})
 	if completed.WorkStartedAt == nil || !completed.WorkStartedAt.After(*broadcast.BroadcastAttemptedAt) {
@@ -3510,9 +3442,7 @@ func TestWalletBroadcastHasIndependentDeadline(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if handlerTaskRetryable(t, runtime, failed) {
 		t.Fatal("wallet task with an uncertain broadcast is unexpectedly retryable")
 	}
@@ -3542,9 +3472,7 @@ func TestWalletAdmissionFailureRemainsSafeToRecover(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !handlerTaskRetryable(t, runtime, failed) {
 		t.Fatalf("wallet admission task = %#v", failed)
 	}
@@ -3562,7 +3490,7 @@ func TestWalletAdmissionFailureRemainsSafeToRecover(t *testing.T) {
 			t.Fatalf("retry not-started wallet task: %v", retryErr)
 		}
 	}
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 2 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
 	})
 	if broadcasts.Load() != 0 {
@@ -3601,7 +3529,7 @@ func TestWalletReceiptLookupHasIndependentDeadline(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waiting := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	waiting := awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 	})
 	if observations.Load() != 1 {
@@ -4184,17 +4112,10 @@ func TestReplacementCoordinatorRetiresAfterCancelledItemsAreProcessed(t *testing
 
 	limitedRepos := *runtime.repos
 	limitedRepos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, &limitedRepos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatalf("new limited task engine: %v", err)
-	}
+	engine := newTestEngine(t, runtime, testEngineOptions{repos: &limitedRepos})
 	cancel, done := runEngine(t, engine)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, coordinateTask.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, coordinateTask.ID, model.TaskStatusCompleted)
 	stored, err := runtime.repos.Replacements.GetByID(ctx, replacement.ID)
 	if err != nil || stored == nil {
 		t.Fatalf("load replacement after coordination = %#v err=%v", stored, err)
@@ -4383,7 +4304,7 @@ func TestReplacementRecoversFailedMigrationWithinCoordinatorBudget(t *testing.T)
 				return
 			}
 			var claimed *model.Task
-			deadline := time.After(handlerTestLeaseDuration)
+			deadline := time.After(testwait.Timeout)
 			for claimed == nil {
 				claimed, err = runtime.repos.Tasks.ClaimNext(ctx, time.Minute, repository.TaskClaimFilter{ExcludedTaskIDs: []int64{coordinator.ID}})
 				if err != nil {
@@ -5147,9 +5068,7 @@ func TestRetirementAdmissionFailureDoesNotEnterCleanupAttention(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !handlerTaskRetryable(t, runtime, failed) || len(failed.Checkpoint) != 0 {
 		t.Fatalf("retirement admission task = %#v", failed)
 	}
@@ -5167,7 +5086,7 @@ func TestRetirementAdmissionFailureDoesNotEnterCleanupAttention(t *testing.T) {
 			t.Fatalf("retry retirement admission task: %v", retryErr)
 		}
 	}
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 		return limited.claims.Load() == 2 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeExecute
 	})
 	if terminator.calls.Load() != 0 {
@@ -5309,9 +5228,7 @@ func TestRetirementBlockedByPaymentDebtWaitsForTheOperator(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "termination_blocked" || !handlerTaskRetryable(t, runtime, failed) || terminator.calls.Load() != 1 {
 		t.Fatalf("blocked retirement = %#v after %d requests, want a retryable termination_blocked failure", failed, terminator.calls.Load())
 	}
@@ -5323,7 +5240,7 @@ func TestRetirementBlockedByPaymentDebtWaitsForTheOperator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForTask(t, runtime.repos, next.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitTask(t, runtime, next.ID, model.TaskStatusCompleted)
 	attempts, err = runtime.repos.Replacements.ListTerminationAttempts(t.Context(), []int64{replacement.ID})
 	if err != nil || len(attempts) != 1 || terminator.calls.Load() != 2 {
 		t.Fatalf("retry after settling debt: attempts=%#v requests=%d err=%v", attempts, terminator.calls.Load(), err)
@@ -5351,9 +5268,7 @@ func TestRetirementResendsAfterAProvenUnsentFailure(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	completed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted || task.Status == model.TaskStatusFailed
-	})
+	completed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted, model.TaskStatusFailed)
 	if completed.Status != model.TaskStatusCompleted || completed.RetryCount != 1 || terminator.calls.Load() != 2 {
 		t.Fatalf("unsent termination = %#v after %d requests, want one resend by the same task", completed, terminator.calls.Load())
 	}
@@ -5387,7 +5302,7 @@ func TestRetirementRetainsRelayHashReportedDuringShutdown(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	select {
 	case <-terminator.reached:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("termination was not sent")
 	}
 	stopHandlerEngine(t, cancel, done)
@@ -5503,9 +5418,7 @@ func TestRetirementStopsWhenTheSigningIdentityChanged(t *testing.T) {
 
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusFailed
-			})
+			failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 			if failed.FailureReason == nil || *failed.FailureReason != "termination_identity_changed" || terminator.calls.Load() != 0 {
 				t.Fatalf("failure = %v after %d termination requests, want termination_identity_changed and no request",
 					failed.FailureReason, terminator.calls.Load())
@@ -5543,9 +5456,7 @@ func TestRetirementStopsOnADataSetAnotherWalletPaysFor(t *testing.T) {
 
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusFailed
-			})
+			failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 			if failed.FailureReason == nil || *failed.FailureReason != "termination_payer_mismatch" ||
 				terminator.calls.Load() != 0 || len(failed.Checkpoint) != 0 {
 				t.Fatalf("failure = %v after %d termination requests with checkpoint %s, want termination_payer_mismatch with nothing sent or recorded",
@@ -5566,9 +5477,7 @@ func TestRetirementStopsOnADataSetAnotherWalletPaysFor(t *testing.T) {
 					t.Fatalf("retry retirement: %v", retryErr)
 				}
 			}
-			refused := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusFailed
-			})
+			refused := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 			if refused.FailureReason == nil || *refused.FailureReason != "termination_payer_mismatch" || terminator.calls.Load() != 0 {
 				t.Fatalf("second failure = %v after %d termination requests, want termination_payer_mismatch and none",
 					refused.FailureReason, terminator.calls.Load())
@@ -5583,13 +5492,11 @@ func TestRetirementStopsOnADataSetAnotherWalletPaysFor(t *testing.T) {
 					t.Fatalf("retry retirement: %v", retryErr)
 				}
 			}
-			waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
+			awaitTransition(t, runtime, taskRow.ID, func(task *model.Task) bool {
 				return terminator.calls.Load() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 			})
 			wakeTask(t, runtime, taskRow.ID)
-			waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusCompleted
-			})
+			awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 			wantFinished := storagereplacement.StatusCompleted
 			if tt.wantStatus == storagereplacement.StatusSuperseded {
 				wantFinished = storagereplacement.StatusSuperseded
@@ -5681,7 +5588,7 @@ func TestRetirementSubmissionWriteFailureRetainsReturnedEvidence(t *testing.T) {
 	testutil.FailWrites(t, runtime.db, "storage_data_set_terminations", "INSERT", "NEW.role = 'abandoned_target' AND nextval('retirement_evidence_fault') = 1", "injected retirement evidence failure")
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	stored := waitForTask(t, runtime.repos, retirementTask.ID, func(task *model.Task) bool {
+	stored := awaitTransition(t, runtime, retirementTask.ID, func(task *model.Task) bool {
 		first, err = runtime.repos.Replacements.GetByID(ctx, first.ID)
 		return err == nil && first != nil && first.AbandonedTerminationEpoch != nil && *first.AbandonedTerminationEpoch == 84 && task.Status == model.TaskStatusPending
 	})
@@ -5753,7 +5660,7 @@ func TestUploadPlanAllocatesOnlyWithinTheBucketsOpenSlots(t *testing.T) {
 	var opts storage.NewProviderContextOptions
 	select {
 	case opts = <-selection:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testwait.Timeout):
 		stopHandlerEngine(t, cancel, done)
 		t.Fatal("upload plan never asked for storage targets")
 	}
@@ -5824,9 +5731,7 @@ func TestBucketProvisionRecoversFromAFailedDataSetGeneration(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 
 	stored, err := runtime.repos.Buckets.GetByID(t.Context(), bucket.ID)
 	if err != nil || stored == nil || stored.Status != model.BucketStatusReady {
@@ -5922,9 +5827,7 @@ func TestDataSetEnsurePreservesTheFailedGenerationWhenCreationIsRejected(t *test
 
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, ensureTask.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, ensureTask.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || !handlerTaskRetryable(t, runtime, failed) {
 		t.Fatalf("failure=%v retryable=%v, want an exhausted round with manual recovery", failed.FailureReason, handlerTaskRetryable(t, runtime, failed))
 	}
@@ -6118,7 +6021,7 @@ func TestDataSetCreationWithUnobservedOutcomeResendsTheSameID(t *testing.T) {
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
+	awaitTransition(t, runtime, fixture.ensureTask.ID, func(task *model.Task) bool {
 		return sends() == 1 && task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 	})
 	recorded, err := runtime.repos.Contents.GetDataSetBindingByID(ctx, fixture.binding.ID)
@@ -6150,9 +6053,7 @@ func TestDataSetCreationWithUnobservedOutcomeResendsTheSameID(t *testing.T) {
 		t.Fatalf("age checkpoint: %v", err)
 	}
 	wakeTask(t, runtime, fixture.ensureTask.ID)
-	waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusCompleted
-	})
+	awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusCompleted)
 	if sends() != 2 || sentIDs[0] != sentIDs[1] {
 		t.Fatalf("create requests = %v, want the same client data set ID sent twice", sentIDs)
 	}
@@ -6256,7 +6157,7 @@ func TestDataSetCreationRecoveryRecordsIndependentRoundStart(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 			// An unavailable provider status is observed again without spending an attempt.
-			pending := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(row *model.Task) bool {
+			pending := awaitTransition(t, runtime, fixture.ensureTask.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusPending && row.WorkStartedAt != nil && row.LastError != nil
 			})
 			assertStart(pending)
@@ -6268,9 +6169,7 @@ func TestDataSetCreationRecoveryRecordsIndependentRoundStart(t *testing.T) {
 				Set("available_at = ?", time.Now().Add(-time.Second)).Where("id = ?", fixture.ensureTask.ID).Exec(ctx); err != nil {
 				t.Fatal(err)
 			}
-			completed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(row *model.Task) bool {
-				return row.Status == model.TaskStatusCompleted
-			})
+			completed := awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusCompleted)
 			assertStart(completed)
 			stored, err := runtime.repos.Contents.GetDataSetBindingByID(ctx, fixture.binding.ID)
 			if err != nil || stored.TxHash == nil || *stored.TxHash != "0xsubmitted" || stored.ConfirmedTxHash == nil || *stored.ConfirmedTxHash != "0xconfirmed" {
@@ -6611,9 +6510,7 @@ func TestDataSetCreationRecoveryStopsOnChangedIdentityOrConflict(t *testing.T) {
 
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
-				return task.Status == model.TaskStatusFailed
-			})
+			failed := awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusFailed)
 			if failed.FailureReason == nil || *failed.FailureReason != tt.reason || sends.Load() != 0 || waits.Load() != 0 {
 				t.Fatalf("failure = %v after %d create requests and %d waits, want %s with neither",
 					failed.FailureReason, sends.Load(), waits.Load(), tt.reason)
@@ -6679,7 +6576,7 @@ func TestDataSetCreationWithUnusableCheckpointPreservesConfirmedOrPendingFacts(t
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			settled := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(row *model.Task) bool {
+			settled := awaitTransition(t, runtime, fixture.ensureTask.ID, func(row *model.Task) bool {
 				if confirmed {
 					return row.Status == model.TaskStatusCompleted
 				}
@@ -6729,9 +6626,7 @@ func TestDataSetEnsurePreservesAnUnsentGenerationWithIncompleteIdentity(t *testi
 
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, fixture.ensureTask.ID, func(task *model.Task) bool {
-		return task.Status == model.TaskStatusFailed
-	})
+	failed := awaitTask(t, runtime, fixture.ensureTask.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "storage_identity_changed" || !handlerTaskRetryable(t, runtime, failed) {
 		t.Fatalf("failure = %v retryable=%v, want recovery after restoring the signing identity", failed.FailureReason, handlerTaskRetryable(t, runtime, failed))
 	}

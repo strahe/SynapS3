@@ -17,6 +17,7 @@ import (
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/task"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
@@ -78,18 +79,12 @@ func TestSealIntentAndCachePressureSurviveRuntimeRestart(t *testing.T) {
 			}
 			runCtx, stopAtRetry := context.WithCancel(ctx)
 			retrySettled := make(chan struct{}, 1)
-			firstEngine, err := taskengine.NewEngine(taskengine.EngineConfig{
-				Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-				OnTaskSettled: func(claimed *model.Task, transition repository.TaskTransition) {
-					if claimed.ID == taskID && transition.IncrementRetry {
-						stopAtRetry()
-						retrySettled <- struct{}{}
-					}
-				},
-			}, f.runtime.repos, handlerExecutionRegistry(t, f.runtime), slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+			firstEngine := newTestEngine(t, f.runtime, testEngineOptions{onSettled: func(claimed *model.Task, transition repository.TaskTransition) {
+				if claimed.ID == taskID && transition.IncrementRetry {
+					stopAtRetry()
+					retrySettled <- struct{}{}
+				}
+			}})
 			firstDone := make(chan struct{})
 			go func() {
 				defer close(firstDone)
@@ -98,11 +93,11 @@ func TestSealIntentAndCachePressureSurviveRuntimeRestart(t *testing.T) {
 			defer stopHandlerEngine(t, stopAtRetry, firstDone)
 			select {
 			case <-retrySettled:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("signing failure did not settle a retry")
 			}
 			stopHandlerEngine(t, stopAtRetry, firstDone)
-			waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusPending && task.RetryCount > 0 })
+			awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusPending && task.RetryCount > 0 })
 			if got := f.request(t, requestID); got.Status != storagecommit.RequestStatusCollecting || (source == "manual" && got.SealRequestedAt == nil) {
 				t.Fatalf("retry lost intent: %#v", got)
 			}
@@ -127,10 +122,7 @@ func TestSealIntentAndCachePressureSurviveRuntimeRestart(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration}, f.runtime.repos, registry, slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+			engine := newTestEngine(t, f.runtime, testEngineOptions{registry: registry})
 			f.runtime.engine = engine
 			signingUnavailable.Store(false)
 			wakeTask(t, f.runtime, taskID)
@@ -139,7 +131,7 @@ func TestSealIntentAndCachePressureSurviveRuntimeRestart(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, f.runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+			awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 			if got := f.request(t, requestID); got.Status != storagecommit.RequestStatusConfirmed || got.SealRequestedAt != nil {
 				t.Fatalf("restart did not finish sealing: %#v", got)
 			}
@@ -218,7 +210,7 @@ func TestPressureSealsLaterReplicasUntilMinimumDurability(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	for i, replica := range later {
 		if !fs.Exists(ctx, bucket.Name, model.ContentCacheKey(ingress.ContentID)) {
 			t.Fatalf("cache removed with only %d confirmed replicas", i+1)
@@ -231,15 +223,9 @@ func TestPressureSealsLaterReplicasUntilMinimumDurability(t *testing.T) {
 			t.Fatal(err)
 		}
 		replica.collect(t)
-		waitForCommitted(t, f.runtime, replica.copies)
+		awaitCopiesCommitted(t, f.runtime, replica.copies)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for fs.UsedBytes() > 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if fs.UsedBytes() != 0 {
-		t.Fatalf("cache did not release after three confirmations: %d", fs.UsedBytes())
-	}
+	awaitCacheUsage(t, f.runtime, fs.UsedBytes, 0, nil)
 	if _, err := fs.Put(ctx, bucket.Name, "next", bytes.NewReader(make([]byte, 128)), 128); err != nil {
 		t.Fatal(err)
 	}
