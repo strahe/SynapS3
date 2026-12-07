@@ -39,8 +39,9 @@ func (r *BunStorageContentRepo) ListReleasableRefusedDataSets(ctx context.Contex
 }
 
 // ReleaseRefusedDataSetSlot ends a refused generation so its slot can be
-// planned again. The caller holds the bucket lock. ErrConflict means the
-// generation is no longer releasable.
+// planned again, and acknowledges its failed create task, which this settles.
+// The caller holds the bucket lock. ErrConflict means the generation is no
+// longer releasable.
 func (r *BunStorageContentRepo) ReleaseRefusedDataSetSlot(ctx context.Context, id int64) error {
 	const operation = "releasing refused storage data set slot"
 	return r.runMaybeTx(ctx, func(db bun.IDB) error {
@@ -65,7 +66,10 @@ func (r *BunStorageContentRepo) ReleaseRefusedDataSetSlot(ctx context.Context, i
 			Set("updated_at = ?", time.Now()).
 			Where("id = ? AND is_current", id).
 			Exec(ctx)
-		return requireTaskFenceRows(result, err, operation)
+		if err := requireTaskFenceRows(result, err, operation); err != nil {
+			return err
+		}
+		return (&BunTaskRepo{db: db}).AcknowledgeFailed(ctx, *row.EnsureTaskID)
 	})
 }
 
@@ -73,19 +77,16 @@ func refusedDataSetReleasable(ctx context.Context, db bun.IDB, binding *model.St
 	if !binding.IsCurrent || binding.TxHash != nil || binding.ConfirmedTxHash != nil || binding.CreateStatusURL != nil || binding.CreationRejectionEvidence() == nil {
 		return false, nil
 	}
-	if err := failedInitializationOwner(ctx, db, binding); err != nil {
-		if errors.Is(err, storagereplacement.ErrSourceRunning) || errors.Is(err, storagereplacement.ErrSourceOutcomeUnknown) {
-			return false, nil
-		}
+	task, err := failedInitializationOwner(ctx, db, binding)
+	if errors.Is(err, storagereplacement.ErrSourceRunning) || errors.Is(err, storagereplacement.ErrSourceOutcomeUnknown) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	// A manual retry that then failed for another reason leaves the earlier
 	// refusal on the row, so the current failure decides.
-	task, err := (&BunTaskRepo{db: db}).GetByID(ctx, *binding.EnsureTaskID)
-	if err != nil {
-		return false, err
-	}
-	if task == nil || task.FailureReason == nil || *task.FailureReason != storagepipeline.DataSetProviderRejectedFailure {
+	if task.FailureReason == nil || *task.FailureReason != storagepipeline.DataSetProviderRejectedFailure {
 		return false, nil
 	}
 	var held bool

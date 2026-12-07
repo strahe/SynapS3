@@ -45,7 +45,9 @@ func (d *StorageDataSet) CreationRejectionEvidence() *DataSetCreationRejection {
 }
 
 // RefusedBeforeCreation reports a retired generation whose provider refused
-// to create its data set, so the provider never stored anything for it.
+// to create its data set and never submitted a request for it, so the
+// provider never stored anything for it.
 func (d *StorageDataSet) RefusedBeforeCreation() bool {
-	return d.Status == StorageDataSetStatusRetired && d.DataSetID == nil && d.CreationRejectionEvidence() != nil
+	return d.Status == StorageDataSetStatusRetired && d.DataSetID == nil &&
+		d.TxHash == nil && d.ConfirmedTxHash == nil && d.CreateStatusURL == nil && d.CreationRejectionEvidence() != nil
 }

@@ -539,11 +539,7 @@ func (s *Server) creationRefusals(ctx context.Context, bucketID int64, candidate
 	if s.objectStorage == nil {
 		return nil, nil
 	}
-	profileURLs := make(map[string]string, len(candidates))
-	for _, candidate := range candidates {
-		profileURLs[candidate.ID.String()] = candidate.ProfileURL
-	}
-	return s.repos.CreationRefusals(ctx, bucketID, s.objectStorage.ContextIdentity().RecordKeeper, profileURLs)
+	return s.repos.CreationRefusals(ctx, bucketID, s.objectStorage.ContextIdentity().RecordKeeper, candidates)
 }
 
 var (

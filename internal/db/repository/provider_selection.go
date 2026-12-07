@@ -47,12 +47,16 @@ const CreationRefusalWindow = 24 * time.Hour
 // CreationRefusals maps each provider that automatic selection skips for the
 // bucket to its latest refusal within CreationRefusalWindow: any refusal of
 // this bucket, and a 401 or 403 of any bucket. A refusal counts only for the
-// record keeper it answered and while the provider keeps the profile URL it
-// had then, given in profileURLs by provider ID.
-func (r *Repositories) CreationRefusals(ctx context.Context, bucketID int64, recordKeeper common.Address, profileURLs map[string]string) (map[string]time.Time, error) {
+// record keeper it answered and while the candidate keeps the profile URL the
+// provider had then.
+func (r *Repositories) CreationRefusals(ctx context.Context, bucketID int64, recordKeeper common.Address, candidates []providerselect.Candidate) (map[string]time.Time, error) {
 	rows, err := r.Contents.ListDataSetCreationRejections(ctx, time.Now().Add(-CreationRefusalWindow))
 	if err != nil {
 		return nil, err
+	}
+	profileURLs := make(map[string]string, len(candidates))
+	for _, candidate := range candidates {
+		profileURLs[candidate.ID.String()] = candidate.ProfileURL
 	}
 	refused := make(map[string]time.Time)
 	for i := range rows {

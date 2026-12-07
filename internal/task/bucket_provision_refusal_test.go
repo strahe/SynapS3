@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/observability"
+	"github.com/strahe/synaps3/internal/providerselect"
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
@@ -139,6 +142,57 @@ func TestBucketProvisionReplacesARefusedProvider(t *testing.T) {
 	if err != nil || ended.IsCurrent || ended.Status != model.StorageDataSetStatusRetired || ended.EnsureTaskID != nil || f.creates.Load() != 1 {
 		t.Fatalf("refused generation was not ended: %#v creates=%d err=%v", ended, f.creates.Load(), err)
 	}
+	settled, err := f.runtime.repos.Tasks.GetByID(t.Context(), *refused.EnsureTaskID)
+	if err != nil || settled.Status != model.TaskStatusFailed || settled.AcknowledgedAt == nil {
+		t.Fatalf("refused create task still needs an operator: %#v err=%v", settled, err)
+	}
+}
+
+func TestRefreshedInventoryStillSkipsARefusedProvider(t *testing.T) {
+	sequence := storedObjectSequence.Add(1)
+	providerID := testOnChainID(t, 156000+sequence)
+	checker := &selectionHealthChecker{check: func(checkedAt time.Time) ([]observability.ProviderState, error) {
+		return []observability.ProviderState{selectionProviderState(providerID, checkedAt)}, nil
+	}}
+	dataSetID := testOnChainID(t, 157000+sequence).SDK()
+	f := refusedProvision{refusing: providerID, runtime: newHandlerTestRuntime(t, handlerRuntimeOptions{
+		providerTier: providerselect.TierNone, observabilityChecker: checker, policy: cache.EvictionPolicyNone,
+		storage: &testutil.MockStorageClient{OpenProviderTargetFunc: func(_ context.Context, id sdktypes.BigInt, _ storage.NewProviderContextOptions) (synapse.ProviderTarget, error) {
+			return &testutil.MockStorageTarget{ProviderIDValue: id, DataSetIDValue: &dataSetID, ClientDataSetIDValue: sdktypes.NewBigInt(7)}, nil
+		}},
+	})}
+	seedProviderSelectionSpeed(t, f.runtime, providerID)
+	ctx := t.Context()
+	elsewhere := &model.Bucket{Name: fmt.Sprintf("refused-elsewhere-%d", sequence), Status: model.BucketStatusProvisioning, DefaultCopies: 1, MinimumDurableCopies: 1}
+	if err := f.runtime.repos.Buckets.Create(ctx, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	refused, err := f.runtime.repos.Contents.EnsureDataSetBinding(ctx, repository.EnsureDataSetBindingInput{BucketID: elsewhere.ID, ProviderID: providerID, CopyIndex: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := testOnChainID(t, 158000+sequence)
+	evidence, err := json.Marshal(model.DataSetCreationRejection{
+		Version: model.DataSetCreationRejectionVersion, StatusCode: http.StatusForbidden, RejectedAt: time.Now().UTC(), ClientDataSetID: clientID,
+		Payer: testutil.DefaultContextIdentity.Payer, ChainID: uint64(testutil.DefaultContextIdentity.ChainID),
+		RecordKeeper: testutil.DefaultContextIdentity.RecordKeeper, ServiceURL: "https://provider.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.runtime.db.NewUpdate().Model((*model.StorageDataSet)(nil)).
+		Set("client_data_set_id = ?", clientID).Set("creation_rejection = ?", json.RawMessage(evidence)).
+		Where("id = ?", refused.ID).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	bucket, row := f.provision(t, fmt.Sprintf("refreshed-inventory-%d", sequence))
+	cancel, done := runHandlerEngine(t, f.runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	f.waitForRefusedProvider(t, row.ID)
+	if current := f.currentBinding(t, bucket.ID); current != nil || checker.calls.Load() == 0 {
+		t.Fatalf("refresh brought back a provider inside its refusal window: current=%#v refreshes=%d", current, checker.calls.Load())
+	}
 }
 
 func TestBucketProvisionKeepsARefusedRequiredProvider(t *testing.T) {
@@ -234,6 +288,14 @@ func TestRefusedGenerationKeepsItsSlotWhileSomethingElseOwnsIt(t *testing.T) {
 			if _, err := f.runtime.service.Retry(t.Context(), *refused.EnsureTaskID); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{name: "retry failed for another reason", take: func(t *testing.T, f refusedProvision, refused *model.StorageDataSet) {
+			next, err := f.runtime.service.Retry(t.Context(), *refused.EnsureTaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reason := "attempts_exhausted"
+			settleHandlerTaskFixture(t, f.runtime, next.ID, model.TaskStatusFailed, &reason)
 		}},
 		{name: "replacement", take: func(t *testing.T, f refusedProvision, refused *model.StorageDataSet) {
 			if _, _, err := f.runtime.repos.Replacements.Authorize(t.Context(), repository.AuthorizeReplacementInput{

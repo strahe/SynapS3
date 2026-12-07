@@ -1185,12 +1185,14 @@ func TestReplacementSelectionTreatsACreationRefusalAsTemporary(t *testing.T) {
 		name         string
 		mode         string
 		otherBucket  bool
+		submitted    bool
 		age          time.Duration
 		wantProvider string
 		wantCode     string
 	}{
 		{name: "automatic skips a provider that refused another bucket", mode: "automatic", otherBucket: true, wantCode: "no_eligible_provider"},
 		{name: "automatic returns to a provider after its refusal expires", mode: "automatic", age: repository.CreationRefusalWindow + time.Hour, wantProvider: "202"},
+		{name: "automatic stays away from a provider that was sent a transaction", mode: "automatic", submitted: true, age: repository.CreationRefusalWindow + time.Hour, wantCode: storagereplacement.CodeNoEligibleProvider},
 		{name: "manual accepts a recent refusal", mode: "manual", wantProvider: "202"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1220,10 +1222,15 @@ func TestReplacementSelectionTreatsACreationRefusalAsTemporary(t *testing.T) {
 				t.Fatal(err)
 			}
 			testutil.OpenBucketReplicaSlots(t, fixture.srv.db, bucketID, 1)
-			if _, err := fixture.srv.db.NewInsert().Model(&model.StorageDataSet{
+			previous := &model.StorageDataSet{
 				BucketID: bucketID, ProviderID: onChainIDValue("202"), CopyIndex: 0, Generation: 1, IsCurrent: false,
 				Status: model.StorageDataSetStatusRetired, ClientDataSetID: &clientID, CreationRejection: evidence,
-			}).Exec(ctx); err != nil {
+			}
+			if tc.submitted {
+				txHash := "0xsubmitted"
+				previous.TxHash = &txHash
+			}
+			if _, err := fixture.srv.db.NewInsert().Model(previous).Exec(ctx); err != nil {
 				t.Fatalf("seed refused generation: %v", err)
 			}
 
@@ -1234,7 +1241,7 @@ func TestReplacementSelectionTreatsACreationRefusalAsTemporary(t *testing.T) {
 				t.Fatalf("providers: %d %s", rec.Code, rec.Body.String())
 			}
 			refused := listed.Providers[0]
-			if !refused.ManualSelectable || refused.PreviouslyUsed || (refused.CreationRefusedAt != "") != (tc.age == 0) {
+			if !refused.ManualSelectable || refused.PreviouslyUsed != tc.submitted || (refused.CreationRefusedAt != "") != (tc.age == 0) {
 				t.Fatalf("listed provider = %#v", refused)
 			}
 

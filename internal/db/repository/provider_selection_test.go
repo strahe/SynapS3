@@ -118,15 +118,15 @@ func TestCreationRefusalsFollowWindowScopeAndIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run(tc.provider, func(t *testing.T) {
-			profileURLs := map[string]string{providerID.String(): url}
+			candidates := []providerselect.Candidate{{ID: providerID, ProfileURL: url}}
 			if tc.provider == "moved" {
-				profileURLs[providerID.String()] = "https://moved.example"
+				candidates[0].ProfileURL = "https://moved.example"
 			}
-			same, err := repos.CreationRefusals(ctx, refused.ID, keeper, profileURLs)
+			same, err := repos.CreationRefusals(ctx, refused.ID, keeper, candidates)
 			if err != nil {
 				t.Fatal(err)
 			}
-			elsewhere, err := repos.CreationRefusals(ctx, other.ID, keeper, profileURLs)
+			elsewhere, err := repos.CreationRefusals(ctx, other.ID, keeper, candidates)
 			if err != nil {
 				t.Fatal(err)
 			}

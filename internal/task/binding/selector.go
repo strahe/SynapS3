@@ -3,6 +3,8 @@ package binding
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -51,19 +53,10 @@ func NewSelector(deps SelectorDependencies) (*Selector, error) {
 }
 
 // SelectBucketBindings keeps the bucket's accepted bindings without admitting
-// them again and selects providers only for the missing slots.
-func (h *Selector) SelectBucketBindings(ctx context.Context, bucket *model.Bucket, targetCount int) ([]SelectedBinding, error) {
-	return h.selectBindings(ctx, bucket, targetCount, nil)
-}
-
-// SelectProvisionBindings also plans the slot of each generation in released,
-// which bucket provisioning ends when it accepts the plan. Such a generation
-// neither holds its slot nor reserves its provider.
-func (h *Selector) SelectProvisionBindings(ctx context.Context, bucket *model.Bucket, targetCount int, released []model.StorageDataSet) ([]SelectedBinding, error) {
-	return h.selectBindings(ctx, bucket, targetCount, released)
-}
-
-func (h *Selector) selectBindings(ctx context.Context, bucket *model.Bucket, targetCount int, released []model.StorageDataSet) ([]SelectedBinding, error) {
+// them again and selects providers only for the missing slots. A generation in
+// released, which bucket provisioning ends when it accepts the plan, neither
+// holds its slot nor reserves its provider.
+func (h *Selector) SelectBucketBindings(ctx context.Context, bucket *model.Bucket, targetCount int, released ...int64) ([]SelectedBinding, error) {
 	if bucket == nil {
 		return nil, errors.New("bucket is missing")
 	}
@@ -74,24 +67,18 @@ func (h *Selector) selectBindings(ctx context.Context, bucket *model.Bucket, tar
 	if err != nil {
 		return nil, err
 	}
-	releasedIDs := make([]int64, 0, len(released))
-	releasing := make(map[int64]bool, len(released))
-	for i := range released {
-		releasedIDs = append(releasedIDs, released[i].ID)
-		releasing[released[i].ID] = true
-	}
 	targetCount = model.ClampStorageCopies(targetCount)
 	selected := make([]SelectedBinding, 0, targetCount)
 	excluded := make(map[string]providerselect.ExclusionReason)
 	for _, binding := range bindings {
-		if binding.Status != model.StorageDataSetStatusRetired && !releasing[binding.ID] {
+		if binding.Status != model.StorageDataSetStatusRetired && !slices.Contains(released, binding.ID) {
 			excluded[binding.ProviderID.String()] = providerselect.ExclusionBucketInUse
 		}
 	}
 	usedIndexes := make(map[int]struct{}, len(bindings))
 	for i := range bindings {
 		binding := &bindings[i]
-		if !binding.IsCurrent || releasing[binding.ID] {
+		if !binding.IsCurrent || slices.Contains(released, binding.ID) {
 			continue
 		}
 		usedIndexes[binding.CopyIndex] = struct{}{}
@@ -139,7 +126,7 @@ func (h *Selector) selectBindings(ctx context.Context, bucket *model.Bucket, tar
 	if h.deps.Observability == nil {
 		return nil, errors.New("observability service is unavailable")
 	}
-	inventory, hasTrusted, err := h.selectionInventory(ctx, bucket.ID, releasedIDs...)
+	inventory, hasTrusted, err := h.selectionInventory(ctx, bucket.ID, released...)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +165,7 @@ func (h *Selector) selectBindings(ctx context.Context, bucket *model.Bucket, tar
 				if refreshErr := h.deps.Observability.RefreshProviderStates(ctx); refreshErr != nil {
 					selectionErr.Cause = refreshErr
 				} else {
-					inventory, hasTrusted, err = h.selectionInventory(ctx, bucket.ID, releasedIDs...)
+					inventory, hasTrusted, err = h.selectionInventory(ctx, bucket.ID, released...)
 					if err != nil {
 						selectionErr.Cause = err
 						return nil, finalize(selectionErr)
@@ -198,6 +185,13 @@ func (h *Selector) selectBindings(ctx context.Context, bucket *model.Bucket, tar
 					}
 					for _, binding := range selected {
 						hasTrusted = hasTrusted || inventory.Admission.Trusted(idtypes.OnChainIDFromSDK(binding.Target.ProviderID()))
+					}
+					maps.DeleteFunc(excluded, func(_ string, reason providerselect.ExclusionReason) bool {
+						return reason == providerselect.ExclusionCreationRefused
+					})
+					if err := h.excludeCreationRefusals(ctx, bucket.ID, inventory, excluded); err != nil {
+						selectionErr.Cause = err
+						return nil, finalize(selectionErr)
 					}
 					continue
 				}
@@ -246,11 +240,7 @@ func (h *Selector) selectionInventory(ctx context.Context, bucketID int64, relea
 // data set out of this selection. A provider the bucket already uses keeps
 // that reason.
 func (h *Selector) excludeCreationRefusals(ctx context.Context, bucketID int64, inventory providerselect.Inventory, excluded map[string]providerselect.ExclusionReason) error {
-	profileURLs := make(map[string]string, len(inventory.Candidates))
-	for _, candidate := range inventory.Candidates {
-		profileURLs[candidate.ID.String()] = candidate.ProfileURL
-	}
-	refused, err := h.deps.Repositories.CreationRefusals(ctx, bucketID, h.deps.Storage.ContextIdentity().RecordKeeper, profileURLs)
+	refused, err := h.deps.Repositories.CreationRefusals(ctx, bucketID, h.deps.Storage.ContextIdentity().RecordKeeper, inventory.Candidates)
 	if err != nil {
 		return err
 	}

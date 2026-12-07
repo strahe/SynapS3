@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -115,10 +116,11 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 		if err != nil {
 			return retryTask(err, "dataset_bindings_load_failed")
 		}
-		refused = slices.DeleteFunc(refused, func(binding model.StorageDataSet) bool { return binding.CopyIndex >= required })
 		refusedSlots := make(map[int]int64, len(refused))
 		for i := range refused {
-			refusedSlots[refused[i].CopyIndex] = refused[i].ID
+			if refused[i].CopyIndex < required {
+				refusedSlots[refused[i].CopyIndex] = refused[i].ID
+			}
 		}
 		// A generation that ended gives up its slot, so only live generations
 		// reach the body of this loop and provisioning always has a next move.
@@ -152,7 +154,7 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 			return taskengine.Wait(model.TaskResumeModeExecute, "storage_service", "Preparing bucket storage", nil)
 		}
 
-		selected, err := h.deps.Selector.SelectProvisionBindings(ctx, bucket, required, refused)
+		selected, err := h.deps.Selector.SelectBucketBindings(ctx, bucket, required, slices.Collect(maps.Values(refusedSlots))...)
 		if err != nil {
 			if bindingtask.SelectionNeedsWait(err) {
 				reason, message := bindingtask.SelectionWait(err)
@@ -214,6 +216,8 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 					if err := repos.Contents.ReleaseRefusedDataSetSlot(ctx, id); err != nil {
 						return err
 					}
+					h.deps.Logger.Info("replica planned again after its provider refused data set creation",
+						"bucket_id", bucket.ID, "copy_index", plan[i].CopyIndex, "refused_storage_data_set_id", id, "provider_id", plan[i].Provider)
 				}
 			}
 			if err := bindingtask.ValidateSelection(ctx, repos, bucket.ID, plan); err != nil {
