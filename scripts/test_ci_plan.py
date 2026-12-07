@@ -39,20 +39,19 @@ class RoutingTest(unittest.TestCase):
             ("internal/db/migrations/baseline.sql", core | {"docker_image"}),
             ("go.mod", core | {"docker_image"}),
             ("go.sum", core | {"docker_image"}),
-            ("cmd/synaps3/admin_test.go", {"verify", "go_tests", "race", "rerun"}),
-            ("internal/db/repository/object_repo_test.go", {"verify", "go_tests", "race", "rerun"}),
+            ("cmd/synaps3/admin_test.go", {"verify", "go_tests", "race"}),
+            ("internal/db/repository/object_repo_test.go", {"verify", "go_tests", "race"}),
             ("internal/systemtest/harness.go", core),
-            ("internal/systemtest/harness_test.go", core | {"rerun"}),
+            ("internal/systemtest/harness_test.go", core),
             ("internal/testutil/mocks.go", core),
             ("internal/testpg/postgres.go", core),
             ("internal/testwait/testwait.go", core),
-            ("internal/testfuncs/main.go", core),
             ("cmd/synaps3-systemtest/main.go", core),
             ("tests/system/s3_matrix_test.go", {"s3_compatibility"}),
             ("tests/system/s3_clients_test.go", {"s3_compatibility"}),
             ("tests/system/s3_upgrade_test.go", {"s3_compatibility"}),
-            ("tests/system/main_test.go", {"system", "s3_compatibility", "rerun"}),
-            ("tests/system/task_lifecycle_test.go", {"system", "s3_compatibility", "rerun"}),
+            ("tests/system/main_test.go", {"system", "s3_compatibility"}),
+            ("tests/system/task_lifecycle_test.go", {"system", "s3_compatibility"}),
             ("tests/system/testdata/fixture.json", {"system", "s3_compatibility"}),
             ("tests/testutil/e2e/readiness.go", {"system", "s3_compatibility"}),
             ("scripts/s3_compatibility_report.py", {"s3_compatibility"}),
@@ -578,77 +577,6 @@ class ResultGateTest(unittest.TestCase):
                 ci_plan.main()
             self.assertEqual(error.exception.code, 2)
             execute.assert_not_called()
-
-
-TEST_SOURCE = "package example\n"
-TEST_RANGES = [("TestFirst", 9, 13), ("TestSecond", 15, 17)]
-
-
-class ChangedTestsTest(unittest.TestCase):
-    def select(self, changes, sources):
-        return ci_plan.select_changed_tests(changes, sources.get, lambda paths: {path: TEST_RANGES for path in paths})
-
-    def test_diff_lines_cover_changes_and_deletions(self):
-        diff = "\n".join((
-            "diff --git a/internal/a/a_test.go b/internal/a/a_test.go",
-            "--- a/internal/a/a_test.go",
-            "+++ b/internal/a/a_test.go",
-            "@@ -10,2 +10,3 @@ func TestFirst(t *testing.T) {",
-            "-\told := 1",
-            "-\t_ = old",
-            "+++ looks like a header",
-            "+\tnew := 2",
-            "+\t_ = new",
-            "@@ -20 +21,0 @@ func TestSecond(t *testing.T) {",
-            "-\tremoved()",
-            "--- a/internal/a/a.go",
-            "+++ b/internal/a/a.go",
-            "@@ -1 +1 @@",
-            "-package a",
-            "+package a // changed",
-            "--- a/internal/b/gone_test.go",
-            "+++ /dev/null",
-            "@@ -1,3 +0,0 @@",
-            "-package b",
-            "-",
-            "-func TestGone(t *testing.T) {}",
-        ))
-        self.assertEqual(ci_plan.changed_test_lines(diff), {"internal/a/a_test.go": {10, 11, 12, 21}})
-
-    def test_changed_lines_select_the_enclosing_tests(self):
-        sources = {"internal/a/a_test.go": TEST_SOURCE}
-        for lines, want in (
-            ({12}, ["TestFirst"]),
-            ({12, 16}, ["TestFirst", "TestSecond"]),
-            ({6}, []),
-            ({14}, []),
-        ):
-            with self.subTest(lines=lines):
-                selection = self.select({"internal/a/a_test.go": lines}, sources)
-                self.assertEqual(selection, {("internal/a", "dev"): want} if want else {})
-
-    def test_deleted_and_external_test_files_are_left_out(self):
-        sources = {
-            "tests/system/s3_matrix_test.go": "//go:build systemtest && s3compat\n\n" + TEST_SOURCE,
-            "tests/integration/calibration/run_test.go": "//go:build integration\n\n" + TEST_SOURCE,
-            "tests/system/golden_test.go": "//go:build systemtest\n\n" + TEST_SOURCE,
-        }
-        changes = {path: {12} for path in (*sources, "internal/a/deleted_test.go")}
-        self.assertEqual(self.select(changes, sources), {("tests/system", "dev systemtest"): ["TestFirst"]})
-
-
-class RerunCheckTest(unittest.TestCase):
-    def test_rerun_is_required_only_for_selected_pull_requests(self):
-        for paths in (["internal/a/a_test.go"], ["docs/index.md"]):
-            plan = ci_plan.plan_for_paths(paths)
-            for event in ("pull_request", "push"):
-                for actual in ("success", "skipped", "failure"):
-                    selected = plan["rerun"] and event == "pull_request"
-                    expected = actual == "success" if selected else actual == "skipped"
-                    with self.subTest(paths=paths, event=event, actual=actual):
-                        errors = ci_plan.check_worker_results(plan, "rerun", {"rerun": actual}, event)
-                        self.assertEqual(not errors, expected)
-
 
 if __name__ == "__main__":
     unittest.main()

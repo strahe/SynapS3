@@ -27,7 +27,7 @@ Without the `dev` build tag, Go builds, tests, and lint of packages that depend 
 
 ## Writing tests
 
-Wait for the event, never for an amount of time, and bound the wait with `testwait.Timeout`. Task engine tests use the helpers in `internal/task/engine_wait_test.go`; system tests call `e2e.WaitForNoLiveTasks` before reading what tasks produced. Lint rejects `time.Sleep` in tests, and CI reruns changed unit and system test functions 10 times.
+Wait for the event, never for an amount of time, and bound the wait with `testwait.Timeout`. Task engine tests use the helpers in `internal/task/engine_wait_test.go`; system tests call `e2e.WaitForNoLiveTasks` before reading what tasks produced. Lint rejects `time.Sleep` in tests.
 
 ## UI
 

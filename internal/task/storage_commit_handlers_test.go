@@ -1073,15 +1073,14 @@ func TestRefusedCommitRequestBacksOffAndSendsTheSameRequest(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	settled := awaitSettlement(t, f.runtime, taskID, nil, func(task *model.Task) bool {
+	waiting := awaitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		request := f.request(t, requestID)
 		return task.Status == model.TaskStatusPending && task.RetryCount == 1 && request.Refusals == 1 && request.RetryAt != nil
 	})
-	waiting := settled.Task
 	if waiting.ResumeMode != model.TaskResumeModeExecute {
 		t.Fatalf("refused task = %#v, want an execute wait", waiting)
 	}
-	if waiting.WaitReason != nil || !f.request(t, requestID).RetryAt.Equal(settled.Transition.AvailableAt) {
+	if waiting.WaitReason != nil || !f.request(t, requestID).RetryAt.Equal(waiting.AvailableAt) {
 		t.Fatalf("refusal schedule differs from task policy: task=%#v request=%#v", waiting, f.request(t, requestID))
 	}
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusReady || request.Refusals != 1 || request.RetryAt == nil || !request.RetryAt.After(time.Now()) {

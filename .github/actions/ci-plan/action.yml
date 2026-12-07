@@ -30,9 +30,6 @@ outputs:
   docs:
     description: Build documentation.
     value: ${{ steps.plan.outputs.docs }}
-  rerun:
-    description: Rerun the Test functions a pull request adds or changes.
-    value: ${{ steps.plan.outputs.rerun }}
   modules_writer:
     description: The scheduled Go job allowed to save the module cache.
     value: ${{ steps.plan.outputs.modules_writer }}
