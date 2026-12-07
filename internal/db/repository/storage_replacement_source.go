@@ -114,8 +114,8 @@ func replaceableEarlierTargets(ctx context.Context, db bun.IDB, sourceDataSetID 
 	return targets, nil
 }
 
-// failedInitializationOwner returns the failed ensure task of a generation
-// whose creation left nothing behind.
+// failedInitializationOwner returns the failed ensure task that still owns a
+// generation no copy, pull, or sealed commit has used.
 func failedInitializationOwner(ctx context.Context, db bun.IDB, binding *model.StorageDataSet) (*model.Task, error) {
 	if binding.Status == model.StorageDataSetStatusReady || binding.Status == model.StorageDataSetStatusRetired || binding.EnsureTaskID == nil {
 		return nil, storagereplacement.ErrSourceOutcomeUnknown

@@ -84,7 +84,7 @@ func refusedDataSetReleasable(ctx context.Context, db bun.IDB, binding *model.St
 	if err != nil {
 		return false, err
 	}
-	// A manual retry that then failed for another reason leaves the earlier
+	// A manual retry that failed before sending again leaves the earlier
 	// refusal on the row, so the current failure decides.
 	if task.FailureReason == nil || *task.FailureReason != storagepipeline.DataSetProviderRejectedFailure {
 		return false, nil

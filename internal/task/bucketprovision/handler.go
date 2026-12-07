@@ -216,8 +216,8 @@ func (h *Handler) bucketProvisionHandler() *taskengine.FuncHandler {
 					if err := repos.Contents.ReleaseRefusedDataSetSlot(ctx, id); err != nil {
 						return err
 					}
-					h.deps.Logger.Info("replica planned again after its provider refused data set creation",
-						"bucket_id", bucket.ID, "copy_index", plan[i].CopyIndex, "refused_storage_data_set_id", id, "provider_id", plan[i].Provider)
+					h.deps.Logger.Info("planning replica again after its provider refused data set creation",
+						"bucket_id", bucket.ID, "copy_index", plan[i].CopyIndex, "refused_storage_data_set_id", id, "new_provider_id", plan[i].Provider)
 				}
 			}
 			if err := bindingtask.ValidateSelection(ctx, repos, bucket.ID, plan); err != nil {
