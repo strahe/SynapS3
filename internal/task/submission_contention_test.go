@@ -97,7 +97,7 @@ func TestDataSetCreationRetainsSubmissionThroughDatabaseContention(t *testing.T)
 	})
 	fixture := seedDataSetEnsure(t, runtime, providerID, "creation-submission-contention")
 	submissionContention(t, &runtime, model.TaskTypeStorageDataSetEnsure, "tasks", "UPDATE OF checkpoint_json", fmt.Sprintf("NEW.id = %d AND NEW.checkpoint_json->>'transaction_id' = '0xsubmitted'", fixture.ensureTask.ID))
-	row := runStorageTaskClaims(t, runtime, fixture.ensureTask, model.TaskStatusPending, 1, 3*handlerTestLeaseDuration)
+	row := runStorageTaskClaims(t, runtime, fixture.ensureTask, model.TaskStatusPending, 1)
 	if row.RetryCount != 0 || row.ResumeMode != model.TaskResumeModeRecover || creates.Load() != 1 {
 		t.Fatalf("contention changed creation opportunity: task=%#v sends=%d", row, creates.Load())
 	}
@@ -133,7 +133,7 @@ func TestRetirementRetainsSubmissionThroughDatabaseContention(t *testing.T) {
 	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: terminator, retireOnly: true})
 	replacement, row := seedAbandonedTargetRetirement(t, runtime, storedObjectSequence.Add(1))
 	submissionContention(t, &runtime, model.TaskTypeStorageDataSetRetire, "storage_data_set_termination_attempts", "UPDATE", "NEW.tx_hash = '0xsubmitted'")
-	row = runStorageTaskClaims(t, runtime, row, model.TaskStatusPending, 1, 3*handlerTestLeaseDuration)
+	row = runStorageTaskClaims(t, runtime, row, model.TaskStatusPending, 1)
 	if row.RetryCount != 0 || row.ResumeMode != model.TaskResumeModeRecover || terminator.calls.Load() != 1 {
 		t.Fatalf("contention changed retirement opportunity: task=%#v sends=%d", row, terminator.calls.Load())
 	}

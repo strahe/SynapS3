@@ -13,6 +13,7 @@ import (
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 )
 
@@ -42,7 +43,7 @@ func TestMinimumDurabilitySchedulesEvictionBeforeAllRequestedCopiesCommit(t *tes
 	_, taskID := f.collect(t)
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	content, err := f.runtime.repos.Contents.GetByID(t.Context(), copyRow.ContentID)
 	if err != nil || content.AcceptedAt != nil {
 		t.Fatalf("content = %#v, %v, want target still incomplete", content, err)
@@ -51,7 +52,7 @@ func TestMinimumDurabilitySchedulesEvictionBeforeAllRequestedCopiesCommit(t *tes
 	if err != nil || eviction == nil {
 		t.Fatalf("minimum durability did not schedule eviction: %#v, %v", eviction, err)
 	}
-	waitForTask(t, f.runtime.repos, eviction.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitTask(t, f.runtime, eviction.ID, model.TaskStatusCompleted)
 	if fs.Exists(t.Context(), bucket.Name, model.ContentCacheKey(copyRow.ContentID)) {
 		t.Fatal("cache retained despite meeting the durability minimum")
 	}
@@ -88,14 +89,11 @@ func TestDurabilityReconciliationBatchesAndRollsBack(t *testing.T) {
 				defer restore()
 				repos := *f.runtime.repos
 				repos.Tasks = &limitedClaimRepository{TaskRepository: f.runtime.repos.Tasks, maximum: 1}
-				engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration}, &repos, handlerExecutionRegistry(t, f.runtime), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				engine := newTestEngine(t, f.runtime, testEngineOptions{repos: &repos})
 				cancel, done := runEngine(t, engine)
 				select {
 				case <-observer.failed:
-				case <-time.After(3 * time.Second):
+				case <-time.After(testwait.Timeout):
 					t.Fatal("batch did not reach injected fault")
 				}
 				stopHandlerEngine(t, cancel, done)

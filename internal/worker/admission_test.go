@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 func TestRegistryValidatesMaxConcurrency(t *testing.T) {
@@ -35,7 +37,7 @@ func startAdmissionEngine(t *testing.T, harness taskHarness) context.CancelFunc 
 			if err != nil {
 				t.Errorf("engine stopped: %v", err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testwait.Timeout):
 			t.Error("engine did not stop")
 		}
 	})
@@ -58,29 +60,33 @@ func receiveAdmission(t *testing.T, entered <-chan Execution) Execution {
 	select {
 	case execution := <-entered:
 		return execution
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("task did not start")
 		return Execution{}
 	}
 }
 
-func waitAdmissionTask(t *testing.T, harness taskHarness, id int64, predicate func(*model.Task) bool) *model.Task {
+// awaitAdmissionTask waits until the task ends in one of the given terminal
+// statuses and fails as soon as it ends in another.
+func awaitAdmissionTask(t *testing.T, harness taskHarness, id int64, statuses ...model.TaskStatus) *model.Task {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
+	deadline := time.After(testwait.Timeout)
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		stored, err := harness.repos.Tasks.GetByID(ctx, id)
+		stored, err := harness.repos.Tasks.GetByID(t.Context(), id)
 		if err != nil {
 			t.Fatalf("load task %d: %v", id, err)
 		}
-		if predicate(stored) {
+		if slices.Contains(statuses, stored.Status) {
 			return stored
 		}
+		if stored.Status == model.TaskStatusCompleted || stored.Status == model.TaskStatusFailed || stored.Status == model.TaskStatusCancelled {
+			t.Fatalf("task %d ended %s, want %v: %#v", id, stored.Status, statuses, stored)
+		}
 		select {
-		case <-ctx.Done():
-			t.Fatalf("task %d did not reach expected state: %#v", id, stored)
+		case <-deadline:
+			t.Fatalf("task %d did not reach %v: %#v", id, statuses, stored)
 		case <-ticker.C:
 		}
 	}
@@ -131,7 +137,7 @@ func TestEngineTypeConcurrencyPreservesQueueAndFairness(t *testing.T) {
 			for i := range 4 {
 				enqueueTestTask(t, h, fmt.Sprintf("new-%d", i))
 				plain := enqueueAdmissionTask(t, h, other.Type, fmt.Sprintf("plain-%d", i))
-				waitAdmissionTask(t, h, plain.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+				awaitAdmissionTask(t, h, plain.ID, model.TaskStatusCompleted)
 				waiting, err := h.repos.Tasks.GetByID(t.Context(), old.ID)
 				if err != nil || waiting.Status != model.TaskStatusPending || waiting.ClaimGeneration != 0 ||
 					!waiting.AvailableAt.Equal(old.AvailableAt) || waiting.WaitReason != nil || waiting.RetryCount != 0 {
@@ -144,7 +150,7 @@ func TestEngineTypeConcurrencyPreservesQueueAndFairness(t *testing.T) {
 				t.Fatalf("new work overtook old task: id:%d mode:%s, want %d", next.ID(), next.Mode(), old.ID)
 			}
 			close(advance)
-			waitAdmissionTask(t, h, old.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			awaitAdmissionTask(t, h, old.ID, model.TaskStatusCompleted)
 		})
 	}
 }
@@ -190,7 +196,7 @@ func TestEngineGlobalConcurrencyIncludesUnrestrictedTypes(t *testing.T) {
 	// A heartbeat while both calls are held also proves idle capacity checks
 	// continue without claiming the third task.
 	h.engine.lastTick.Store(time.Now().Add(-2 * time.Minute).UnixNano())
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(testwait.Timeout)
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for !h.engine.Healthy() {
@@ -241,7 +247,7 @@ func TestEngineActiveClaimCannotBeReclaimedBeforeInvocationReturns(t *testing.T)
 		t.Fatal(err)
 	}
 	plain := enqueueAdmissionTask(t, h, other.Type, "plain")
-	waitAdmissionTask(t, h, plain.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitAdmissionTask(t, h, plain.ID, model.TaskStatusCompleted)
 	stored, err := h.repos.Tasks.GetByID(t.Context(), row.ID)
 	if err != nil || stored.ClaimGeneration != first.ClaimGeneration() {
 		t.Fatalf("active invocation was reclaimed: %#v err=%v", stored, err)
@@ -251,7 +257,7 @@ func TestEngineActiveClaimCannotBeReclaimedBeforeInvocationReturns(t *testing.T)
 	if next.ID() != row.ID || next.Mode() != model.TaskResumeModeRecover || next.ClaimGeneration() != first.ClaimGeneration()+1 {
 		t.Fatalf("invocation after release = id:%d mode:%s generation:%d", next.ID(), next.Mode(), next.ClaimGeneration())
 	}
-	waitAdmissionTask(t, h, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitAdmissionTask(t, h, row.ID, model.TaskStatusCompleted)
 }
 
 func TestEngineConcurrencyHeldThroughSettlement(t *testing.T) {
@@ -282,11 +288,11 @@ func TestEngineConcurrencyHeldThroughSettlement(t *testing.T) {
 	receiveAdmission(t, entered)
 	select {
 	case <-settling:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("settlement did not finish")
 	}
 	plain := enqueueAdmissionTask(t, h, other.Type, "plain")
-	waitAdmissionTask(t, h, plain.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitAdmissionTask(t, h, plain.ID, model.TaskStatusCompleted)
 	stored, err := h.repos.Tasks.GetByID(t.Context(), second.ID)
 	if err != nil || stored.Status != model.TaskStatusPending || stored.ClaimGeneration != 0 {
 		t.Fatalf("type slot released before settlement notification returned: %#v err=%v", stored, err)
@@ -332,7 +338,7 @@ func TestEngineConcurrencyReleasedAfterHandlerResults(t *testing.T) {
 			if next := receiveAdmission(t, entered); next.ID() != second.ID {
 				t.Fatalf("slot was not released to second task: %d", next.ID())
 			}
-			waitAdmissionTask(t, h, second.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			awaitAdmissionTask(t, h, second.ID, model.TaskStatusCompleted)
 		})
 	}
 }
@@ -346,11 +352,11 @@ func TestEngineUnknownTypeFailsWithoutBlockingOtherTypes(t *testing.T) {
 	}
 	next := enqueueTestTask(t, h, "next")
 	startAdmissionEngine(t, h)
-	failed := waitAdmissionTask(t, h, unknown.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusFailed })
+	failed := awaitAdmissionTask(t, h, unknown.ID, model.TaskStatusFailed)
 	if dereference(failed.FailureReason) != failureHandlerUnavailable {
 		t.Fatalf("unknown handler failure = %#v", failed)
 	}
-	waitAdmissionTask(t, h, next.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitAdmissionTask(t, h, next.ID, model.TaskStatusCompleted)
 }
 
 func TestEngineShutdownWaitsForInvocations(t *testing.T) {
@@ -388,7 +394,7 @@ func TestEngineShutdownWaitsForInvocations(t *testing.T) {
 	cancel()
 	select {
 	case <-cancelled:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("handler context was not cancelled")
 	}
 	select {
@@ -402,7 +408,7 @@ func TestEngineShutdownWaitsForInvocations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("engine did not finish shutdown")
 	}
 	stored, err := h.repos.Tasks.GetByID(t.Context(), row.ID)
@@ -452,5 +458,5 @@ func TestEngineClaimFailureDoesNotConsumeConcurrency(t *testing.T) {
 	row := enqueueTestTask(t, h, "first")
 	h.repos.Tasks = &failingClaimRepository{TaskRepository: h.repos.Tasks}
 	startAdmissionEngine(t, h)
-	waitAdmissionTask(t, h, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitAdmissionTask(t, h, row.ID, model.TaskStatusCompleted)
 }

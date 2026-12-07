@@ -22,6 +22,7 @@ import (
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/uptrace/bun"
 )
 
@@ -460,7 +461,7 @@ func TestRefreshMetrics(t *testing.T) {
 	go func() { srv.RunDatabaseMetrics(stopped); close(finished) }()
 	select {
 	case <-finished:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("database sampling did not stop")
 	}
 }

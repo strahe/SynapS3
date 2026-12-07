@@ -20,7 +20,7 @@ jobs:
       plan: ${{ steps.results.outputs.plan }}
       source-sha: ${{ steps.results.outputs.source-sha }}
       verified: ${{ steps.results.outputs.verified }}
-    services:
+    services: &postgres
       postgres:
         image: postgres:18
         env:
@@ -243,10 +243,68 @@ jobs:
             {"lint_config":"${{ steps.lint_config.outcome }}","fmt":"${{ steps.fmt.outcome }}","lint":"${{ steps.lint.outcome }}","build":"${{ steps.build.outcome }}","go_tests":"${{ steps.ordinary.outcome }}","s3_compatibility":"${{ steps.s3.outcome }}","race":"${{ steps.race.outcome }}","system":"${{ steps.system.outcome }}"}
         run: python3 scripts/ci_plan.py record --worker verify
 
+  rerun:
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    outputs:
+      plan: ${{ steps.results.outputs.plan }}
+      source-sha: ${{ steps.results.outputs.source-sha }}
+      verified: ${{ steps.results.outputs.verified }}
+    services: *postgres
+    env:
+      GOTOOLCHAIN: auto
+      CGO_ENABLED: '1'
+      SYNAPS3_POSTGRES_TEST_DSN: postgres://postgres:postgres@localhost:5432/synaps3_test?sslmode=disable
+    steps:
+      - *checkout
+      - *plan
+
+      - name: Set up Go
+        id: go
+        if: ${{ github.event_name == 'pull_request' && steps.plan.outputs.rerun == 'true' }}
+        uses: ./.github/actions/setup-go
+
+      - name: Restore Go modules
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        uses: actions/cache/restore@v5
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        with:
+          path: ${{ steps.go.outputs.gomodcache }}
+          key: ${{ steps.go.outputs.modules-primary-key }}
+
+      - name: Restore compiled Go packages
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        uses: actions/cache/restore@v5
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+        with:
+          path: ${{ steps.go.outputs.gocache }}
+          key: ${{ steps.go.outputs.build-primary-key }}
+          restore-keys: ${{ steps.go.outputs.build-restore-keys }}
+
+      - name: Rerun changed tests
+        id: rerun
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: python3 scripts/ci_plan.py rerun
+
+      - name: Report executed checks
+        id: results
+        if: ${{ always() && steps.plan.outcome == 'success' }}
+        env:
+          CI_PLAN: ${{ steps.plan.outputs.plan }}
+          CI_CHECKS: '{"rerun":"${{ steps.rerun.outcome }}"}'
+        run: python3 scripts/ci_plan.py record --worker rerun
+
   package:
     uses: ./.github/workflows/package.yml
 
   publish:
+    needs: verify
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
@@ -263,7 +321,7 @@ jobs:
     uses: ./.github/workflows/docs.yml
 
   check:
-    needs: [verify, package, publish]
+    needs: [verify, rerun, package, publish]
     if: ${{ always() }}
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 5

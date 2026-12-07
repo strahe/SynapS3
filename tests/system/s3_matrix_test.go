@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/strahe/synaps3/internal/systemtest"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
@@ -94,7 +95,7 @@ func TestS3CompatibilityMatrix(t *testing.T) {
 		}
 	})
 	t.Run("PutBucketAcl", func(t *testing.T) {
-		e2e.Eventually(t, ctx, 10*time.Second, "bucket provisioning for ACL write", func(ctx context.Context) (*s3.PutBucketAclOutput, bool, error) {
+		e2e.Eventually(t, ctx, testwait.Timeout, "bucket provisioning for ACL write", func(ctx context.Context) (*s3.PutBucketAclOutput, bool, error) {
 			out, err := client.PutBucketAcl(ctx, &s3.PutBucketAclInput{Bucket: bucket, ACL: types.BucketCannedACLPublicRead})
 			return out, err == nil, err
 		})
@@ -137,7 +138,7 @@ func TestS3CompatibilityMatrix(t *testing.T) {
 		}
 	})
 	t.Run("PutObject", func(t *testing.T) {
-		out := e2e.Eventually(t, ctx, 10*time.Second, "bucket provisioning", func(ctx context.Context) (*s3.PutObjectOutput, bool, error) {
+		out := e2e.Eventually(t, ctx, testwait.Timeout, "bucket provisioning", func(ctx context.Context) (*s3.PutObjectOutput, bool, error) {
 			got, err := client.PutObject(ctx, &s3.PutObjectInput{
 				Bucket: bucket, Key: key, Body: bytes.NewReader(body),
 				Metadata:     map[string]string{"custom": "first", "_system": "user value"},
@@ -150,7 +151,7 @@ func TestS3CompatibilityMatrix(t *testing.T) {
 		if firstVersion == "" {
 			t.Fatal("missing version ID")
 		}
-		second := e2e.Eventually(t, ctx, 10*time.Second, "second object version", func(ctx context.Context) (*s3.PutObjectOutput, bool, error) {
+		second := e2e.Eventually(t, ctx, testwait.Timeout, "second object version", func(ctx context.Context) (*s3.PutObjectOutput, bool, error) {
 			got, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: bucket, Key: key, Body: bytes.NewReader(body), Metadata: map[string]string{"custom": "second"}, CacheControl: aws.String("private")})
 			return got, err == nil, err
 		})

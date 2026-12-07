@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ipfs/go-cid"
@@ -1014,32 +1015,34 @@ func bindReaderPrimaryCommittedUpload(t *testing.T, db *bun.DB, repos *repositor
 }
 
 func TestTeeReadCloserReadReturnsEOFBeforeRehydrationCompletes(t *testing.T) {
-	pr, pw := io.Pipe()
-	_ = pr.Close()
-	done := make(chan struct{})
-	body := &teeReadCloser{
-		reader:     bytes.NewReader(nil),
-		source:     io.NopCloser(bytes.NewReader(nil)),
-		pipeWriter: pw,
-		done:       done,
-	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := body.Read(make([]byte, 1))
-		errCh <- err
-	}()
-
-	select {
-	case err := <-errCh:
-		close(done)
-		if !errors.Is(err, io.EOF) {
-			t.Fatalf("Read error = %v, want EOF", err)
+	synctest.Test(t, func(t *testing.T) {
+		pr, pw := io.Pipe()
+		_ = pr.Close()
+		done := make(chan struct{})
+		body := &teeReadCloser{
+			reader:     bytes.NewReader(nil),
+			source:     io.NopCloser(bytes.NewReader(nil)),
+			pipeWriter: pw,
+			done:       done,
 		}
-	case <-time.After(100 * time.Millisecond):
-		close(done)
-		t.Fatalf("Read blocked waiting for cache rehydration to finish: %v", <-errCh)
-	}
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := body.Read(make([]byte, 1))
+			errCh <- err
+		}()
+
+		select {
+		case err := <-errCh:
+			close(done)
+			if !errors.Is(err, io.EOF) {
+				t.Fatalf("Read error = %v, want EOF", err)
+			}
+		case <-time.After(time.Second):
+			close(done)
+			t.Fatalf("Read blocked waiting for cache rehydration to finish: %v", <-errCh)
+		}
+	})
 }
 
 func buildTestCID(t *testing.T) string {

@@ -27,6 +27,9 @@ type EngineConfig struct {
 	SettlementRetryWait func(context.Context, int64, int64, time.Duration) error
 }
 
+// leaseShortenTimeout bounds one attempt to shorten an uncertain claim's lease.
+const leaseShortenTimeout = 5 * time.Second
+
 // Engine is the only task claimant and lease owner.
 type Engine struct {
 	config                EngineConfig
@@ -770,7 +773,7 @@ func waitRenewalRetry(ctx context.Context, stop <-chan struct{}, deadline time.T
 }
 
 func (e *Engine) abandonClaim(claimed *model.Task) {
-	ctx, cancel := context.WithTimeout(context.Background(), minDuration(e.config.PollInterval, 5*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), leaseShortenTimeout)
 	defer cancel()
 	err := e.repos.Tasks.ShortenLease(ctx, claimed.ID, claimed.ClaimGeneration, e.config.PollInterval)
 	if err == nil || errors.Is(err, repository.ErrTaskLeaseLost) {
@@ -793,7 +796,7 @@ func (e *Engine) runRecoveryQueue(ctx context.Context) {
 				continue
 			}
 		}
-		recoveryCtx, cancel := context.WithTimeout(context.Background(), minDuration(e.config.PollInterval, 5*time.Second))
+		recoveryCtx, cancel := context.WithTimeout(context.Background(), leaseShortenTimeout)
 		err := e.repos.Tasks.ShortenLease(recoveryCtx, request.id, request.generation, e.config.PollInterval)
 		cancel()
 		if err != nil && !errors.Is(err, repository.ErrTaskLeaseLost) {

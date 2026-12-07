@@ -196,7 +196,7 @@ func TestRunKillsRemainingDescendantBeforeCleanup(t *testing.T) {
 		readyErr <- waitForFile(ready)
 		signals <- syscall.SIGTERM
 	}()
-	err := run(cmd, signals, pg, 50*time.Millisecond)
+	err := run(cmd, signals, pg, time.Second)
 	if readinessErr := <-readyErr; readinessErr != nil {
 		t.Fatal(readinessErr)
 	}
@@ -305,7 +305,7 @@ func TestRunnerSubprocess(t *testing.T) {
 		signal.Ignore(syscall.SIGTERM)
 		markReady(ready)
 		for {
-			time.Sleep(time.Hour)
+			time.Sleep(time.Hour) //nolint:forbidigo // keeps the helper process alive until it is killed
 		}
 	}
 	os.Exit(0)

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/storage"
@@ -188,52 +188,53 @@ func wakeCommitTasks(t *testing.T, runtime handlerTestRuntime) {
 	}
 }
 
-// waitForCommitTask waits for the task, waking registration tasks whenever
-// they sleep.
-func waitForCommitTask(t *testing.T, runtime handlerTestRuntime, id int64, predicate func(*model.Task) bool) *model.Task {
+// awaitCommitTransition is awaitTransition that keeps waking registration tasks.
+func awaitCommitTransition(t *testing.T, runtime handlerTestRuntime, id int64, match func(*model.Task) bool) *model.Task {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		task, err := runtime.repos.Tasks.GetByID(t.Context(), id)
-		if err != nil {
-			t.Fatalf("load task %d: %v", id, err)
-		}
-		if predicate(task) {
-			return task
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("task %d did not reach the expected state: %#v", id, task)
-		}
-		wakeCommitTasks(t, runtime)
-		time.Sleep(20 * time.Millisecond)
-	}
+	return awaitCommitSettlement(t, runtime, id, match).Task
 }
 
-// waitForCommitted waits until every copy is committed, waking registration
-// tasks meanwhile.
-func waitForCommitted(t *testing.T, runtime handlerTestRuntime, copies []*model.StorageCopy) {
+func awaitCommitSettlement(t *testing.T, runtime handlerTestRuntime, id int64, match func(*model.Task) bool) testutil.Settlement {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	return awaitSettlement(t, runtime, id, func() { wakeCommitTasks(t, runtime) }, match)
+}
+
+// awaitCopiesCommitted waits until every copy is committed, waking
+// registration tasks meanwhile.
+func awaitCopiesCommitted(t *testing.T, runtime handlerTestRuntime, copies []*model.StorageCopy) {
+	t.Helper()
+	deadline := time.NewTimer(testwait.Timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(handlerTestPollInterval)
+	defer ticker.Stop()
 	for {
+		notify := runtime.settled.Notify()
 		committed := 0
 		for _, copyRow := range copies {
-			current, err := runtime.repos.Contents.GetUploadCopyByID(t.Context(), copyRow.ID)
-			if err != nil {
-				t.Fatalf("load copy %d: %v", copyRow.ID, err)
-			}
-			if current.Status == model.StorageCopyStatusCommitted {
+			if loadCopy(t, runtime, copyRow.ID).Status == model.StorageCopyStatusCommitted {
 				committed++
 			}
 		}
 		if committed == len(copies) {
 			return
 		}
-		if time.Now().After(deadline) {
+		wakeCommitTasks(t, runtime)
+		select {
+		case <-notify:
+		case <-ticker.C:
+		case <-deadline.C:
 			t.Fatalf("%d of %d copies committed", committed, len(copies))
 		}
-		wakeCommitTasks(t, runtime)
-		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func loadCopy(t *testing.T, runtime handlerTestRuntime, id int64) *model.StorageCopy {
+	t.Helper()
+	copyRow, err := runtime.repos.Contents.GetUploadCopyByID(t.Context(), id)
+	if err != nil || copyRow == nil {
+		t.Fatalf("load copy %d: %v", id, err)
+	}
+	return copyRow
 }
 
 type registrationFixture struct {
@@ -412,11 +413,11 @@ func TestCollectingCommitKeepsItsWindowAcrossJoinsAndRecovery(t *testing.T) {
 	collecting := func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "collecting"
 	}
-	first := waitForCommitTask(t, f.runtime, taskID, collecting)
-	if first.RetryCount != 0 || first.ResumeMode != model.TaskResumeModeRecover {
-		t.Fatalf("collecting task = %#v, want recovery without retries", first)
+	first := awaitCommitSettlement(t, f.runtime, taskID, collecting)
+	if first.Task.RetryCount != 0 || first.Task.ResumeMode != model.TaskResumeModeRecover {
+		t.Fatalf("collecting task = %#v, want recovery without retries", first.Task)
 	}
-	if delay := first.AvailableAt.Sub(first.UpdatedAt); delay < 0 || delay > handlerTestPollInterval {
+	if delay := first.Transition.AvailableAt.Sub(first.Task.UpdatedAt); delay > handlerTestPollInterval {
 		t.Fatalf("collection check delay = %s, want engine polling", delay)
 	}
 	for i, copyRow := range f.copies[1:] {
@@ -428,22 +429,21 @@ func TestCollectingCommitKeepsItsWindowAcrossJoinsAndRecovery(t *testing.T) {
 		}
 	}
 	stopHandlerEngine(t, cancel, done)
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, f.runtime.repos, handlerExecutionRegistry(t, f.runtime), slog.Default())
+	stopped, err := f.runtime.repos.Tasks.GetByID(t.Context(), taskID)
 	if err != nil {
-		t.Fatalf("restart engine: %v", err)
+		t.Fatal(err)
 	}
+	engine := newTestEngine(t, f.runtime, testEngineOptions{})
 	f.runtime.engine = engine
 	wakeCommitTasks(t, f.runtime)
 	cancel, done = runHandlerEngine(t, f.runtime)
-	recovered := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool {
-		return collecting(task) && task.ClaimGeneration > first.ClaimGeneration
+	recovered := awaitCommitSettlement(t, f.runtime, taskID, func(task *model.Task) bool {
+		return collecting(task) && task.ClaimGeneration > stopped.ClaimGeneration
 	})
-	if recovered.RetryCount != 0 {
-		t.Fatalf("recovered retry count = %d, want 0", recovered.RetryCount)
+	if recovered.Task.RetryCount != 0 {
+		t.Fatalf("recovered retry count = %d, want 0", recovered.Task.RetryCount)
 	}
-	if delay := recovered.AvailableAt.Sub(recovered.UpdatedAt); delay < 0 || delay > handlerTestPollInterval {
+	if delay := recovered.Transition.AvailableAt.Sub(recovered.Task.UpdatedAt); delay > handlerTestPollInterval {
 		t.Fatalf("recovered collection check delay = %s, want engine polling", delay)
 	}
 	members, err := f.runtime.repos.Contents.ListCommitRequestMembers(t.Context(), requestID)
@@ -491,18 +491,11 @@ func TestCachePressureSealsAndRecoversWriteCapacity(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, f.runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+			awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 			if f.request(t, requestID).Status != storagecommit.RequestStatusConfirmed {
 				t.Fatal("partial batch was not confirmed")
 			}
-			deadline := time.Now().Add(5 * time.Second)
-			for fs.UsedBytes() > 128 && time.Now().Before(deadline) {
-				wakeTask(t, f.runtime, planner.ID)
-				time.Sleep(20 * time.Millisecond)
-			}
-			if fs.UsedBytes() > 128 {
-				t.Fatalf("confirmed data wasn't safely cleaned up, cache = %d", fs.UsedBytes())
-			}
+			awaitCacheUsage(t, f.runtime, fs.UsedBytes, 128, func() { wakeTask(t, f.runtime, planner.ID) })
 			if _, err := fs.Put(t.Context(), bucket.Name, "next", bytes.NewReader(make([]byte, 256)), 256); err != nil {
 				t.Fatalf("retry write: %v", err)
 			}
@@ -550,7 +543,7 @@ func TestSafeCleanupKeepsCollectionWindowAndManualSealIgnoresPolicy(t *testing.T
 			}
 			cancel, done := runHandlerEngine(t, f.runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waiting := waitForTask(t, f.runtime.repos, planner.ID, func(task *model.Task) bool {
+			waiting := awaitTransition(t, f.runtime, planner.ID, func(task *model.Task) bool {
 				if task.ClaimGeneration == 0 {
 					return false
 				}
@@ -562,14 +555,14 @@ func TestSafeCleanupKeepsCollectionWindowAndManualSealIgnoresPolicy(t *testing.T
 			if policy == cache.EvictionPolicyNone && (waiting.FinishedAt == nil || waiting.RetryCount != 0) {
 				t.Fatalf("disabled cleanup did not complete its healthy cycle: %#v", waiting)
 			}
-			waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.WaitReason != nil && *task.WaitReason == "collecting" })
+			awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.WaitReason != nil && *task.WaitReason == "collecting" })
 			if f.request(t, requestID).Status != storagecommit.RequestStatusCollecting {
 				t.Fatal("safe cleanup unexpectedly ended collection")
 			}
 			if _, err := f.runtime.repos.Contents.RequestCommitSeal(t.Context(), requestID); err != nil {
 				t.Fatal(err)
 			}
-			waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+			awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 			if f.request(t, requestID).SealRequestedAt != nil {
 				t.Fatal("confirmed request retained manual intent")
 			}
@@ -661,7 +654,7 @@ func TestReadyCommitQueueWakeAndFallbackDoNotConsumeRetries(t *testing.T) {
 			})
 			select {
 			case <-snapshot.observed:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("ready registration did not check its submission queue")
 			}
 			confirm := func() {
@@ -677,14 +670,15 @@ func TestReadyCommitQueueWakeAndFallbackDoNotConsumeRetries(t *testing.T) {
 			}
 			waitStartedAt := time.Now()
 			close(snapshot.release)
-			waiting := waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+			settled := awaitSettlement(t, f.runtime, taskID, nil, func(task *model.Task) bool {
 				return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == storagecommit.CommitQueueWaitReason
 			})
 			cancel()
 			<-done
+			waiting, scheduled := settled.Task, settled.Transition.AvailableAt
 			if waiting.ResumeMode != model.TaskResumeModeExecute || waiting.RetryCount != 0 || waiting.WorkStartedAt != nil ||
-				len(waiting.Checkpoint) != 0 || waiting.AvailableAt.Before(waitStartedAt.Add(handlerTestPollInterval)) || waiting.AvailableAt.After(time.Now().Add(handlerTestPollInterval)) {
-				t.Fatalf("queue wait = %#v, want unchanged budget and engine polling", waiting)
+				len(waiting.Checkpoint) != 0 || scheduled.Before(waitStartedAt.Add(handlerTestPollInterval)) || scheduled.After(time.Now().Add(handlerTestPollInterval)) {
+				t.Fatalf("queue wait = %#v scheduled at %s, want unchanged budget and engine polling", waiting, scheduled)
 			}
 			if sends, _ := f.provider.sent(); len(sends) != 0 || f.provider.nonces.Reads() != 0 {
 				t.Fatalf("blocked request sent %d times or read the chain %d times", len(sends), f.provider.nonces.Reads())
@@ -863,7 +857,7 @@ func (f registrationFixture) planTransferredCopy(t *testing.T, copyRow *model.St
 func (f registrationFixture) queueTransferredCopy(t *testing.T, copyRow *model.StorageCopy) {
 	t.Helper()
 	task := f.planTransferredCopy(t, copyRow)
-	waitForTask(t, f.runtime.repos, task.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitTask(t, f.runtime, task.ID, model.TaskStatusCompleted)
 }
 
 func TestCollectingCommitWaitsForSubmissionCapacity(t *testing.T) {
@@ -897,7 +891,7 @@ func TestCollectingCommitWaitsForSubmissionCapacity(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, f.runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waiting := waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+			waiting := awaitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 				return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == storagecommit.CommitQueueWaitReason
 			})
 			if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusCollecting || request.ExtraDataHex != nil || waiting.RetryCount != 0 {
@@ -912,7 +906,7 @@ func TestCollectingCommitWaitsForSubmissionCapacity(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+			awaitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 				return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "provider_confirmation"
 			})
 			sends, _ := f.provider.sent()
@@ -928,11 +922,11 @@ func TestCollectingCommitJoinAtTransactionLimitWakes(t *testing.T) {
 	_, taskID := f.collectAt(t, "collecting-to-limit", time.Now(), f.copies[0])
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+	awaitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "collecting"
 	})
 	f.queueTransferredCopy(t, f.copies[1])
-	waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+	awaitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "provider_confirmation"
 	})
 	if sends, _ := f.provider.sent(); len(sends) != 1 || len(sends[0]) != 2 {
@@ -1051,13 +1045,13 @@ func TestCommitRequestRegistersEveryMemberInOneSubmission(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	if sends, _ := f.provider.sent(); len(sends) != 1 || len(sends[0]) != 3 {
 		t.Fatalf("submissions = %v, want one carrying all three pieces", sends)
 	}
 	for i, copyRow := range f.copies {
-		committed := waitForCopy(t, f.runtime, copyRow.ID, func(c *model.StorageCopy) bool { return c.Status == model.StorageCopyStatusCommitted })
-		if committed.PieceID == nil || committed.PieceID.String() != fmt.Sprint(100+i) {
+		committed := loadCopy(t, f.runtime, copyRow.ID)
+		if committed.Status != model.StorageCopyStatusCommitted || committed.PieceID == nil || committed.PieceID.String() != fmt.Sprint(100+i) {
 			t.Fatalf("member %d piece = %v, want %d", i, committed.PieceID, 100+i)
 		}
 		content, err := f.runtime.repos.Contents.GetByID(t.Context(), copyRow.ContentID)
@@ -1079,21 +1073,22 @@ func TestRefusedCommitRequestBacksOffAndSendsTheSameRequest(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waiting := waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+	settled := awaitSettlement(t, f.runtime, taskID, nil, func(task *model.Task) bool {
 		request := f.request(t, requestID)
 		return task.Status == model.TaskStatusPending && task.RetryCount == 1 && request.Refusals == 1 && request.RetryAt != nil
 	})
+	waiting := settled.Task
 	if waiting.ResumeMode != model.TaskResumeModeExecute {
 		t.Fatalf("refused task = %#v, want an execute wait", waiting)
 	}
-	if waiting.WaitReason != nil || !f.request(t, requestID).RetryAt.Equal(waiting.AvailableAt) {
+	if waiting.WaitReason != nil || !f.request(t, requestID).RetryAt.Equal(settled.Transition.AvailableAt) {
 		t.Fatalf("refusal schedule differs from task policy: task=%#v request=%#v", waiting, f.request(t, requestID))
 	}
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusReady || request.Refusals != 1 || request.RetryAt == nil || !request.RetryAt.After(time.Now()) {
 		t.Fatalf("refused request = %#v", request)
 	}
 	wakeTask(t, f.runtime, taskID)
-	protocolWait := waitForTask(t, f.runtime.repos, taskID, func(task *model.Task) bool {
+	protocolWait := awaitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.ClaimGeneration > waiting.ClaimGeneration
 	})
 	if protocolWait.RetryCount != 1 {
@@ -1103,7 +1098,7 @@ func TestRefusedCommitRequestBacksOffAndSendsTheSameRequest(t *testing.T) {
 		t.Fatalf("provider refusal deadline was bypassed: %d submissions", len(sends))
 	}
 	f.retryRefusedNow(t, requestID, taskID)
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	if sends, extras := f.provider.sent(); len(sends) != 2 || len(sends[0]) != 2 || !sameSends(sends, extras) {
 		t.Fatalf("submissions = %v, want the same two-piece request twice", sends)
 	}
@@ -1118,14 +1113,14 @@ func TestDroppedMemberIsTransferredAgainBeforeTheRequestIsResent(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForTask(t, f.runtime.repos, taskID, func(*model.Task) bool {
+	awaitTransition(t, f.runtime, taskID, func(*model.Task) bool {
 		request := f.request(t, requestID)
 		return request.Status == storagecommit.RequestStatusReady && request.Refusals == 1
-	}, 5*time.Second)
+	})
 	// The member keeps its place in the signed request while its piece is
 	// transferred again; the other member waits with it.
-	dropped := waitForCopy(t, f.runtime, f.copies[0].ID, func(c *model.StorageCopy) bool { return c.ActiveTaskID != nil })
-	if dropped.Status != model.StorageCopyStatusPending || dropped.CommitRequestID == nil || *dropped.CommitRequestID != requestID ||
+	dropped := loadCopy(t, f.runtime, f.copies[0].ID)
+	if dropped.ActiveTaskID == nil || dropped.Status != model.StorageCopyStatusPending || dropped.CommitRequestID == nil || *dropped.CommitRequestID != requestID ||
 		dropped.CommitPosition == nil || *dropped.CommitPosition != 0 {
 		t.Fatalf("dropped member = %#v, want pending at its position", dropped)
 	}
@@ -1133,7 +1128,7 @@ func TestDroppedMemberIsTransferredAgainBeforeTheRequestIsResent(t *testing.T) {
 	if err != nil || transfer.Type != model.TaskTypeStorageTransferPlan {
 		t.Fatalf("dropped member task = %#v, %v, want a transfer plan", transfer, err)
 	}
-	if kept := waitForCopy(t, f.runtime, f.copies[1].ID, func(*model.StorageCopy) bool { return true }); kept.Status != model.StorageCopyStatusCommitting {
+	if kept := loadCopy(t, f.runtime, f.copies[1].ID); kept.Status != model.StorageCopyStatusCommitting {
 		t.Fatalf("other member = %#v, want still registering", kept)
 	}
 
@@ -1141,8 +1136,8 @@ func TestDroppedMemberIsTransferredAgainBeforeTheRequestIsResent(t *testing.T) {
 	parked.restore(f.pieceCID(t, f.copies[0]))
 	f.finishTransfer(t, f.copies[0])
 	f.retryRefusedNow(t, requestID, taskID)
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if sends, extras := f.provider.sent(); len(sends) != 2 || len(sends[0]) != 2 || !sameSends(sends, extras) {
 		t.Fatalf("submissions = %v, want the same two-piece request twice", sends)
 	}
@@ -1238,7 +1233,7 @@ func TestCommitBlockedMemberIsolationPreservesSubmissionEvidence(t *testing.T) {
 				}
 				cancel, done := runHandlerEngine(t, f.runtime)
 				defer stopHandlerEngine(t, cancel, done)
-				waitForCommitted(t, f.runtime, []*model.StorageCopy{good})
+				awaitCopiesCommitted(t, f.runtime, []*model.StorageCopy{good})
 				finalSends, _ := f.provider.sent()
 				if len(finalSends) != 2 || len(finalSends[1]) != 1 || finalSends[1][0].String() != f.pieceCID(t, good) {
 					t.Fatalf("healthy member was not registered alone: %v", finalSends)
@@ -1258,21 +1253,21 @@ func TestSubmittedRequestWaitsForADroppedMemberBeforeSendingAgain(t *testing.T) 
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(*model.Task) bool {
+	awaitCommitTransition(t, f.runtime, taskID, func(*model.Task) bool {
 		return f.request(t, requestID).Status == storagecommit.RequestStatusSubmitted
 	})
 	// The resend is refused because the provider dropped a piece; the member
 	// is transferred again under the same request.
 	parked.drop(f.pieceCID(t, f.copies[0]))
 	f.makeResendDue(t, requestID)
-	waitForCommitTask(t, f.runtime, taskID, func(*model.Task) bool {
+	awaitCommitTransition(t, f.runtime, taskID, func(*model.Task) bool {
 		current, err := f.runtime.repos.Contents.GetUploadCopyByID(t.Context(), f.copies[0].ID)
 		return err == nil && current.Status == model.StorageCopyStatusPending
 	})
 
 	// Due again, the request still waits for that member.
 	f.makeResendDue(t, requestID)
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool {
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.WaitReason != nil && *task.WaitReason == "commit_members"
 	})
 	if sends, _ := f.provider.sent(); len(sends) != 2 {
@@ -1282,8 +1277,8 @@ func TestSubmittedRequestWaitsForADroppedMemberBeforeSendingAgain(t *testing.T) 
 	parked.restore(f.pieceCID(t, f.copies[0]))
 	f.finishTransfer(t, f.copies[0])
 	f.makeResendDue(t, requestID)
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if sends, extras := f.provider.sent(); len(sends) != 3 || len(sends[0]) != 2 || !sameSends(sends, extras) {
 		t.Fatalf("submissions = %v, want the same two-piece request three times", sends)
 	}
@@ -1296,7 +1291,7 @@ func TestLostSendIsResentUnchangedOnceItsDelayPasses(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waiting := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool {
+	waiting := awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		return f.request(t, requestID).Status == storagecommit.RequestStatusSubmitted &&
 			task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover
 	})
@@ -1327,7 +1322,7 @@ func TestLostSendIsResentUnchangedOnceItsDelayPasses(t *testing.T) {
 	if _, err := f.runtime.db.NewRaw(`UPDATE tasks SET available_at = ? WHERE id = ? AND status = 'pending'`, time.Now().Add(-time.Second), taskID).Exec(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	corrected := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool {
+	corrected := awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		var current struct {
 			RequestID string `json:"request_id"`
 		}
@@ -1340,8 +1335,9 @@ func TestLostSendIsResentUnchangedOnceItsDelayPasses(t *testing.T) {
 	// Recovery reads the chain on every wake but sends nothing before the
 	// resend delay.
 	for range 10 {
+		seen := f.runtime.settled.Count(taskID)
 		wakeCommitTasks(t, f.runtime)
-		time.Sleep(20 * time.Millisecond)
+		f.runtime.settled.AwaitSettlements(t, taskID, seen+1)
 	}
 	if sends, _ := f.provider.sent(); len(sends) != 1 {
 		t.Fatalf("submissions before the resend delay = %d, want 1", len(sends))
@@ -1354,8 +1350,8 @@ func TestLostSendIsResentUnchangedOnceItsDelayPasses(t *testing.T) {
 		t.Fatalf("recovery deadline = %#v, err=%v", checkpoint, err)
 	}
 	f.makeResendDue(t, requestID)
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if sends, extras := f.provider.sent(); len(sends) != 2 || !sameSends(sends, extras) {
 		t.Fatalf("submissions = %v, want the same request twice", sends)
 	}
@@ -1368,8 +1364,8 @@ func TestLostSendThatLandedIsConfirmedWithoutSendingAgain(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if sends, _ := f.provider.sent(); len(sends) != 1 {
 		t.Fatalf("submissions = %d, want 1", len(sends))
 	}
@@ -1388,7 +1384,7 @@ func TestUnanswerableSubmissionIsSentAgainOnceFlagged(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer func() { stopHandlerEngine(t, cancel, done) }()
 
-	observed := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool {
+	observed := awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool {
 		return task.Status == model.TaskStatusPending && task.ResumeMode == model.TaskResumeModeRecover &&
 			f.request(t, requestID).TxHash != nil && task.LastError != nil
 	})
@@ -1411,14 +1407,14 @@ func TestUnanswerableSubmissionIsSentAgainOnceFlagged(t *testing.T) {
 		t.Fatalf("age submission: %v", err)
 	}
 	cancel, done = runHandlerEngine(t, f.runtime)
-	completed := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	completed := awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	if completed.LastError != nil {
 		t.Fatalf("successful confirmation retained observation failure: %s", *completed.LastError)
 	}
 	if completed.WorkStartedAt == nil || !completed.WorkStartedAt.After(legacyStart) {
 		t.Fatalf("registration recovery start = %v, must be after the original submission %v", completed.WorkStartedAt, legacyStart)
 	}
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if sends, extras := f.provider.sent(); len(sends) != 2 || !sameSends(sends, extras) {
 		t.Fatalf("submissions = %v, want the same request sent again", sends)
 	}
@@ -1431,8 +1427,8 @@ func TestReadyRequestWhoseNonceWasSpentIsSignedAgain(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusAbandoned {
 		t.Fatalf("first request = %#v, want given up", request)
 	}
@@ -1445,7 +1441,7 @@ func TestReadyRequestWhoseNonceWasSpentIsSignedAgain(t *testing.T) {
 		t.Fatalf("sent nonce = %v, %v, want the second signature", nonce, err)
 	}
 	for _, copyRow := range f.copies {
-		committed := waitForCopy(t, f.runtime, copyRow.ID, func(*model.StorageCopy) bool { return true })
+		committed := loadCopy(t, f.runtime, copyRow.ID)
 		if committed.CommitRequestID == nil || *committed.CommitRequestID == requestID {
 			t.Fatalf("member %d request = %v, want the new request", copyRow.ID, committed.CommitRequestID)
 		}
@@ -1459,7 +1455,7 @@ func TestSubmittedRequestWhoseNonceWasSpentStopsForReview(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	failed := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	failed := awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
 	if failed.FailureReason == nil || *failed.FailureReason != string(storagecommit.AttentionSubmissionMismatch) || !handlerTaskRetryable(t, f.runtime, failed) {
 		t.Fatalf("stopped task = %#v, want a retryable submission_mismatch", failed)
 	}
@@ -1483,12 +1479,12 @@ func TestRequestForADataSetThatRefusesWritesIsGivenUp(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusAbandoned {
 		t.Fatalf("request = %#v, want given up", request)
 	}
 	for _, copyRow := range f.copies {
-		if failed := waitForCopy(t, f.runtime, copyRow.ID, func(c *model.StorageCopy) bool { return c.Status == model.StorageCopyStatusFailed }); failed.CommitRequestID != nil {
+		if failed := loadCopy(t, f.runtime, copyRow.ID); failed.Status != model.StorageCopyStatusFailed || failed.CommitRequestID != nil {
 			t.Fatalf("member = %#v, want failed outside the request", failed)
 		}
 	}
@@ -1504,7 +1500,7 @@ func TestUnknownAttentionCodeStopsRecovery(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(*model.Task) bool {
+	awaitCommitTransition(t, f.runtime, taskID, func(*model.Task) bool {
 		return f.request(t, requestID).Status == storagecommit.RequestStatusSubmitted
 	})
 	// A later version flagged the request with a code this one does not know.
@@ -1513,7 +1509,7 @@ func TestUnknownAttentionCodeStopsRecovery(t *testing.T) {
 		t.Fatalf("flag request: %v", err)
 	}
 	f.makeResendDue(t, requestID)
-	failed := waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	failed := awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
 	if failed.FailureReason == nil || *failed.FailureReason != "commit_attention_unknown" || handlerTaskRetryable(t, f.runtime, failed) {
 		t.Fatalf("stopped task = %#v, reason=%v retryable=%v, want a non-retryable unknown attention stop", failed, failed.FailureReason, handlerTaskRetryable(t, f.runtime, failed))
 	}
@@ -1532,7 +1528,7 @@ func TestRequestTooLargeToSignIsSplitInHalves(t *testing.T) {
 	cancel, done := runHandlerEngine(t, f.runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	waitForCommitTask(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
 	spilled, err := f.runtime.repos.Contents.ListCommitBatches(t.Context(), repository.CommitBatchFilter{Status: storagecommit.RequestStatusCollecting, Limit: 20})
 	if err != nil || len(spilled) != 1 || spilled[0].SealRequestedAt != nil {
 		t.Fatalf("spilled requests = %#v, %v", spilled, err)
@@ -1540,7 +1536,7 @@ func TestRequestTooLargeToSignIsSplitInHalves(t *testing.T) {
 	if _, err := f.runtime.repos.Contents.RequestCommitSeal(t.Context(), spilled[0].RequestID); err != nil {
 		t.Fatal(err)
 	}
-	waitForCommitted(t, f.runtime, f.copies)
+	awaitCopiesCommitted(t, f.runtime, f.copies)
 	if request := f.request(t, requestID); request.PieceCount != 2 || request.Status != storagecommit.RequestStatusConfirmed {
 		t.Fatalf("first request = %#v, want the half that fits", request)
 	}
@@ -1570,7 +1566,7 @@ func TestCommitExhaustionRetainsEvidenceWithoutReopeningMembers(t *testing.T) {
 			requestID, taskID := f.collect(t)
 			cancel, done := runHandlerEngine(t, f.runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			failed := waitForCommitTask(t, f.runtime, taskID, func(row *model.Task) bool { return row.Status == model.TaskStatusFailed })
+			failed := awaitCommitTransition(t, f.runtime, taskID, func(row *model.Task) bool { return row.Status == model.TaskStatusFailed })
 			if failed.FailureReason == nil || *failed.FailureReason != "attempts_exhausted" || failed.RetryCount != 0 {
 				t.Fatalf("exhausted coordinator = %#v", failed)
 			}
@@ -1578,7 +1574,7 @@ func TestCommitExhaustionRetainsEvidenceWithoutReopeningMembers(t *testing.T) {
 			if request.Status != tc.status || request.TaskID == nil || *request.TaskID != taskID || request.ExtraDataHex == nil || request.SealedAt == nil || request.FirstSentAt == nil || request.LastSentAt == nil || request.Sends != tc.wantSends {
 				t.Fatalf("exhaustion lost request evidence or owner: %#v", request)
 			}
-			member := waitForCopy(t, f.runtime, f.copies[0].ID, func(*model.StorageCopy) bool { return true })
+			member := loadCopy(t, f.runtime, f.copies[0].ID)
 			if member.CommitRequestID == nil || *member.CommitRequestID != requestID || member.CommitPosition == nil || member.ActiveTaskID != nil {
 				t.Fatalf("exhaustion reopened or detached member: %#v", member)
 			}

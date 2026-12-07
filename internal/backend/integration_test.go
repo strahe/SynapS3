@@ -21,6 +21,7 @@ import (
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/storage"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/s3response"
@@ -246,18 +247,31 @@ func TestIntegration_ColdReadAfterEviction(t *testing.T) {
 		t.Fatalf("expected body=%q, got %q", content, body)
 	}
 
-	// Cache rehydration is async (TeeReader goroutine writes while body is consumed).
-	// Poll with a timeout to avoid flakiness.
-	rehydrated := false
-	for range 200 {
-		if ib.cache.Exists(ctx, "test-bucket", cacheKey) {
-			rehydrated = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	awaitCacheRehydrated(t, ib, *obj.ContentID)
+	if !ib.cache.Exists(ctx, "test-bucket", cacheKey) {
+		t.Fatal("expected cache to be rehydrated after cold read")
 	}
-	if !rehydrated {
-		t.Fatal("expected cache to be rehydrated after cold read (timed out)")
+}
+
+// awaitCacheRehydrated waits until a cold read has recorded the content as cached.
+func awaitCacheRehydrated(t *testing.T, ib *integrationBackend, contentID int64) {
+	t.Helper()
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		entry, err := ib.repos.CacheEvictions.GetCacheEntry(t.Context(), contentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry != nil && entry.InCache {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatal("cold read did not rehydrate the cache")
+		}
 	}
 }
 
@@ -306,9 +320,7 @@ func TestIntegration_ColdRangeRehydratesOnlyAfterCompleteRead(t *testing.T) {
 	if err != nil || string(got) != content[2:6] || readBytes != len(content) {
 		t.Fatalf("cold range = %q, %v; source read %d/%d bytes", got, err, readBytes, len(content))
 	}
-	for attempt := 0; attempt < 200 && !ib.cache.Exists(ctx, bucket.Name, cacheKey); attempt++ {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitCacheRehydrated(t, ib, *version.ContentID)
 	if !ib.cache.Exists(ctx, bucket.Name, cacheKey) {
 		t.Fatal("complete cold range did not rehydrate cache")
 	}

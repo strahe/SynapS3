@@ -51,11 +51,8 @@ func TestPeriodicManualRetryPreservesSubjectAndArchivesFailure(t *testing.T) {
 	settleHandlerTaskFixture(t, runtime, successor.ID, model.TaskStatusFailed, &reason)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, successor.ID, func(row *model.Task) bool { return row.SupersededAt != nil })
-	healthy, err := runtime.repos.Tasks.GetByIdentity(t.Context(), model.TaskTypeCacheCapacityReconcile, "system", "cache-capacity", 2)
-	if err != nil || healthy == nil || healthy.Status != model.TaskStatusCompleted {
-		t.Fatalf("healthy cycle did not finish the manual recovery failure: task=%#v, error=%v", healthy, err)
-	}
+	healthy := awaitScheduledTask(t, runtime, model.TaskTypeCacheCapacityReconcile, "system", "cache-capacity", 2)
+	awaitTask(t, runtime, healthy.ID, model.TaskStatusCompleted)
 	failures, err := runtime.repos.Tasks.ListCurrentFailedForSubject(t.Context(), "system", "cache-capacity", 0, 100, model.TaskTypeCacheCapacityReconcile)
 	if err != nil || len(failures.Tasks) != 0 {
 		t.Fatalf("healthy cycle left a current failure: %#v, error=%v", failures, err)

@@ -81,7 +81,7 @@ func TestProviderPiecesKnownBoundsTotalObservationTime(t *testing.T) {
 			case 1:
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"pieceId":7}`))}, nil
 			case 2:
-				time.Sleep(storeControlTimeout / 2)
+				time.Sleep(storeControlTimeout / 2) //nolint:forbidigo // advances the synctest clock
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("database unavailable"))}, nil
 			default:
 				<-r.Context().Done()

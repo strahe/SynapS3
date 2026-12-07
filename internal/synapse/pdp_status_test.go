@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/piece"
 )
@@ -129,8 +130,12 @@ func TestPDPStatusCheckerClassifiesSDKRejectedCreationStatuses(t *testing.T) {
 }
 
 func TestPDPStatusCheckerClassifiesTimeoutUnavailable(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(50 * time.Millisecond)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(testwait.Timeout):
+			t.Error("status check did not give up on a slow provider")
+		}
 		_, _ = fmt.Fprintf(w, `{"createMessageHash":%q,"service":"svc","txStatus":"pending","dataSetCreated":false,"ok":null}`, testCreateDataSetTxHash)
 	}))
 	defer server.Close()

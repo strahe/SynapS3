@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/internal/types"
 )
 
@@ -131,8 +132,12 @@ func TestCheckHealth_EmptyURL(t *testing.T) {
 }
 
 func TestCheckHealth_Timeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(3 * time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(testwait.Timeout):
+			t.Error("health probe did not give up on a slow provider")
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()

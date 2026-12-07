@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +22,7 @@ import (
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/piece"
@@ -426,16 +426,10 @@ func TestPullWaitReleasesExecutionSlot(t *testing.T) {
 				return target, nil
 			}
 			row := bindCopyTask(t, runtime, pipeline.target, model.TaskTypeStoragePull)
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-				Concurrency:  1,
-				PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-			}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+			engine := newTestEngine(t, runtime, testEngineOptions{})
 			cancel, done := runEngine(t, engine)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+			awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusPending && (row.WaitReason != nil || row.FailureReason != nil)
 			})
 			probeTask, _, err := runtime.service.Enqueue(t.Context(), taskengine.EnqueueRequest{Type: "pull_slot_probe", Input: struct{}{}})
@@ -444,10 +438,10 @@ func TestPullWaitReleasesExecutionSlot(t *testing.T) {
 			}
 			select {
 			case <-probe.called:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("waiting pull retained the sole execution slot")
 			}
-			waitForTask(t, runtime.repos, probeTask.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			awaitTask(t, runtime, probeTask.ID, model.TaskStatusCompleted)
 		})
 	}
 }
@@ -522,15 +516,10 @@ func TestPullCopiesJoinOneBatchWithIndependentAuthorizations(t *testing.T) {
 	}
 	limitedRepos := *runtime.repos
 	limitedRepos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 2}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, &limitedRepos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
+	engine := newTestEngine(t, runtime, testEngineOptions{repos: &limitedRepos})
 	cancel, done := runEngine(t, engine)
 	for _, row := range tasks {
-		waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+		awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 	}
 	stopHandlerEngine(t, cancel, done)
 	var requestID string
@@ -549,7 +538,7 @@ func TestPullCopiesJoinOneBatchWithIndependentAuthorizations(t *testing.T) {
 	}
 	cancel, done = runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForCommitted(t, runtime, copies)
+	awaitCopiesCommitted(t, runtime, copies)
 	sends, extras := provider.sent()
 	if len(sends) != 1 || len(sends[0]) != 2 {
 		t.Fatalf("submissions = %v, want one two-piece batch", sends)
@@ -635,13 +624,10 @@ func TestPullInvalidEvidenceNeverReachesProvider(t *testing.T) {
 
 			limitedRepos := *runtime.repos
 			limitedRepos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: 1}
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration}, &limitedRepos, handlerExecutionRegistry(t, runtime), slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+			engine := newTestEngine(t, runtime, testEngineOptions{repos: &limitedRepos})
 			cancel, done := runEngine(t, engine)
 			defer stopHandlerEngine(t, cancel, done)
-			result := waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
+			result := awaitTransition(t, runtime, row.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusFailed || (row.Status == model.TaskStatusPending && row.RetryCount > 0)
 			})
 			if calls.Load() != 0 {
@@ -739,31 +725,18 @@ func runOneStorageTask(t *testing.T, runtime handlerTestRuntime, row *model.Task
 	return runStorageTaskClaims(t, runtime, row, status, 1)
 }
 
-func runStorageTaskClaims(t *testing.T, runtime handlerTestRuntime, row *model.Task, status model.TaskStatus, claims int64, timeout ...time.Duration) *model.Task {
+func runStorageTaskClaims(t *testing.T, runtime handlerTestRuntime, row *model.Task, status model.TaskStatus, claims int) *model.Task {
 	t.Helper()
-	return runStorageTaskClaimsAfterStart(t, runtime, row, status, claims, nil, timeout...)
+	return runStorageTaskClaimsAfterStart(t, runtime, row, status, claims, nil)
 }
 
-func runStorageTaskClaimsAfterStart(t *testing.T, runtime handlerTestRuntime, row *model.Task, status model.TaskStatus, claims int64, afterStart func(), timeout ...time.Duration) *model.Task {
+func runStorageTaskClaimsAfterStart(t *testing.T, runtime handlerTestRuntime, row *model.Task, status model.TaskStatus, claims int, afterStart func()) *model.Task {
 	t.Helper()
-	var excluded []int64
-	if err := runtime.db.NewSelect().Model((*model.Task)(nil)).Column("id").Where("id <> ?", row.ID).Scan(t.Context(), &excluded); err != nil {
-		t.Fatal(err)
+	current := stepTaskWith(t, runtime, row, claims, testEngineOptions{}, afterStart)
+	if current.Status != status {
+		t.Fatalf("task %d after %d claims: %s, want %s", row.ID, claims, describeTask(current), status)
 	}
-	repos := *runtime.repos
-	repos.Tasks = &limitedClaimRepository{TaskRepository: runtime.repos.Tasks, maximum: claims, excludedTaskIDs: excluded}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration, SettlementRetryWait: runtime.settlementRetryWait}, &repos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cancel, done := runEngine(t, engine)
-	defer stopHandlerEngine(t, cancel, done)
-	if afterStart != nil {
-		afterStart()
-	}
-	return waitForTask(t, runtime.repos, row.ID, func(current *model.Task) bool {
-		return current.ClaimGeneration >= row.ClaimGeneration+claims && current.Status == status
-	}, timeout...)
+	return current
 }
 
 func TestTransferPlanOnDrainingDataSet(t *testing.T) {
@@ -1006,20 +979,14 @@ func TestSealedMemberWaitsForCommitAcrossConcurrentSchedulers(t *testing.T) {
 				t.Fatal(err)
 			}
 			retryAt := make(chan time.Time, 1)
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-				Concurrency: 3, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-				OnTaskSettled: func(row *model.Task, transition repository.TaskTransition) {
-					if row.ID == *original.TaskID && transition.IncrementRetry {
-						select {
-						case retryAt <- transition.AvailableAt:
-						default:
-						}
+			engine := newTestEngine(t, runtime, testEngineOptions{concurrency: 3, onSettled: func(row *model.Task, transition repository.TaskTransition) {
+				if row.ID == *original.TaskID && transition.IncrementRetry {
+					select {
+					case retryAt <- transition.AvailableAt:
+					default:
 					}
-				},
-			}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-			if err != nil {
-				t.Fatal(err)
-			}
+				}
+			}})
 			cancel, done := runEngine(t, engine)
 			closed := false
 			defer func() {
@@ -1028,8 +995,8 @@ func TestSealedMemberWaitsForCommitAcrossConcurrentSchedulers(t *testing.T) {
 				}
 				stopHandlerEngine(t, cancel, done)
 			}()
-			waitForTask(t, runtime.repos, ensure.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
-			waitForTask(t, runtime.repos, coordinator.ID, func(row *model.Task) bool {
+			awaitTask(t, runtime, ensure.ID, model.TaskStatusCompleted)
+			awaitTransition(t, runtime, coordinator.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusPending && row.WaitReason != nil && *row.WaitReason == "copy_work"
 			})
 			released, err = runtime.repos.Contents.GetUploadCopyByID(t.Context(), copyRow.ID)
@@ -1044,7 +1011,7 @@ func TestSealedMemberWaitsForCommitAcrossConcurrentSchedulers(t *testing.T) {
 			var scheduledAt time.Time
 			select {
 			case scheduledAt = <-retryAt:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("Commit did not schedule member recovery")
 			}
 			stopHandlerEngine(t, cancel, done)
@@ -1056,7 +1023,7 @@ func TestSealedMemberWaitsForCommitAcrossConcurrentSchedulers(t *testing.T) {
 			if err != nil || next == nil || next.Type != model.TaskTypeStorageTransferPlan || !next.AvailableAt.Equal(scheduledAt.Truncate(time.Microsecond)) || retried.CommitRequestID == nil || *retried.CommitRequestID != original.RequestID || retried.CommitPosition == nil || *retried.CommitPosition != *released.CommitPosition || retried.WorkGeneration != released.WorkGeneration+1 {
 				t.Fatalf("Commit retry = %#v, %#v, %v", retried, next, err)
 			}
-			parent := waitForTask(t, runtime.repos, *original.TaskID, func(row *model.Task) bool {
+			parent := awaitTransition(t, runtime, *original.TaskID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusPending && row.RetryCount == 1
 			})
 			if parent.ClaimGeneration <= commitClaim.ClaimGeneration {

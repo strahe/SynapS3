@@ -17,6 +17,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/task"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/uptrace/bun"
 )
@@ -31,7 +32,7 @@ func TestCacheCapacityIdleChecksKeepOneRound(t *testing.T) {
 	defer stopHandlerEngine(t, cancel, done)
 	var generation int64
 	for range 3 {
-		current := waitForTask(t, runtime.repos, planner.ID, func(row *model.Task) bool {
+		current := awaitTransition(t, runtime, planner.ID, func(row *model.Task) bool {
 			return row.Status == model.TaskStatusPending && row.WaitReason != nil && *row.WaitReason == "scheduled" && row.ClaimGeneration > generation
 		})
 		if current.FinishedAt != nil || current.RetryCount != 0 || current.ResumeMode != model.TaskResumeModeExecute || current.AvailableAt.Sub(current.UpdatedAt) > handlerTestPollInterval {
@@ -81,7 +82,7 @@ func TestCacheCapacityCompletionPreservesDemandUntilArchiveCommits(t *testing.T)
 			defer stopHandlerEngine(t, cancel, done)
 			select {
 			case <-observer.failed:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("capacity completion did not reach the archive fault")
 			}
 			allowRetry := retries.next(t, planner.ID, planner.ClaimGeneration+1, time.Second)
@@ -91,7 +92,7 @@ func TestCacheCapacityCompletionPreservesDemandUntilArchiveCommits(t *testing.T)
 			}
 			restoreRejectCapacityArchive()
 			allowRetry()
-			completed := waitForTask(t, runtime.repos, planner.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+			completed := awaitTask(t, runtime, planner.ID, model.TaskStatusCompleted)
 			var cp struct {
 				CycleActive       bool  `json:"cycle_active"`
 				RefusedWriteBytes int64 `json:"refused_write_bytes"`
@@ -136,7 +137,7 @@ func TestCacheCapacityHealthyCycleClearsPreviousFailureOnce(t *testing.T) {
 			defer stopHandlerEngine(t, cancel, done)
 			select {
 			case <-observer.failed:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Timeout):
 				t.Fatal("healthy capacity completion did not reach the archive fault")
 			}
 			unsettled, err := runtime.repos.Tasks.GetByIdentity(t.Context(), model.TaskTypeCacheCapacityReconcile, "system", "cache-capacity", 2)
@@ -150,10 +151,9 @@ func TestCacheCapacityHealthyCycleClearsPreviousFailureOnce(t *testing.T) {
 			}
 			restoreRejectHealthyCapacityArchive()
 			allowRetry()
-			waitForTask(t, runtime.repos, source.ID, func(row *model.Task) bool { return row.SupersededAt != nil })
-			completed, err := runtime.repos.Tasks.GetByIdentity(t.Context(), model.TaskTypeCacheCapacityReconcile, "system", "cache-capacity", 2)
-			if err != nil || completed == nil || completed.Status != model.TaskStatusCompleted || strings.Contains(string(completed.Checkpoint), "previous_cycle_failed") {
-				t.Fatalf("first healthy cycle = %#v, err=%v", completed, err)
+			completed := awaitTask(t, runtime, unsettled.ID, model.TaskStatusCompleted)
+			if strings.Contains(string(completed.Checkpoint), "previous_cycle_failed") {
+				t.Fatalf("first healthy cycle = %#v", completed)
 			}
 			archivedFailure, err := runtime.repos.Tasks.GetByID(t.Context(), source.ID)
 			if err != nil || archivedFailure.SupersededAt == nil {
@@ -162,23 +162,9 @@ func TestCacheCapacityHealthyCycleClearsPreviousFailureOnce(t *testing.T) {
 			if err := runtime.repos.TaskSchedules.ScheduleNext(t.Context(), key, completed.ID, time.Now().Add(-time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			var next *model.Task
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) {
-				next, err = runtime.repos.Tasks.GetByIdentity(t.Context(), model.TaskTypeCacheCapacityReconcile, "system", "cache-capacity", 3)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if next != nil {
-					break
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			if next == nil {
-				t.Fatal("next capacity cycle was not dispatched")
-			}
+			next := awaitScheduledTask(t, runtime, model.TaskTypeCacheCapacityReconcile, "system", "cache-capacity", 3)
 			if tc.policy == cache.EvictionPolicyNone {
-				idle := waitForTask(t, runtime.repos, next.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+				idle := awaitTask(t, runtime, next.ID, model.TaskStatusCompleted)
 				if idle.RetryCount != 0 || strings.Contains(string(idle.Checkpoint), "previous_cycle_failed") {
 					t.Fatalf("disabled healthy cycle = %#v", idle)
 				}
@@ -188,12 +174,12 @@ func TestCacheCapacityHealthyCycleClearsPreviousFailureOnce(t *testing.T) {
 				}
 				historyCount++
 			} else {
-				idle := waitForTask(t, runtime.repos, next.ID, func(row *model.Task) bool {
+				idle := awaitTransition(t, runtime, next.ID, func(row *model.Task) bool {
 					return row.Status == model.TaskStatusPending && row.WaitReason != nil && *row.WaitReason == "scheduled"
 				})
 				generation := idle.ClaimGeneration
 				wakeTask(t, runtime, idle.ID)
-				waitForTask(t, runtime.repos, idle.ID, func(row *model.Task) bool {
+				awaitTransition(t, runtime, idle.ID, func(row *model.Task) bool {
 					return row.Status == model.TaskStatusPending && row.ClaimGeneration > generation
 				})
 			}
@@ -236,11 +222,11 @@ func TestCacheCapacityMergesRefusalBeforeCompletingAfterUpload(t *testing.T) {
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
 			if failCheckpoint {
-				waitForTask(t, runtime.repos, planner.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusPending && row.RetryCount > 0 })
+				awaitTransition(t, runtime, planner.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusPending && row.RetryCount > 0 })
 				restoreRejectCapacityDemand()
 				wakeTask(t, runtime, planner.ID)
 			}
-			current := waitForTask(t, runtime.repos, planner.ID, func(row *model.Task) bool {
+			current := awaitTransition(t, runtime, planner.ID, func(row *model.Task) bool {
 				return row.Status == model.TaskStatusPending && row.WaitReason != nil && *row.WaitReason == "cache_cleanup"
 			})
 			var cp struct {
@@ -273,7 +259,7 @@ func TestCacheCapacityNextCyclePreservesUnparseableDemand(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, planner.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusFailed })
+	failed := awaitTask(t, runtime, planner.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "invalid_checkpoint" || !testutil.JSONEqual(failed.Checkpoint, checkpoint) {
 		t.Fatalf("unparseable demand was discarded or reported as healthy: %#v", failed)
 	}
@@ -298,15 +284,10 @@ func newScheduledCapacityRuntime(t *testing.T, options handlerRuntimeOptions) ha
 	if err := registry.RegisterSchedule(schedule); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration}, runtime.repos, registry, slog.Default()); err != nil {
-		t.Fatal(err)
-	}
+	_ = newTestEngine(t, runtime, testEngineOptions{registry: registry})
 	runtime.registry, runtime.service = registry, service
 	runtime.schedules = []taskengine.ScheduleDefinition{schedule}
-	runtime.engine, err = taskengine.NewEngine(taskengine.EngineConfig{Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration, SettlementRetryWait: options.settlementRetryWait}, runtime.repos, handlerExecutionRegistry(t, runtime), slog.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime.engine = newTestEngine(t, runtime, testEngineOptions{})
 	return runtime
 }
 
@@ -357,19 +338,12 @@ func TestCacheCapacityLRUPlansEachFailedCandidateOnceAcrossBatches(t *testing.T)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			settled := make(chan repository.TaskTransition, 1)
-			engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-				Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: leaseDuration,
-
-				OnTaskSettled: func(claimed *model.Task, transition repository.TaskTransition) {
-					if claimed.ID == planner.ID {
-						settled <- transition
-						cancel()
-					}
-				},
-			}, runtime.repos, handlerExecutionRegistry(t, runtime), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			engine := newTestEngine(t, runtime, testEngineOptions{leaseDuration: leaseDuration, onSettled: func(claimed *model.Task, transition repository.TaskTransition) {
+				if claimed.ID == planner.ID {
+					settled <- transition
+					cancel()
+				}
+			}})
 			done := make(chan struct{})
 			go func() { defer close(done); _ = engine.Run(ctx) }()
 			defer stopHandlerEngine(t, cancel, done)

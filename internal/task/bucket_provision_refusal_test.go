@@ -85,7 +85,7 @@ func (f refusedProvision) provision(t *testing.T, name string) (*model.Bucket, *
 // refusing provider and has no other provider to plan.
 func (f refusedProvision) waitForRefusedProvider(t *testing.T, taskID int64) {
 	t.Helper()
-	waitForTask(t, f.runtime.repos, taskID, func(*model.Task) bool {
+	awaitTransition(t, f.runtime, taskID, func(*model.Task) bool {
 		reports := providerSelectionReports(t, f.runtime, taskID)
 		if len(reports) == 0 {
 			return false
@@ -96,7 +96,7 @@ func (f refusedProvision) waitForRefusedProvider(t *testing.T, taskID int64) {
 			}
 		}
 		return false
-	}, 15*time.Second)
+	})
 }
 
 func (f refusedProvision) currentBinding(t *testing.T, bucketID int64) *model.StorageDataSet {
@@ -131,7 +131,7 @@ func TestBucketProvisionReplacesARefusedProvider(t *testing.T) {
 	accepting := testOnChainID(t, 153000+storedObjectSequence.Add(1))
 	seedProviderSelection(t, f.runtime, accepting.SDK())
 	wakeTask(t, f.runtime, f.task.ID)
-	waitForTask(t, f.runtime.repos, f.task.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted }, 15*time.Second)
+	awaitTask(t, f.runtime, f.task.ID, model.TaskStatusCompleted)
 
 	bucket, err := f.runtime.repos.Buckets.GetByID(t.Context(), f.bucket.ID)
 	current := f.currentBinding(t, f.bucket.ID)
@@ -235,9 +235,9 @@ func TestCreationRefusalReachesOtherBucketsOnlyForProviderPolicy(t *testing.T) {
 				}
 				return
 			}
-			waitForTask(t, f.runtime.repos, otherTask.ID, func(*model.Task) bool { return f.creates.Load() == 2 }, 15*time.Second)
-			if current := f.currentBinding(t, other.ID); current == nil || !current.ProviderID.Equal(f.refusing) {
-				t.Fatalf("another bucket skipped a provider that refused one request: %#v", current)
+			f.waitForRefusedProvider(t, otherTask.ID)
+			if current := f.currentBinding(t, other.ID); f.creates.Load() != 2 || current == nil || !current.ProviderID.Equal(f.refusing) {
+				t.Fatalf("another bucket skipped a provider that refused one request: creates=%d current=%#v", f.creates.Load(), current)
 			}
 		})
 	}
@@ -255,7 +255,7 @@ func TestBucketProvisionRetriesARefusedProviderAfterTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	wakeTask(t, f.runtime, f.task.ID)
-	waitForTask(t, f.runtime.repos, f.task.ID, func(*model.Task) bool { return f.creates.Load() == 2 }, 15*time.Second)
+	waitForCalls(t, f.creates, 2)
 
 	current := f.currentBinding(t, f.bucket.ID)
 	ended, err := f.runtime.repos.Contents.GetDataSetBindingByID(t.Context(), refused.ID)

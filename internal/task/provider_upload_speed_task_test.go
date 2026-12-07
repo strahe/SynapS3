@@ -56,7 +56,7 @@ func TestProviderUploadSpeedTaskRecordsSuccessfulMeasurement(t *testing.T) {
 	taskRow := seedSpeedTest(t, runtime)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 	row, err := runtime.repos.ProviderUploadSpeed.Get(t.Context(), "101")
 	if err != nil || row == nil || row.State != providerbenchmark.StateSucceeded || row.DurationMS == nil || *row.DurationMS != 2000 ||
 		row.SampleBytes != providerbenchmark.MinimumSampleBytes || row.BytesPerSecond == nil || *row.BytesPerSecond != providerbenchmark.MinimumSampleBytes/2 || row.ActiveTaskID != nil {
@@ -91,7 +91,7 @@ func TestProviderUploadSpeedFailuresPreserveAutomaticRetryPolicy(t *testing.T) {
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+			failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 			row, err := runtime.repos.ProviderUploadSpeed.Get(t.Context(), "101")
 			if err != nil || row == nil || row.State != providerbenchmark.StateFailed || row.ActiveTaskID != nil || row.FailureCode == nil || *row.FailureCode != tc.wantCode {
 				t.Fatalf("speed result = %#v, err=%v; want %s", row, err, tc.wantCode)
@@ -122,7 +122,7 @@ func TestProviderUploadSpeedEngineFailureReleasesActiveTest(t *testing.T) {
 	taskRow := seedSpeedTest(t, runtime)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	failed := waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	failed := awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	if failed.FailureReason == nil || *failed.FailureReason != "handler_panic" {
 		t.Fatalf("task failure reason = %v, want handler_panic", failed.FailureReason)
 	}
@@ -150,7 +150,7 @@ func TestProviderUploadSpeedRecoveryNeverReuploads(t *testing.T) {
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
-	waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusFailed })
+	awaitTask(t, runtime, taskRow.ID, model.TaskStatusFailed)
 	row, err := runtime.repos.ProviderUploadSpeed.Get(t.Context(), "101")
 	if err != nil || row == nil || row.State != providerbenchmark.StateFailed || row.ActiveTaskID != nil {
 		t.Fatalf("recovered result = %#v, %v", row, err)
@@ -188,7 +188,7 @@ func TestProviderUploadSpeedRecoverySettlesCompletedPutWithoutReupload(t *testin
 			}
 			cancel, done := runHandlerEngine(t, runtime)
 			defer stopHandlerEngine(t, cancel, done)
-			waitForTask(t, runtime.repos, taskRow.ID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
+			awaitTask(t, runtime, taskRow.ID, model.TaskStatusCompleted)
 			row, err := runtime.repos.ProviderUploadSpeed.Get(t.Context(), "101")
 			if err != nil || row == nil || row.State != providerbenchmark.StateSucceeded || row.SampleBytes != tc.bytes ||
 				row.BytesPerSecond == nil || *row.BytesPerSecond != tc.speed || row.ActiveTaskID != nil {

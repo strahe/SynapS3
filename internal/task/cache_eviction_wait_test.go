@@ -3,7 +3,6 @@ package task_test
 import (
 	"context"
 	"io"
-	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,17 +114,9 @@ func TestAfterUploadEvictionWaitsWithoutConsumingRetryBudget(t *testing.T) {
 	if err := registry.Register(wrapped); err != nil {
 		t.Fatalf("register eviction: %v", err)
 	}
-	engine, err := taskengine.NewEngine(taskengine.EngineConfig{
-		Concurrency: 1, PollInterval: handlerTestPollInterval, LeaseDuration: handlerTestLeaseDuration,
-	}, runtime.repos, registry, slog.Default())
-	if err != nil {
-		t.Fatalf("create engine: %v", err)
-	}
-	cancel, done := runEngine(t, engine)
+	cancel, done := runEngine(t, newTestEngine(t, runtime, testEngineOptions{registry: registry}))
 	defer stopHandlerEngine(t, cancel, done)
-	stored := waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool {
-		return row.Status == model.TaskStatusCompleted || row.Status == model.TaskStatusFailed
-	})
+	stored := awaitTask(t, runtime, row.ID, model.TaskStatusCompleted, model.TaskStatusFailed)
 	if stored.Status != model.TaskStatusCompleted || stored.RetryCount != 0 {
 		t.Fatalf("eviction = status %s, retries %d, want completed without retries", stored.Status, stored.RetryCount)
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/strahe/synaps3/internal/errtext"
@@ -146,52 +147,54 @@ func TestPDPBatchUploadProbeMeasurementWindow(t *testing.T) {
 		{name: "transport failure", bytes: providerbenchmark.MinimumSampleBytes, transportFailure: true, wantError: io.ErrUnexpectedEOF},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			probe := NewPDPBatchUploadProbe(true)
-			probe.measurementWindow = 20 * time.Millisecond
-			probe.sessionCreateTimeout = 20 * time.Millisecond
-			probe.client.Transport = uploadProbeTransport(func(r *http.Request) (*http.Response, error) {
-				if r.Method == http.MethodPost {
-					if tc.createTimeout {
-						<-r.Context().Done()
-						return nil, r.Context().Err()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				probe := NewPDPBatchUploadProbe(true)
+				probe.measurementWindow = 20 * time.Millisecond
+				probe.sessionCreateTimeout = 20 * time.Millisecond
+				probe.client.Transport = uploadProbeTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodPost {
+						if tc.createTimeout {
+							<-r.Context().Done()
+							return nil, r.Context().Err()
+						}
+						return &http.Response{
+							StatusCode: http.StatusCreated,
+							Header:     http.Header{"Location": []string{"/pdp/piece/uploads/123e4567-e89b-12d3-a456-426614174000"}},
+							Body:       io.NopCloser(strings.NewReader("")),
+						}, nil
 					}
-					return &http.Response{
-						StatusCode: http.StatusCreated,
-						Header:     http.Header{"Location": []string{"/pdp/piece/uploads/123e4567-e89b-12d3-a456-426614174000"}},
-						Body:       io.NopCloser(strings.NewReader("")),
-					}, nil
+					defer func() { _ = r.Body.Close() }()
+					if r.GetBody != nil {
+						t.Error("upload sample body is replayable")
+					}
+					if _, err := io.CopyN(io.Discard, r.Body, tc.bytes); err != nil {
+						return nil, err
+					}
+					if tc.transportFailure {
+						return nil, io.ErrUnexpectedEOF
+					}
+					if tc.cancelParent {
+						cancel()
+					}
+					<-r.Context().Done()
+					if tc.cancelAfterWindow {
+						cancel()
+					}
+					return nil, r.Context().Err()
+				})
+				measurement, err := probe.Probe(ctx, "https://provider.example")
+				if tc.wantError != nil {
+					if !errors.Is(err, tc.wantError) || measurement.Bytes != 0 {
+						t.Fatalf("Probe = %#v, %v; want %v", measurement, err, tc.wantError)
+					}
+					return
 				}
-				defer func() { _ = r.Body.Close() }()
-				if r.GetBody != nil {
-					t.Error("upload sample body is replayable")
+				if err != nil || measurement.Bytes != tc.bytes || measurement.Duration != probe.measurementWindow {
+					t.Fatalf("Probe = %#v, %v", measurement, err)
 				}
-				if _, err := io.CopyN(io.Discard, r.Body, tc.bytes); err != nil {
-					return nil, err
-				}
-				if tc.transportFailure {
-					return nil, io.ErrUnexpectedEOF
-				}
-				if tc.cancelParent {
-					cancel()
-				}
-				<-r.Context().Done()
-				if tc.cancelAfterWindow {
-					cancel()
-				}
-				return nil, r.Context().Err()
 			})
-			measurement, err := probe.Probe(ctx, "https://provider.example")
-			if tc.wantError != nil {
-				if !errors.Is(err, tc.wantError) || measurement.Bytes != 0 {
-					t.Fatalf("Probe = %#v, %v; want %v", measurement, err, tc.wantError)
-				}
-				return
-			}
-			if err != nil || measurement.Bytes != tc.bytes || measurement.Duration < probe.measurementWindow {
-				t.Fatalf("Probe = %#v, %v", measurement, err)
-			}
 		})
 	}
 }

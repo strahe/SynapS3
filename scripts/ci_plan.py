@@ -11,7 +11,7 @@ from pathlib import Path
 
 FLAGS = (
     "verify", "go_tests", "race", "system", "s3_compatibility",
-    "docker_image", "docker_deployment", "docs",
+    "docker_image", "docker_deployment", "docs", "rerun",
 )
 CORE = {"verify", "go_tests", "race", "system", "s3_compatibility"}
 WORKER_CHECKS = {
@@ -23,7 +23,10 @@ WORKER_CHECKS = {
         "docker_image": "docker_image", "docs": "docs",
         "docker_entrypoint": "docker_deployment", "docker_deployment": "docker_deployment",
     },
+    "rerun": {"rerun": "rerun"},
 }
+PULL_REQUEST_ONLY_CHECKS = {"docker_image", "rerun"}
+RERUN_COUNT = 10
 S3_DOCS = {
     "README.md",
     "docs/en/reference/s3-compatibility.md",
@@ -35,8 +38,8 @@ S3_TESTS = {
     "tests/system/s3_upgrade_test.go",
 }
 SHARED_GO_HELPERS = (
-    "internal/systemtest/", "internal/testutil/", "internal/testpg/",
-    "cmd/synaps3-systemtest/",
+    "internal/systemtest/", "internal/testutil/", "internal/testpg/", "internal/testwait/",
+    "internal/testfuncs/", "cmd/synaps3-systemtest/",
 )
 GUIDANCE_FILES = {
     "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "ui/AGENTS.md", "ui/CLAUDE.md",
@@ -51,6 +54,13 @@ DEPLOYMENT_FILES = {
 
 
 def selected_flags(path):
+    flags = path_flags(path)
+    if path.endswith("_test.go") and path.startswith(("cmd/", "internal/", "tests/")) and path not in S3_TESTS:
+        flags = flags | {"rerun"}
+    return flags
+
+
+def path_flags(path):
     if (
         path.startswith((".github/workflows/", ".github/actions/"))
         or path in {"Makefile", ".golangci.yml", "scripts/ci_plan.py", "scripts/test_ci_plan.py"}
@@ -151,16 +161,20 @@ def parse_name_status(data):
     return paths
 
 
+def pull_request_base(sha):
+    header = git("cat-file", "-p", sha).split(b"\n\n", 1)[0]
+    parents = [line[7:].decode() for line in header.splitlines() if line.startswith(b"parent ")]
+    if len(parents) != 2 or not all(valid_sha(parent) for parent in parents):
+        raise DiffUnavailable("The pull request checkout is not a merge commit")
+    git("cat-file", "-e", parents[0] + "^{commit}")
+    return parents[0]
+
+
 def changed_paths(event_name, event, sha):
     if not valid_sha(sha) or git("rev-parse", "HEAD").decode().strip() != sha:
         raise DiffUnavailable("The checkout does not match the event commit")
     if event_name == "pull_request":
-        header = git("cat-file", "-p", sha).split(b"\n\n", 1)[0]
-        parents = [line[7:].decode() for line in header.splitlines() if line.startswith(b"parent ")]
-        if len(parents) != 2 or not all(valid_sha(parent) for parent in parents):
-            raise DiffUnavailable("The pull request checkout is not a merge commit")
-        before = parents[0]
-        git("cat-file", "-e", before + "^{commit}")
+        before = pull_request_base(sha)
     elif event_name == "push":
         before = event.get("before")
         if not valid_sha(before) or event.get("after") != sha:
@@ -204,7 +218,7 @@ def check_worker_results(plan, worker, checks, event_name="pull_request"):
     errors = []
     for check, flag in expected.items():
         actual = checks[check]
-        selected = plan[flag] and (check != "docker_image" or event_name == "pull_request")
+        selected = plan[flag] and (check not in PULL_REQUEST_ONLY_CHECKS or event_name == "pull_request")
         if selected:
             if actual != "success":
                 errors.append(f"{worker}/{check}: expected success, got {actual}")
@@ -324,6 +338,119 @@ def run_ordinary_tests(worker, parallelism, json_output):
     os.execvpe(command[0], [*command, *selected], environment)
 
 
+HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+BUILD_CONSTRAINT = re.compile(r"^//go:build (.+)$")
+
+
+def changed_test_lines(diff):
+    """Map each changed test file to the lines a diff adds or changes; a pure deletion marks the line it follows."""
+    changes = {}
+    path = None
+    old_left = new_left = 0
+    for line in diff.splitlines():
+        if old_left > 0 or new_left > 0:
+            if line.startswith("-"):
+                old_left -= 1
+            elif line.startswith("+"):
+                new_left -= 1
+            elif line.startswith(" "):
+                old_left -= 1
+                new_left -= 1
+            continue
+        if line.startswith("+++ "):
+            target = line[4:]
+            path = target[2:] if target.startswith("b/") and target.endswith("_test.go") else None
+            if path is not None:
+                changes.setdefault(path, set())
+            continue
+        match = HUNK.match(line)
+        if match:
+            old_left = 1 if match.group(1) is None else int(match.group(1))
+            start = int(match.group(2))
+            new_left = 1 if match.group(3) is None else int(match.group(3))
+            if path is not None:
+                changes[path].update(range(start, start + new_left) if new_left else {max(start, 1)})
+    return changes
+
+
+def go_test_ranges(paths):
+    """Return each file's test functions with their first and last lines."""
+    output = subprocess.run(
+        ["go", "run", "-trimpath", "./internal/testfuncs", *paths],
+        check=True, stdout=subprocess.PIPE, text=True,
+    ).stdout
+    return {path: [(func["name"], func["first"], func["last"]) for func in funcs] for path, funcs in json.loads(output).items()}
+
+
+def rerun_tags(source):
+    """Return the build tags to rerun a test file with, or None for S3 compatibility and integration tests."""
+    for line in source.splitlines():
+        if line.startswith("package "):
+            break
+        match = BUILD_CONSTRAINT.match(line)
+        if match:
+            words = set(re.findall(r"\w+", match.group(1)))
+            if words & {"s3compat", "integration"}:
+                return None
+            return "dev systemtest" if "systemtest" in words else "dev"
+    return "dev"
+
+
+def select_changed_tests(changes, read_source, read_ranges):
+    """Group the test functions that contain changed lines by package and tags."""
+    candidates = {}
+    for path, lines in sorted(changes.items()):
+        source = read_source(path)
+        tags = None if source is None else rerun_tags(source)
+        if tags is not None:
+            candidates[path] = (tags, lines)
+    ranges = read_ranges(sorted(candidates)) if candidates else {}
+    selection = {}
+    for path, (tags, lines) in candidates.items():
+        names = {name for name, first, last in ranges.get(path, []) if any(first <= line <= last for line in lines)}
+        if names:
+            selection.setdefault((str(Path(path).parent), tags), set()).update(names)
+    return {key: sorted(names) for key, names in sorted(selection.items())}
+
+
+def read_worktree_source(path):
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def rerun_selection(base):
+    """Select tests changed in the working tree since base, including untracked test files."""
+    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--find-renames", base, "--", "*_test.go").decode("utf-8", "surrogateescape")
+    changes = changed_test_lines(diff)
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", "*_test.go")
+    for path in filter(None, untracked.decode("utf-8", "surrogateescape").split("\0")):
+        source = read_worktree_source(path)
+        if source is not None:
+            changes[path] = set(range(1, source.count("\n") + 2))
+    return select_changed_tests(changes, read_worktree_source, go_test_ranges)
+
+
+def run_changed_tests(selection, count):
+    if not selection:
+        print("No changed tests to rerun")
+        return 0
+    environment = dict(os.environ, CGO_ENABLED="1")
+    failed = []
+    for (directory, tags), names in selection.items():
+        package = "./" + directory
+        print(f"Rerunning {len(names)} tests {count} times in {package} ({tags}): {' '.join(names)}", flush=True)
+        command = ["go", "run", "-trimpath", "./internal/testpg/cmd/testrun", "--", "-trimpath", "-tags", tags,
+                   "-count", str(count), "-timeout", "40m", "-run", "^(" + "|".join(names) + ")$", package]
+        if subprocess.run(command, env=environment, check=False).returncode != 0:
+            failed.append(package)
+    if failed:
+        print("Changed tests failed when rerun in: " + ", ".join(failed), file=sys.stderr)
+        return 1
+    return 0
+
+
 def write_outputs(plan, output_path):
     validate_plan(plan)
     payload = json.dumps(plan, separators=(",", ":"))
@@ -358,7 +485,23 @@ def main():
     test.add_argument("--worker", choices=("verify",), default="verify")
     test.add_argument("--package-parallelism", type=int, default=2)
     test.add_argument("--json", action="store_true")
+    rerun = commands.add_parser("rerun", help="rerun the Test functions a change adds or edits")
+    rerun.add_argument("--base", default="", help="compare the working tree with this revision instead of the pull request base")
+    rerun.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""))
+    rerun.add_argument("--count", type=int, default=RERUN_COUNT)
+    rerun.add_argument("--dry-run", action="store_true", help="print the selection without running it")
     args = parser.parse_args()
+    if args.command == "rerun":
+        try:
+            base = args.base or pull_request_base(args.sha)
+            selection = rerun_selection(base)
+        except (OSError, ValueError, DiffUnavailable, subprocess.SubprocessError) as error:
+            print(f"Could not select changed tests: {error}", file=sys.stderr)
+            return 1
+        if args.dry_run:
+            print(json.dumps({f"{directory} [{tags}]": names for (directory, tags), names in selection.items()}, indent=2))
+            return 0
+        return run_changed_tests(selection, args.count)
     if args.command == "test":
         try:
             run_ordinary_tests(args.worker, args.package_parallelism, args.json)

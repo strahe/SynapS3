@@ -12,6 +12,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 func TestRuntimeMonitorBaselinesRatesAndIsolatedSnapshot(t *testing.T) {
@@ -147,7 +148,7 @@ func TestRuntimeMonitorConcurrentCaptureSnapshotAndCancellation(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("cancelled monitor did not exit")
 	}
 	if len(monitor.Snapshot().Points) != count {

@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/systemtest"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
@@ -48,7 +49,7 @@ func TestS3Clients(t *testing.T) {
 	if _, err := client.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: bucket}); err != nil {
 		t.Fatal(err)
 	}
-	e2e.Eventually(t, t.Context(), 10*time.Second, "bucket provisioning", func(ctx context.Context) (*s3.PutObjectOutput, bool, error) {
+	e2e.Eventually(t, t.Context(), testwait.Timeout, "bucket provisioning", func(ctx context.Context) (*s3.PutObjectOutput, bool, error) {
 		out, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: bucket, Key: aws.String("readiness.bin"), Body: bytes.NewReader(bytes.Repeat([]byte("ready"), 26))})
 		return out, err == nil, err
 	})

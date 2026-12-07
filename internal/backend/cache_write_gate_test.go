@@ -13,6 +13,7 @@ import (
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/s3response"
 )
@@ -69,7 +70,7 @@ func assertWriteHoldsContentGateThroughVersionInsert(
 
 	select {
 	case <-hook.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("write did not reach the object version transaction")
 	}
 	deletionStarted := make(chan struct{})
@@ -93,12 +94,12 @@ func assertWriteHoldsContentGateThroughVersionInsert(
 		if err != nil {
 			t.Fatalf("cache write: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("cache write did not finish after releasing the transaction hook")
 	}
 	select {
 	case <-deletionEntered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("deletion did not enter after the cache write transaction finished")
 	}
 }

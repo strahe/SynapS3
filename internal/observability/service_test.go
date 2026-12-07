@@ -3,11 +3,12 @@ package observability
 import (
 	"context"
 	"errors"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/strahe/synaps3/internal/testwait"
 )
 
 func TestServiceMergesDetachedRefreshWithCancellableRefresh(t *testing.T) {
@@ -269,7 +270,7 @@ func TestServiceRefreshProvidersWithContextRespectsCancellation(t *testing.T) {
 	cancel()
 	select {
 	case <-cancelled:
-	case <-time.After(time.Second):
+	case <-time.After(testwait.Timeout):
 		t.Fatal("refresh did not observe caller cancellation")
 	}
 	var earlyErr error
@@ -492,7 +493,9 @@ type fakeRefreshChecker struct {
 
 func waitForDetachedRefreshWaiters(t *testing.T, group *refreshGroup, want int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for {
 		group.mu.Lock()
 		got := 0
@@ -503,16 +506,19 @@ func waitForDetachedRefreshWaiters(t *testing.T, group *refreshGroup, want int) 
 		if got == want {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ticker.C:
+		case <-deadline:
 			t.Fatalf("detached refresh waiters = %d, want %d", got, want)
 		}
-		runtime.Gosched()
 	}
 }
 
 func waitForRefreshWaiters(t *testing.T, group *refreshGroup, wantCancellable, wantDetached int) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for {
 		group.mu.Lock()
 		gotCancellable, gotDetached := 0, 0
@@ -524,10 +530,11 @@ func waitForRefreshWaiters(t *testing.T, group *refreshGroup, wantCancellable, w
 		if gotCancellable == wantCancellable && gotDetached == wantDetached {
 			return
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ticker.C:
+		case <-deadline:
 			t.Fatalf("refresh waiters = cancellable:%d detached:%d, want cancellable:%d detached:%d", gotCancellable, gotDetached, wantCancellable, wantDetached)
 		}
-		runtime.Gosched()
 	}
 }
 

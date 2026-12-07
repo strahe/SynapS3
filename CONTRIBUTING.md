@@ -25,6 +25,10 @@ Without the `dev` build tag, Go builds, tests, and lint of packages that depend 
 
 `make test-integration` runs against the Filecoin Calibration testnet and is not part of CI. Put `SYNAPS3_CALIBRATION_PRIVATE_KEY=0x...` for a funded test wallet in `.env.test` at the repository root and `chmod 600` it. The tests spend the wallet's testnet funds, including at most one spending approval and one capped deposit transaction.
 
+## Writing tests
+
+Wait for the event, never for an amount of time, and bound the wait with `testwait.Timeout`. Task engine tests use the helpers in `internal/task/engine_wait_test.go`; system tests call `e2e.WaitForNoLiveTasks` before reading what tasks produced. Lint rejects `time.Sleep` in tests, and CI reruns changed unit and system test functions 10 times.
+
 ## UI
 
 Dashboard conventions are in [`ui/AGENTS.md`](ui/AGENTS.md).

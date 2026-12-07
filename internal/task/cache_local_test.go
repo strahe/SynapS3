@@ -64,7 +64,7 @@ func completeLocalCycle(t *testing.T, runtime handlerTestRuntime, cycle int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForTask(t, runtime.repos, row.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitTask(t, runtime, row.ID, model.TaskStatusCompleted)
 }
 
 func assertLocalPresence(t *testing.T, runtime handlerTestRuntime, contentID int64, expected bool) {
@@ -181,7 +181,7 @@ func TestCacheLocalAfterUploadRestorationReleasesCapacity(t *testing.T) {
 	if err != nil || eviction == nil {
 		t.Fatalf("restored content has no eviction: %#v, err=%v", eviction, err)
 	}
-	waitForTask(t, runtime.repos, eviction.ID, func(row *model.Task) bool { return row.Status == model.TaskStatusCompleted })
+	awaitTask(t, runtime, eviction.ID, model.TaskStatusCompleted)
 	assertLocalPresence(t, runtime, *version.ContentID, false)
 	if files.UsedBytes() != 0 {
 		t.Fatalf("UsedBytes after restored content eviction = %d", files.UsedBytes())
