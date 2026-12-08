@@ -16,7 +16,7 @@ const (
 	ReadinessActionApprove = "approve"
 	ReadinessActionFund    = "fund"
 
-	DepositCapUSDFCBaseUnits = "2000000000000000000"
+	DepositCapUSDFCBaseUnits = "3000000000000000000"
 	FundingBufferBaseUnits   = "500000000000000000"
 )
 

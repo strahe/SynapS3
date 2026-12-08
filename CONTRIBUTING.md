@@ -23,7 +23,7 @@ Without the `dev` build tag, Go builds, tests, and lint of packages that depend 
 
 ### Integration tests
 
-`make test-integration` runs against the Filecoin Calibration testnet and is not part of CI. Put `SYNAPS3_CALIBRATION_PRIVATE_KEY=0x...` for a funded test wallet in `.env.test` at the repository root and `chmod 600` it. The tests spend the wallet's testnet funds, including at most one spending approval and one capped deposit transaction.
+`make test-integration` runs against the Filecoin Calibration testnet and is not part of CI. Put `SYNAPS3_CALIBRATION_PRIVATE_KEY=0x...` for a funded test wallet in `.env.test` at the repository root and `chmod 600` it. The tests spend the wallet's testnet funds, including at most one spending approval and one capped deposit. When they finish, they terminate the wallet's data sets for `calibration-e2e-` buckets, one transaction each, so run them one at a time per wallet.
 
 ## Writing tests
 

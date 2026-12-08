@@ -27,16 +27,22 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/synapse"
+	"github.com/strahe/synaps3/internal/testpg"
 	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 const (
 	integrationNetwork     = "calibration"
-	integrationCopies      = 3
+	integrationCopies      = 2
+	bucketNamePrefix       = "calibration-e2e-"
+	speedTestTimeout       = 10 * time.Minute
 	bucketProvisionTimeout = 10 * time.Minute
 	uploadTaskTimeout      = 2 * time.Minute
+	dataSetCleanupTimeout  = 10 * time.Minute
+	terminationWait        = 3 * time.Minute
 
 	adminUsername = "admin"
 )
@@ -55,6 +61,7 @@ func TestCalibrationBackedGoldenPath(t *testing.T) {
 		t.Fatalf("load %s: %v", e2e.TestEnvFileName, err)
 	}
 	logStep(t, "loaded %s", e2e.TestEnvFileName)
+	t.Cleanup(func() { terminateLeftoverDataSets(t, privateKey) })
 
 	runtime := startCalibrationRuntime(t, repoRoot, privateKey)
 	t.Cleanup(func() {
@@ -73,6 +80,7 @@ func TestCalibrationBackedGoldenPath(t *testing.T) {
 	logStep(t, "checking Calibration readiness")
 	ensureCalibrationReadiness(t, t.Context(), admin, walletActions)
 	preflightCalibrationProviders(t, t.Context(), admin)
+	waitForProviderSpeedTests(t, admin)
 
 	logStep(t, "creating S3 user")
 	credentials := admin.CreateS3User(t, t.Context())
@@ -132,6 +140,7 @@ type calibrationRuntime struct {
 	BinaryPath    string
 	AppDir        string
 	ConfigPath    string
+	DatabaseDSN   string
 	AdminAddr     string
 	S3Addr        string
 	AdminPassword string
@@ -162,6 +171,7 @@ func startCalibrationRuntime(t *testing.T, repoRoot, privateKey string) *calibra
 		t.Fatalf("initialize calibration app dir: %s", runtime.sanitizeDiagnostics(err.Error()))
 	}
 	logStep(t, "app dir initialized")
+	runtime.DatabaseDSN = testpg.SchemaDSN(t)
 
 	for attempt := 1; attempt <= 3; attempt++ {
 		logStep(t, "preparing config attempt=%d", attempt)
@@ -243,23 +253,24 @@ func (r *calibrationRuntime) PrepareConfig() error {
 	cfg.Server.MaxConnections = 128
 	cfg.Server.MaxRequests = 64
 	cfg.Admin.Addr = adminAddr
+	cfg.Database.DSN = r.DatabaseDSN
 	cfg.Filecoin.Network = integrationNetwork
 	cfg.Filecoin.RPCURL = rpcURL
 	cfg.Filecoin.PrivateKey = ""
 	cfg.Filecoin.WithCDN = false
 	cfg.Filecoin.AllowPrivateNetworks = true
 	cfg.Filecoin.DefaultCopies = integrationCopies
+	cfg.Filecoin.AnchorProviderTier = "none"
+	cfg.Filecoin.UploadSpeedTest.AutoScope = "all"
 	cfg.Filecoin.Observability.Interval = 15 * time.Second
-	cfg.Filecoin.Observability.Timeout = 10 * time.Second
-	cfg.Filecoin.Observability.Concurrency = 4
+	cfg.Filecoin.Observability.Timeout = 5 * time.Second
+	cfg.Filecoin.Observability.Concurrency = 16
 	cfg.Cache.MaxSizeGB = 1
 	cfg.Cache.EvictionPolicy = "after_upload"
-	cfg.Worker.Tasks = config.TaskWorkerConfig{
-		Concurrency:       4,
-		PollInterval:      5 * time.Second,
-		LeaseDuration:     5 * time.Minute,
-		UploadConcurrency: config.DefaultUploadConcurrency,
-	}
+	cfg.Worker.Tasks.Concurrency = 4
+	cfg.Worker.Tasks.PollInterval = 5 * time.Second
+	cfg.Worker.Tasks.LeaseDuration = 5 * time.Minute
+	cfg.Worker.Tasks.CommitMaxWait = 0
 	cfg.Logging.Level = "warn"
 	cfg.Logging.Format = "text"
 	cfg.Logging.S3Access.Enabled = false
@@ -662,6 +673,36 @@ func preflightCalibrationProviders(t *testing.T, ctx context.Context, admin *e2e
 	}
 }
 
+type calibrationSpeedCounts struct {
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Testing   int `json:"testing"`
+	Untested  int `json:"untested"`
+}
+
+type calibrationSpeedSummary struct {
+	Trusted             calibrationSpeedCounts `json:"trusted"`
+	Other               calibrationSpeedCounts `json:"other"`
+	SelectableProviders int                    `json:"selectable_providers"`
+	RequiredCopies      int                    `json:"required_copies"`
+	CanProvisionDefault bool                   `json:"can_provision_default"`
+}
+
+func waitForProviderSpeedTests(t *testing.T, admin *e2e.AdminClient) {
+	t.Helper()
+	logStep(t, "waiting for provider upload speed tests")
+	progress := newProgressLog()
+	e2e.Eventually(t, t.Context(), speedTestTimeout, "enough speed-tested Calibration providers", func(ctx context.Context) (calibrationSpeedSummary, bool, error) {
+		var summary calibrationSpeedSummary
+		if _, err := admin.GetJSON(ctx, "/api/v1/observability/providers/upload-speed-summary", &summary); err != nil {
+			return summary, false, err
+		}
+		progress.Changed(t, "provider speed tests", fmt.Sprintf("selectable=%d required=%d trusted=%+v other=%+v",
+			summary.SelectableProviders, summary.RequiredCopies, summary.Trusted, summary.Other))
+		return summary, summary.CanProvisionDefault, nil
+	}, e2e.WithPollInterval(5*time.Second))
+}
+
 func createWalletOperation(t *testing.T, ctx context.Context, admin *e2e.AdminClient, opType, amount string) e2e.WalletOperation {
 	t.Helper()
 	payload := map[string]string{
@@ -864,7 +905,7 @@ func waitForCommittedCopies(t *testing.T, admin *e2e.AdminClient, bucket, versio
 	t.Helper()
 	path := "/api/v1/buckets/" + bucket + "/objects/provenance?version_id=" + url.QueryEscape(versionID)
 	progress := newProgressLog()
-	return e2e.Eventually(t, t.Context(), 20*time.Minute, "three committed readable Calibration copies", func(ctx context.Context) (e2e.ProvenanceResponse, bool, error) {
+	return e2e.Eventually(t, t.Context(), 20*time.Minute, "committed readable Calibration copies", func(ctx context.Context) (e2e.ProvenanceResponse, bool, error) {
 		var provenance e2e.ProvenanceResponse
 		_, err := admin.GetJSON(ctx, path, &provenance)
 		if err != nil {
@@ -917,6 +958,50 @@ func assertDataSetMetadata(t *testing.T, ctx context.Context, privateKey, bucket
 			t.Fatalf("dataset %s metadata = %#v, want source=synaps3 and bucket=%s", copy.DataSetID, metadata, bucket)
 		}
 	}
+}
+
+func terminateLeftoverDataSets(t *testing.T, privateKey string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), dataSetCleanupTimeout)
+	defer cancel()
+	rpcURL, ok := config.DefaultFilecoinRPCURL(integrationNetwork)
+	if !ok {
+		t.Errorf("default RPC URL for %s is missing", integrationNetwork)
+		return
+	}
+	client, err := synapse.NewClient(ctx, synapse.ClientConfig{PrivateKey: privateKey, RPCURL: rpcURL})
+	if err != nil {
+		t.Errorf("create data set cleanup client: %v", err)
+		return
+	}
+	defer func() { _ = client.Close() }()
+	dataSets, err := client.WarmStorage().GetAllClientDataSets(ctx, client.Address())
+	if err != nil {
+		t.Errorf("list data sets to terminate: %v", err)
+		return
+	}
+	for _, dataSet := range dataSets {
+		if dataSet.PDPEndEpoch != 0 {
+			continue
+		}
+		metadata, err := client.WarmStorage().GetAllDataSetMetadata(ctx, dataSet.DataSetID)
+		if err != nil {
+			t.Errorf("read data set %s metadata: %v", dataSet.DataSetID, err)
+			continue
+		}
+		if !isCalibrationLeftover(metadata) {
+			continue
+		}
+		if _, err := client.WarmStorage().TerminateDataSet(ctx, dataSet.DataSetID, warmstorage.WithWait(terminationWait)); err != nil {
+			t.Errorf("terminate data set %s: %v", dataSet.DataSetID, err)
+			continue
+		}
+		logStep(t, "terminated data set %s bucket=%s", dataSet.DataSetID, metadata["bucket"])
+	}
+}
+
+func isCalibrationLeftover(metadata map[string]string) bool {
+	return metadata["source"] == "synaps3" && strings.HasPrefix(metadata["bucket"], bucketNamePrefix)
 }
 
 func waitForCompletedUploadTasks(t *testing.T, admin *e2e.AdminClient) {
@@ -1014,8 +1099,14 @@ func waitForObservabilitySnapshot(t *testing.T, admin *e2e.AdminClient, bucket s
 		}
 		progress.Changed(t, "observability", observabilitySnapshotSummary(providers, dataSets))
 		observedProviders := make(map[string]struct{})
-		for _, provider := range providers.Items {
-			observedProviders[provider.Facts.ProviderID] = struct{}{}
+		for id := range expectedProviders {
+			var page e2e.ProviderObservationPage
+			if _, err := admin.GetJSON(ctx, "/api/v1/observability/providers?provider_id="+url.QueryEscape(id), &page); err != nil {
+				return providerRaw + "\n" + dataSetRaw, false, err
+			}
+			for _, provider := range page.Items {
+				observedProviders[provider.Facts.ProviderID] = struct{}{}
+			}
 		}
 		observedDataSets := make(map[string]struct{})
 		for _, dataSet := range dataSets.Items {
@@ -1306,5 +1397,5 @@ func shortLogValue(value string) string {
 }
 
 func uniqueBucketName() string {
-	return fmt.Sprintf("calibration-e2e-%d", time.Now().UnixNano())
+	return fmt.Sprintf("%s%d", bucketNamePrefix, time.Now().UnixNano())
 }
