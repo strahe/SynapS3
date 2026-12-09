@@ -28,11 +28,11 @@ Coming soon: replica repair for storage provider outages.
 
 ![SynapS3 architecture](docs/public/architecture-overview.svg)
 
-A write returns success after the object is stored in the local cache and its metadata is committed. Reads use the local cache first, then a committed Filecoin replica.
+A write returns success after the object is stored in the local cache and its metadata is committed. Reads use the local cache first, then a committed Filecoin replica. Objects smaller than 127 bytes are stored in the database instead.
 
 ## Core S3 Compatibility
 
-Clients must use path-style addressing. Objects must be 127 to 1,065,353,216 bytes.
+Clients must use path-style addressing. Objects can be at most 1,065,353,216 bytes.
 
 | Area | Operation | Status | Notes |
 | --- | --- | --- | --- |
@@ -52,11 +52,11 @@ Clients must use path-style addressing. Objects must be 127 to 1,065,353,216 byt
 | Ownership controls | `PutBucketOwnershipControls` | ⚠️ | Accepts only `BucketOwnerPreferred`. |
 | Ownership controls | `DeleteBucketOwnershipControls` | ⚠️ | The bucket keeps `BucketOwnerPreferred`. |
 | Object | `PutObject` | ✅ | |
-| Object | `GetObject` | ✅ | Supports a single byte range. A range read of an object that is not cached downloads the whole object from the storage provider. |
+| Object | `GetObject` | ✅ | Supports a single byte range. A range read of an object on Filecoin that is not cached downloads the whole object from the storage provider. |
 | Object | `HeadObject` | ✅ | Returns custom metadata of the requested version. |
 | Object | `DeleteObject` | ✅ | See [Versioning and Deletion](https://synaps3.strahe.com/en/reference/s3-compatibility.html#versioning-and-deletion). |
 | Object | `DeleteObjects` | ✅ | 1 to 1,000 keys. Reports failures per key; `Quiet=true` omits successful keys. |
-| Object | `CopyObject` | ✅ | The source must be in the cache or have a committed replica. |
+| Object | `CopyObject` | ✅ | A source of at least 127 bytes must be in the cache or have a committed replica. |
 | Object | `ListObjects` | ✅ | Marker pagination. |
 | Object | `ListObjectsV2` | ✅ | Continuation-token pagination. |
 | Object | `ListObjectVersions` | ✅ | Lists versions and delete markers. |

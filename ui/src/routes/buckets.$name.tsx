@@ -31,7 +31,6 @@ import {
   type CopyHealthInfo,
   type DeletedObjectItem,
   maxFOCUploadSize,
-  minFOCUploadSize,
   type ObjectFolderItem,
   type ObjectItem,
   type ObjectProvenance,
@@ -595,7 +594,7 @@ function ObjectProvenanceDialog({
         ) : data ? (
           <div className="flex max-h-[70vh] flex-col gap-4 overflow-y-auto pr-1">
             <ProvenanceSummary data={data} />
-            <ProvenanceCopies copies={data.copies} />
+            {data.state !== 'database' && <ProvenanceCopies copies={data.copies} />}
           </div>
         ) : null}
       </DialogContent>
@@ -605,21 +604,28 @@ function ObjectProvenanceDialog({
 
 function ProvenanceSummary({ data }: { data: ObjectProvenance }) {
   const progressPercent = uploadProgressPercent(data.progress)
+  const hasReplicas = data.state !== 'database'
 
   return (
     <div className="rounded-lg border border-border p-3">
       <DetailGrid className="@xl:grid-cols-4">
         <DetailField label="Object status">{objectStateLabel(data.state, data.status, progressPercent)}</DetailField>
-        <DetailField label="Replicas">{`${data.success_copies} / ${data.requested_copies}`}</DetailField>
-        <DetailField label="Replica health">
-          <span title={copyHealthSummaryTitle(data.copy_health)}>{copyHealthSummaryLabel(data.copy_health)}</span>
-        </DetailField>
+        {hasReplicas && (
+          <>
+            <DetailField label="Replicas">{`${data.success_copies} / ${data.requested_copies}`}</DetailField>
+            <DetailField label="Replica health">
+              <span title={copyHealthSummaryTitle(data.copy_health)}>{copyHealthSummaryLabel(data.copy_health)}</span>
+            </DetailField>
+          </>
+        )}
         <DetailField label="Updated">
           <RelativeTime value={data.updated_at} />
         </DetailField>
-        <DetailField label="Piece CID" wide>
-          <OptionalCopyableValue label="Piece CID" value={data.piece_cid} maxLength={72} />
-        </DetailField>
+        {hasReplicas && (
+          <DetailField label="Piece CID" wide>
+            <OptionalCopyableValue label="Piece CID" value={data.piece_cid} maxLength={72} />
+          </DetailField>
+        )}
       </DetailGrid>
     </div>
   )
@@ -741,8 +747,8 @@ function ProvenanceCopies({ copies }: { copies: ObjectProvenanceCopy[] }) {
   )
 }
 
-function LocationBadges({ location }: { location: { cache: boolean; filecoin: boolean } }) {
-  if (!location.cache && !location.filecoin) {
+function LocationBadges({ location }: { location: { cache: boolean; filecoin: boolean; database: boolean } }) {
+  if (!location.cache && !location.filecoin && !location.database) {
     return <StatusBadge tone="neutral">None</StatusBadge>
   }
 
@@ -750,6 +756,7 @@ function LocationBadges({ location }: { location: { cache: boolean; filecoin: bo
     <div className="flex min-w-0 flex-wrap gap-1">
       {location.cache && <StatusBadge tone="info">Cache</StatusBadge>}
       {location.filecoin && <StatusBadge tone="success">Filecoin</StatusBadge>}
+      {location.database && <StatusBadge tone="success">Database</StatusBadge>}
     </div>
   )
 }
@@ -1391,9 +1398,7 @@ function UploadObjectsDialog({
               </Button>
               <span className="text-sm text-muted-foreground">{formatCountLabel(items.length, 'selected file')}</span>
             </div>
-            <FieldDescription>
-              Allowed size: {formatBytes(minFOCUploadSize)} to {formatBytes(maxFOCUploadSize)}
-            </FieldDescription>
+            <FieldDescription>Maximum size: {formatBytes(maxFOCUploadSize)}</FieldDescription>
           </Field>
         </FieldGroup>
 

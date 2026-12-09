@@ -149,5 +149,5 @@ Check in order:
 1. The client uses path-style addressing.
 2. The access key and secret key are correct, and the user's role allows the operation; see [Create Credentials](../getting-started/s3-clients.md#create-credentials).
 3. The endpoint is correct: `http://localhost:8080` for local evaluation, or your HTTPS endpoint.
-4. The object is 127 to 1,065,353,216 bytes, and its key is within the [Stable Limits](../reference/s3-compatibility.md#stable-limits).
+4. The object is at most 1,065,353,216 bytes, and its key is within the [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 5. For `503 SlowDown`, see [S3 Requests Return SlowDown](#s3-requests-return-slowdown).

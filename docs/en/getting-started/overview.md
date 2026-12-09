@@ -10,7 +10,7 @@ SynapS3 is a self-hosted S3-compatible gateway for Filecoin storage. S3 clients 
 ## What SynapS3 Does
 
 - Serves common S3 bucket, object, versioning, and multipart operations. See [S3 Compatibility](../reference/s3-compatibility.md).
-- Stores each object as replicas with Filecoin storage providers, and keeps a local cache in front of them.
+- Stores objects as replicas with Filecoin storage providers, and keeps a local cache in front of them.
 - Provides a dashboard, Admin API, and CLI for buckets, objects, wallet, tasks, storage providers, settings, and health.
 
 Coming soon: replica repair for storage provider outages. See [Planned Replica Repair](../concepts/filecoin-storage-flow.md#planned-replica-repair).
@@ -38,6 +38,8 @@ Data moves through a node like this:
 2. Background tasks upload the object to one of the bucket's storage providers and add it to that storage provider's data set on chain. The bucket's other storage providers then copy it from that replica. See [Filecoin Storage Flow](../concepts/filecoin-storage-flow.md).
 3. Reads use the local cache, or a committed replica when the cache does not hold the object.
 4. Once the bucket's minimum durable replicas are committed, the cache eviction policy can remove the local copy.
+
+Objects smaller than 127 bytes skip the cache and Filecoin and are stored in PostgreSQL; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 
 The local cache and the database hold data that may not be on Filecoin yet. Keep both on durable storage and back them up together; see [Runtime Data](../configuration/runtime-data.md). For which ports to expose, see [Network Exposure](../operations/production-checklist.md#network-exposure).
 

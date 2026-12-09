@@ -5,7 +5,6 @@ import {
   addAuthInvalidationListener,
   api,
   maxFOCUploadSize,
-  minFOCUploadSize,
   setAdminCSRFToken,
   validateFOCUploadSize,
 } from '../src/api/client.ts'
@@ -326,7 +325,7 @@ test('401 responses notify auth invalidation and clear csrf token', async () => 
 test('object upload 401 notifies auth invalidation and clears csrf token', async () => {
   const restore = installFakeXMLHttpRequest()
   const originalFetch = globalThis.fetch
-  const file = new File(['x'.repeat(minFOCUploadSize)], 'expired.bin')
+  const file = new File(['payload'], 'expired.bin')
   const calls: Array<{ headers: Headers }> = []
   let invalidations = 0
   const removeListener = addAuthInvalidationListener(() => {
@@ -720,7 +719,7 @@ test('bucket storage risk versions sends independent marker parameters', async (
 
 test('object upload uses XHR with csrf header and upload progress', async () => {
   const restore = installFakeXMLHttpRequest()
-  const file = new File(['x'.repeat(minFOCUploadSize)], 'report summary.txt', { type: 'text/plain' })
+  const file = new File(['payload'], 'report summary.txt', { type: 'text/plain' })
   const progress: Array<{ loaded: number; total: number; percent: number }> = []
 
   try {
@@ -770,7 +769,7 @@ test('object upload uses XHR with csrf header and upload progress', async () => 
 
 test('object upload surfaces timeout errors', async () => {
   const restore = installFakeXMLHttpRequest()
-  const file = new File(['x'.repeat(minFOCUploadSize)], 'slow.bin')
+  const file = new File(['payload'], 'slow.bin')
 
   try {
     const promise = api.uploadBucketObject('bucket-a', {
@@ -791,7 +790,7 @@ test('object upload surfaces timeout errors', async () => {
 
 test('object upload surfaces JSON error responses', async () => {
   const restore = installFakeXMLHttpRequest()
-  const file = new File(['x'.repeat(minFOCUploadSize)], 'large.bin')
+  const file = new File(['payload'], 'large.bin')
 
   try {
     const promise = api.uploadBucketObject('bucket-a', {
@@ -810,18 +809,10 @@ test('object upload surfaces JSON error responses', async () => {
   }
 })
 
-test('object upload rejects files outside FOC size limits before XHR', async () => {
+test('object upload rejects a file above the size limit before XHR', async () => {
   const restore = installFakeXMLHttpRequest()
 
   try {
-    await assert.rejects(
-      api.uploadBucketObject('bucket-a', {
-        key: 'empty.bin',
-        file: new File([], 'empty.bin'),
-      }),
-      /EntityTooSmall/
-    )
-
     const hugeFile = new File(['x'], 'huge.bin')
     Object.defineProperty(hugeFile, 'size', { value: maxFOCUploadSize + 1 })
     await assert.rejects(
@@ -832,7 +823,7 @@ test('object upload rejects files outside FOC size limits before XHR', async () 
       /EntityTooLarge/
     )
 
-    assert.equal(validateFOCUploadSize(minFOCUploadSize), null)
+    assert.equal(validateFOCUploadSize(0), null)
     assert.equal(FakeXMLHttpRequest.instances.length, 0)
   } finally {
     restore()

@@ -22,13 +22,9 @@ export class APIError extends Error {
 
 export const internalRootOwnerAccessKey = '__internal_root__'
 export const objectVersionAlreadyCurrentCode = 'object_version_already_current'
-export const minFOCUploadSize = 127
 export const maxFOCUploadSize = 1_065_353_216
 
 export function validateFOCUploadSize(size: number) {
-  if (size < minFOCUploadSize) {
-    return `EntityTooSmall: object size must be at least ${minFOCUploadSize} B`
-  }
   if (size > maxFOCUploadSize) {
     return `EntityTooLarge: object size must be no more than ${maxFOCUploadSize} bytes`
   }
@@ -513,10 +509,11 @@ export interface BucketMutationResponse {
 export interface ObjectLocation {
   cache: boolean
   filecoin: boolean
+  database: boolean
 }
 
 export type ObjectStatus = 'uploading' | 'syncing' | 'success' | 'warning' | 'unavailable'
-export type ObjectState = 'cached' | 'uploading' | 'committing' | 'replicating' | 'stored' | 'failed'
+export type ObjectState = 'cached' | 'uploading' | 'committing' | 'replicating' | 'stored' | 'failed' | 'database'
 export interface UploadTransferProgress {
   scope: 'ingress_store' | 'cache_restore_store'
   attempt: number

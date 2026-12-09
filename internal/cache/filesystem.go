@@ -445,7 +445,22 @@ func (f *Filesystem) putStaged(ctx context.Context, bucket, key string, r io.Rea
 			}
 			return nil
 		},
+		open: openStaged(&stateMu, &committed, tmpPath),
 	}, nil
+}
+
+// openStaged reads a staged file under the lock that guards its commit and
+// rollback, so a reader never opens a path that is being renamed or removed.
+func openStaged(stateMu *sync.Mutex, committed *bool, tmpPath string) func() (io.ReadCloser, error) {
+	return func() (io.ReadCloser, error) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+
+		if *committed {
+			return nil, errors.New("cache: staged object is already committed")
+		}
+		return os.Open(tmpPath)
+	}
 }
 
 func (f *Filesystem) Get(_ context.Context, bucket, key string) (io.ReadCloser, *ObjectInfo, error) {
@@ -739,6 +754,7 @@ func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadI
 			}
 			return nil
 		},
+		open: openStaged(&stateMu, &committed, tmpPath),
 	}, partETags, nil
 }
 

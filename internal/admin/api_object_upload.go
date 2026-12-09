@@ -55,11 +55,9 @@ func (s *Server) handleAPIUploadObject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "object uploads are unavailable"})
 		return
 	}
-	if r.ContentLength >= 0 {
-		if err := objectlimits.ValidateFOCUploadSize(r.ContentLength); err != nil {
-			s.writeObjectUploadSizeError(w, err)
-			return
-		}
+	if r.ContentLength > objectlimits.MaxFOCUploadSize {
+		s.writeObjectUploadSizeError(w, &objectlimits.SizeError{Size: r.ContentLength, Err: objectlimits.ErrTooLarge})
+		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, objectlimits.MaxFOCUploadSize)
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(objectUploadWriteTimeout)); err != nil {

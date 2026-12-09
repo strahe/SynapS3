@@ -121,9 +121,9 @@ func prepareNewObjectVersionStorageReference(ctx context.Context, db bun.IDB, ve
 	if err := freezeRequestedCopiesOnFirstReference(ctx, db, content, defaultCopies); err != nil {
 		return err
 	}
-	// A data version is only created after its bytes are durably in the local
-	// cache, so the content is resident. Residency is per content: versions that
-	// share bytes share this row.
+	// A version backed by content is only created after its bytes are durably in
+	// the local cache, so the content is resident. Residency is per content:
+	// versions that share bytes share this row.
 	if !version.IsDeleteMarker {
 		accessedAt := version.CreatedAt
 		if accessedAt.IsZero() {
@@ -200,8 +200,7 @@ func sameContentIDs(left, right map[int64]*model.StorageContent) bool {
 }
 
 // objectVersionReferencesStorageContentSQL matches the versions backed by one
-// content. A data version always carries content_id, so the reference is that
-// column alone.
+// content.
 func objectVersionReferencesStorageContentSQL(versionAlias, uploadAlias string) string {
 	return fmt.Sprintf("%s.content_id = %s.id", versionAlias, uploadAlias)
 }

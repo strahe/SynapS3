@@ -19,7 +19,6 @@ import (
 	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/observability"
 	synaps3testutil "github.com/strahe/synaps3/internal/testutil"
-	"github.com/strahe/synapse-go/chain"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
@@ -389,41 +388,6 @@ func TestCompleteMultipartUpload_HappyPath(t *testing.T) {
 	if got := counters.Totals().Client.UploadBytes; got != uploadedBytes {
 		t.Errorf("multipart upload bytes = %d, want %d", got, uploadedBytes)
 	}
-}
-
-func TestCompleteMultipartUploadRejectsFOCSizeBelowMinimum(t *testing.T) {
-	tb := newTestBackend(t)
-	ctx := context.Background()
-	seedActiveBucket(t, tb, "cmp-small-bucket")
-
-	initResult, err := tb.backend.CreateMultipartUpload(ctx, s3response.CreateMultipartUploadInput{
-		Bucket: aws.String("cmp-small-bucket"),
-		Key:    aws.String("small.bin"),
-	})
-	if err != nil {
-		t.Fatalf("CreateMultipartUpload: %v", err)
-	}
-	partNum := int32(1)
-	partOut, err := tb.backend.UploadPart(ctx, &s3.UploadPartInput{
-		Bucket:     aws.String("cmp-small-bucket"),
-		Key:        aws.String("small.bin"),
-		UploadId:   aws.String(initResult.UploadId),
-		PartNumber: &partNum,
-		Body:       strings.NewReader(strings.Repeat("a", chain.MinUploadSize-1)),
-	})
-	if err != nil {
-		t.Fatalf("UploadPart: %v", err)
-	}
-
-	_, _, err = tb.backend.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
-		Bucket:   aws.String("cmp-small-bucket"),
-		Key:      aws.String("small.bin"),
-		UploadId: aws.String(initResult.UploadId),
-		MultipartUpload: &types.CompletedMultipartUpload{
-			Parts: []types.CompletedPart{{PartNumber: &partNum, ETag: partOut.ETag}},
-		},
-	})
-	assertS3ErrorCode(t, err, s3err.ErrEntityTooSmall)
 }
 
 func TestCompleteMultipartUploadRejectsFOCSizeAboveMaximum(t *testing.T) {

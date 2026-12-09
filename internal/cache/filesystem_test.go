@@ -1032,6 +1032,60 @@ func TestPutStagedCommitMakesObjectReadable(t *testing.T) {
 	}
 }
 
+func TestStagedObjectOpenReadsOnlyWhileStaged(t *testing.T) {
+	fs := newTestCache(t)
+	ctx := context.Background()
+	stage := map[string]func() (*StagedObject, error){
+		"put": func() (*StagedObject, error) {
+			return fs.PutStaged(ctx, "bkt", "staged-key", strings.NewReader("part"), 4)
+		},
+		"assembled": func() (*StagedObject, error) {
+			part, err := fs.PutPartStaged(ctx, "upload", 1, strings.NewReader("part"), 4)
+			if err != nil {
+				return nil, err
+			}
+			if err := part.Commit(); err != nil {
+				return nil, err
+			}
+			staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "staged-key", "upload", []int{1})
+			return staged, err
+		},
+	}
+	settle := map[string]func(*StagedObject) error{
+		"commit":   (*StagedObject).Commit,
+		"rollback": (*StagedObject).Rollback,
+	}
+	for stageName, newStaged := range stage {
+		for settleName, settleStaged := range settle {
+			t.Run(stageName+" then "+settleName, func(t *testing.T) {
+				staged, err := newStaged()
+				if err != nil {
+					t.Fatalf("staging: %v", err)
+				}
+				t.Cleanup(func() { _ = staged.Rollback() })
+
+				body, err := staged.Open()
+				if err != nil {
+					t.Fatalf("Open while staged: %v", err)
+				}
+				got, err := io.ReadAll(body)
+				_ = body.Close()
+				if err != nil || string(got) != "part" {
+					t.Fatalf("staged bytes = %q, err=%v; want part", got, err)
+				}
+
+				if err := settleStaged(staged); err != nil {
+					t.Fatalf("%s: %v", settleName, err)
+				}
+				if body, err := staged.Open(); err == nil {
+					_ = body.Close()
+					t.Fatalf("Open after %s succeeded", settleName)
+				}
+			})
+		}
+	}
+}
+
 func TestPutStagedCommitAndRollbackCanOverlap(t *testing.T) {
 	fs := newTestCache(t)
 	ctx := context.Background()

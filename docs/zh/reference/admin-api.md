@@ -109,7 +109,7 @@ description: 查询 SynapS3 Admin API 的认证方式、端点、请求字段和
 }
 ```
 
-`expected_current_version_id` 填版本列表中的 `current_version_id`。成功时响应包含 `key`、`source_version_id` 和新的 `version_id`；原有版本和删除标记保持不变。恢复同步执行，最长一小时，需要能容纳新版本的缓存空间。
+`expected_current_version_id` 填版本列表中的 `current_version_id`。成功时响应包含 `key`、`source_version_id` 和新的 `version_id`；原有版本和删除标记保持不变。恢复同步执行，最长一小时。恢复 127 字节及以上的版本时，需要能容纳新版本的缓存空间。
 
 | 状态码 | 原因 |
 | --- | --- |

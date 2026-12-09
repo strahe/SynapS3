@@ -5,7 +5,6 @@ package system_test
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"log/slog"
@@ -55,12 +54,19 @@ func TestS3Clients(t *testing.T) {
 	})
 
 	temp := t.TempDir()
-	payload := bytes.Repeat([]byte("SynapS3 offline CLI compatibility\n"), 8192)
-	input := filepath.Join(temp, "input.bin")
-	if err := os.WriteFile(input, payload, 0o600); err != nil {
-		t.Fatal(err)
+	files := []struct {
+		name string
+		data []byte
+	}{
+		{"large", bytes.Repeat([]byte("SynapS3 offline CLI compatibility\n"), 8192)},
+		{"small", []byte("small object\n")},
+		{"empty", nil},
 	}
-	want := sha256.Sum256(payload)
+	for _, file := range files {
+		if err := os.WriteFile(filepath.Join(temp, file.name+".bin"), file.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	configFile := filepath.Join(temp, "aws-config")
 	if err := os.WriteFile(configFile, []byte("[default]\nregion = us-east-1\ns3 =\n    addressing_style = path\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -91,44 +97,73 @@ func TestS3Clients(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 
+	// copy returns the command that copies from to to; one of them is a local
+	// path and the other names an object in the bucket.
 	for _, tc := range []struct {
-		name string
-		put  []string
-		get  []string
+		name   string
+		remote string
+		copy   func(from, to string) []string
 	}{
 		{
-			"AWS_CLI",
-			[]string{"aws", "--endpoint-url", endpoint, "s3", "cp", "--only-show-errors", input, "s3://s3-clients/aws.bin"},
-			[]string{"aws", "--endpoint-url", endpoint, "s3", "cp", "--only-show-errors", "s3://s3-clients/aws.bin"},
+			"AWS_CLI", "s3://s3-clients/",
+			func(from, to string) []string {
+				return []string{"aws", "--endpoint-url", endpoint, "s3", "cp", "--only-show-errors", from, to}
+			},
 		},
 		{
-			"rclone",
-			[]string{"rclone", "copyto", input, "matrix:s3-clients/rclone.bin", "--retries", "1", "--low-level-retries", "1"},
-			[]string{"rclone", "copyto", "matrix:s3-clients/rclone.bin", "--retries", "1", "--low-level-retries", "1"},
+			"rclone", "matrix:s3-clients/",
+			func(from, to string) []string {
+				return []string{"rclone", "copyto", from, to, "--retries", "1", "--low-level-retries", "1"}
+			},
 		},
 		{
-			"mc",
-			[]string{"mc", "--quiet", "cp", input, "matrix/s3-clients/mc.bin"},
-			[]string{"mc", "--quiet", "cp", "matrix/s3-clients/mc.bin"},
+			"mc", "matrix/s3-clients/",
+			func(from, to string) []string { return []string{"mc", "--quiet", "cp", from, to} },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := runS3Client(ctx, commonEnv, tc.put...); err != nil {
-				t.Fatalf("upload: %v", err)
-			}
-			output := filepath.Join(temp, strings.ReplaceAll(tc.name, " ", "-")+"-output.bin")
-			if err := runS3Client(ctx, commonEnv, append(tc.get, output)...); err != nil {
-				t.Fatalf("download: %v", err)
-			}
-			got, err := os.ReadFile(output)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if digest := sha256.Sum256(got); digest != want {
-				t.Fatalf("SHA256 mismatch: got %x, want %x", digest, want)
+			for _, file := range files {
+				t.Run(file.name, func(t *testing.T) {
+					object := tc.remote + tc.name + "-" + file.name + ".bin"
+					if err := runS3Client(ctx, commonEnv, tc.copy(filepath.Join(temp, file.name+".bin"), object)...); err != nil {
+						t.Fatalf("upload: %v", err)
+					}
+					output := filepath.Join(temp, tc.name+"-"+file.name+"-output.bin")
+					if err := runS3Client(ctx, commonEnv, tc.copy(object, output)...); err != nil {
+						t.Fatalf("download: %v", err)
+					}
+					got, err := os.ReadFile(output)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(got, file.data) {
+						t.Fatalf("downloaded %d bytes differ from the %d uploaded", len(got), len(file.data))
+					}
+				})
 			}
 		})
 	}
+
+	t.Run("rclone directory markers", func(t *testing.T) {
+		tree := filepath.Join(temp, "tree")
+		if err := os.MkdirAll(filepath.Join(tree, "empty-dir"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tree, "file.txt"), []byte("small object\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runS3Client(ctx, commonEnv, "rclone", "sync", tree, "matrix:s3-clients/tree",
+			"--s3-directory-markers", "--create-empty-src-dirs", "--retries", "1", "--low-level-retries", "1"); err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+		head, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: bucket, Key: aws.String("tree/empty-dir/")})
+		if err != nil {
+			t.Fatalf("HeadObject for the directory marker: %v", err)
+		}
+		if aws.ToInt64(head.ContentLength) != 0 {
+			t.Fatalf("directory marker length = %d, want an empty object", aws.ToInt64(head.ContentLength))
+		}
+	})
 }
 
 func runS3Client(ctx context.Context, extraEnv []string, args ...string) error {

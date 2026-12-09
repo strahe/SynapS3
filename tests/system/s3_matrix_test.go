@@ -473,6 +473,9 @@ func TestS3CompatibilityMatrix(t *testing.T) {
 	t.Run("UploadErrors", func(t *testing.T) {
 		testMatrixUploadErrors(t, harness, client, *bucket)
 	})
+	t.Run("SmallObjects", func(t *testing.T) {
+		testMatrixSmallObjects(t, client, *bucket)
+	})
 	t.Run("SSECustomerEncryption", func(t *testing.T) {
 		testMatrixSSECustomerEncryption(t, logger)
 	})

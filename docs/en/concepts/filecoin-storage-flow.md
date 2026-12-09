@@ -5,7 +5,7 @@ description: Learn how SynapS3 stores objects as replicas with storage providers
 
 # Filecoin Storage Flow
 
-Filecoin storage starts after an S3 write succeeds. Background tasks store each object as replicas with the bucket's storage providers, one replica per storage provider.
+Filecoin storage starts after an S3 write succeeds. Background tasks store each object of at least 127 bytes as replicas with the bucket's storage providers, one replica per storage provider. Smaller objects stay in the database; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 
 ## Bucket Preparation
 
@@ -20,6 +20,7 @@ When you create a bucket, SynapS3 assigns a storage provider to each replica and
 | `committing` | **Submitting to Filecoin** | The storage provider has the data; its batch is waiting to be submitted or confirmed on chain. |
 | `replicating` | **Syncing replicas** | At least one replica is committed, but fewer than the bucket's minimum durable replicas. |
 | `stored` | **Stored on Filecoin** | The minimum durable replicas are committed and readable. Remaining replicas may still be syncing. |
+| `database` | **Stored in database** | Smaller than 127 bytes and kept in the SynapS3 database instead of on Filecoin. |
 | `failed` | **Needs attention** | A storage step failed. See [Failed Tasks](../operations/troubleshooting.md#failed-tasks). |
 
 The state does not say whether the object is still in the local cache; a `stored` object may be cached or only on Filecoin.

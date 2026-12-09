@@ -5,7 +5,7 @@ description: Find where SynapS3 keeps its data, and back it up and restore it as
 
 # Runtime Data
 
-SynapS3 keeps its configuration and cached objects on local disk and its metadata in PostgreSQL. The cache can hold objects that are not on Filecoin yet, and the database records where every object is stored. Put both on durable storage, and back them up and restore them together. The cache directory must be on a filesystem that supports `fsync` on directories, such as a local disk; otherwise SynapS3 does not start.
+SynapS3 keeps its configuration and cached objects on local disk, and its metadata and objects smaller than 127 bytes in PostgreSQL. The cache can hold objects that are not on Filecoin yet, and the database records where every object is stored. Put both on durable storage, and back them up and restore them together. The cache directory must be on a filesystem that supports `fsync` on directories, such as a local disk; otherwise SynapS3 does not start.
 
 ## Layout
 
@@ -14,7 +14,7 @@ SynapS3 keeps its configuration and cached objects on local disk and its metadat
 | `config.toml` | `~/.synaps3/` | Settings and Admin credentials; often the database DSN and wallet private key. |
 | `admin-initial-password` | `~/.synaps3/` | Admin password written by a non-interactive `synaps3 init` or by `synaps3 admin-auth reset-password`. |
 | `cache/` | `~/.synaps3/cache/`, or `cache.dir` | Cached object data, including objects not yet stored on Filecoin. |
-| PostgreSQL database | `database.dsn` | Buckets, objects, versions, replicas, tasks, wallet operations, and S3 users. S3 secret keys are stored in plaintext. |
+| PostgreSQL database | `database.dsn` | Buckets, objects, versions, replicas, tasks, wallet operations, S3 users, and the data of objects smaller than 127 bytes. S3 secret keys are stored in plaintext. |
 | Environment secrets | `.env` or host environment | Private key, DSN, and other overrides. |
 
 In the Docker deployment, the files are in `/var/lib/synaps3/` on the `synaps3-data` volume, and the managed database is on the `synaps3-postgres-data` volume.

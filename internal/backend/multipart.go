@@ -363,9 +363,6 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 		}
 		totalSize += size
 	}
-	if err := objectlimits.ValidateFOCUploadSize(totalSize); err != nil {
-		return s3response.CompleteMultipartUploadResult{}, "", objectSizeAPIError(err)
-	}
 
 	versionID := model.NewVersionID()
 
@@ -397,55 +394,74 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 		return s3response.CompleteMultipartUploadResult{}, "", fmt.Errorf("computing multipart ETag: %w", err)
 	}
 
+	version := &model.ObjectVersion{
+		VersionID:         versionID,
+		BucketID:          upload.BucketID,
+		Key:               keyName,
+		Size:              cacheInfo.Size,
+		ETag:              s3ETag,
+		ContentType:       upload.ContentType,
+		Metadata:          upload.Metadata,
+		SystemMetadata:    upload.SystemMetadata,
+		MultipartUploadID: &uploadID,
+	}
 	// Atomic: create object version + enqueue any needed task + finalize upload status
-	var objectID int64
-	mpBucket, err := b.repos.Buckets.GetByID(ctx, upload.BucketID)
-	if err != nil {
-		return s3response.CompleteMultipartUploadResult{}, "", fmt.Errorf("loading bucket for multipart completion: %w", err)
-	}
-	content, err := b.ensureContentForBytes(ctx, b.repos, mpBucket, cacheInfo.Size, cacheInfo.Checksum)
-	if err != nil {
-		return s3response.CompleteMultipartUploadResult{}, "", err
-	}
-	cacheKey := model.ContentCacheKey(content.ID)
-	cacheCommitted := false
-	err = b.cacheGate.Commit(ctx, cacheKey, func() error {
-		if err := staged.CommitAs(bucketName, cacheKey); err != nil {
-			return fmt.Errorf("committing assembled cache file: %w", err)
+	finish := func(txRepos *repository.Repositories) error {
+		// The transaction may run again, and creating a version fills it in.
+		attempt := *version
+		objectID, err := txRepos.Objects.CreateVersionAndSetCurrent(ctx, &attempt, writeObjectCondition(input.IfMatch, input.IfNoneMatch))
+		if err != nil {
+			return fmt.Errorf("creating assembled object version: %w", err)
 		}
-		cacheCommitted = true
-		return b.repos.WithTx(ctx, func(txRepos *repository.Repositories) error {
-			version := &model.ObjectVersion{
-				VersionID:         versionID,
-				BucketID:          upload.BucketID,
-				Key:               keyName,
-				Size:              cacheInfo.Size,
-				ETag:              s3ETag,
-				ContentType:       upload.ContentType,
-				Metadata:          upload.Metadata,
-				SystemMetadata:    upload.SystemMetadata,
-				MultipartUploadID: &uploadID,
-				ContentID:         &content.ID,
-			}
-			objectID, err = txRepos.Objects.CreateVersionAndSetCurrent(ctx, version, writeObjectCondition(input.IfMatch, input.IfNoneMatch))
-			if err != nil {
-				return fmt.Errorf("creating assembled object version: %w", err)
-			}
-			if err := b.enqueuePostWriteTask(ctx, txRepos, objectID, versionID, version.ContentID); err != nil {
+		if attempt.ContentID != nil {
+			if err := b.enqueuePostWriteTask(ctx, txRepos, objectID, versionID, attempt.ContentID); err != nil {
 				return err
 			}
+		}
 
-			if err := txRepos.Multiparts.SetStatus(ctx, uploadID, model.MultipartStatusCompleting, model.MultipartStatusCompleted); err != nil {
-				return err
+		if err := txRepos.Multiparts.SetStatus(ctx, uploadID, model.MultipartStatusCompleting, model.MultipartStatusCompleted); err != nil {
+			return err
+		}
+		// Object attributes list the upload's parts, so parts left out of the
+		// object must not remain listed.
+		return txRepos.Multiparts.DeletePartsExcept(ctx, uploadID, partNumbers)
+	}
+
+	if cacheInfo.Size < objectlimits.MinFOCUploadSize {
+		// Too small for Filecoin: the assembled bytes go into the version and the
+		// staged file is discarded.
+		data, err := readStaged(staged)
+		if err != nil {
+			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(fmt.Errorf("reading assembled parts: %w", err))
+		}
+		holdInDatabase(version, data)
+		version.ETag = s3ETag
+		if err := b.repos.WithTx(ctx, finish); err != nil {
+			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(err)
+		}
+	} else {
+		mpBucket, err := b.repos.Buckets.GetByID(ctx, upload.BucketID)
+		if err != nil {
+			return s3response.CompleteMultipartUploadResult{}, "", fmt.Errorf("loading bucket for multipart completion: %w", err)
+		}
+		content, err := b.ensureContentForBytes(ctx, b.repos, mpBucket, cacheInfo.Size, cacheInfo.Checksum)
+		if err != nil {
+			return s3response.CompleteMultipartUploadResult{}, "", err
+		}
+		version.ContentID = &content.ID
+		cacheKey := model.ContentCacheKey(content.ID)
+		cacheCommitted := false
+		err = b.cacheGate.Commit(ctx, cacheKey, func() error {
+			if err := staged.CommitAs(bucketName, cacheKey); err != nil {
+				return fmt.Errorf("committing assembled cache file: %w", err)
 			}
-			// Object attributes list the upload's parts, so parts left out of the
-			// object must not remain listed.
-			return txRepos.Multiparts.DeletePartsExcept(ctx, uploadID, partNumbers)
+			cacheCommitted = true
+			return b.repos.WithTx(ctx, finish)
 		})
-	})
-	if err != nil {
-		b.abandonFailedWriteContent(ctx, bucketName, content.ID, cacheCommitted, "orphaned content cache file after multipart complete tx failure")
-		return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(err)
+		if err != nil {
+			b.abandonFailedWriteContent(ctx, bucketName, content.ID, cacheCommitted, "orphaned content cache file after multipart complete tx failure")
+			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(err)
+		}
 	}
 	completed = true
 

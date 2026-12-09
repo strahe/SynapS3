@@ -99,6 +99,8 @@ export function objectStateLabel(
       // Distinct from a single replica's "Stored" so the object summary and the
       // per-copy rows stay tellable apart.
       return 'Stored on Filecoin'
+    case 'database':
+      return 'Stored in database'
     case 'failed':
       return 'Needs attention'
     default:

@@ -887,6 +887,11 @@ type objectListItem struct {
 type objectLocation struct {
 	Cache    bool `json:"cache"`
 	Filecoin bool `json:"filecoin"`
+	Database bool `json:"database"`
+}
+
+func objectLocationOf(version *model.ObjectVersion) objectLocation {
+	return objectLocation{Cache: version.InCache, Filecoin: version.InFilecoin, Database: version.InDatabase()}
 }
 
 type objectStatusDetailResponse struct {
@@ -952,6 +957,9 @@ type uploadProgressResponse struct {
 func objectAdminStatusWithUpload(state model.ObjectState, inCache, inFilecoin bool) string {
 	if state == model.ObjectStateFailed {
 		return objectAdminStatusWarning
+	}
+	if state == model.ObjectStateDatabase {
+		return objectAdminStatusSuccess
 	}
 	if !inCache && !inFilecoin {
 		return objectAdminStatusUnavailable
@@ -1131,7 +1139,8 @@ type permanentDeleteObjectResponse struct {
 	VersionID string `json:"version_id"`
 	// CacheRelease reports what happened to the cached bytes: released when this
 	// deletion removed the last reference, retained when another version still
-	// names them, failed when the local file could not be removed.
+	// names them or the version has no content, failed when the local file could
+	// not be removed.
 	CacheRelease         string `json:"cache_release"`
 	StorageCleanupTaskID *int64 `json:"storage_cleanup_task_id,omitempty"`
 }
@@ -1239,7 +1248,7 @@ func (s *Server) handleAPIBucketObjects(w http.ResponseWriter, r *http.Request) 
 			State:            string(o.State),
 			Status:           objectAdminStatusWithUpload(o.State, o.InCache, o.InFilecoin),
 			Progress:         uploadInfo.Progress,
-			Location:         objectLocation{Cache: o.InCache, Filecoin: o.InFilecoin},
+			Location:         objectLocationOf(&o),
 			ContentType:      o.ContentType,
 			ETag:             o.ETag,
 			PieceCID:         o.PieceCID,
@@ -1936,6 +1945,11 @@ func (s *Server) handleAPIBucketObjectProvenance(w http.ResponseWriter, r *http.
 		UpdatedAt:  version.UpdatedAt.Format(time.RFC3339),
 	}
 
+	// A version held in the database has no replicas to report.
+	if version.InDatabase() {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	upload, err := s.objectAdminStorageContent(ctx, *version)
 	if err != nil {
 		s.logger.Error("api: failed to load object provenance upload", "error", err, "bucket", bucketName, "versionID", versionID)
@@ -2109,7 +2123,7 @@ func (s *Server) handleAPIBucketObjectVersions(w http.ResponseWriter, r *http.Re
 			Status:         objectAdminStatusWithUpload(v.State, v.InCache, v.InFilecoin),
 			IsDeleteMarker: v.IsDeleteMarker,
 			Progress:       uploadInfo.Progress,
-			Location:       objectLocation{Cache: v.InCache, Filecoin: v.InFilecoin},
+			Location:       objectLocationOf(&v.ObjectVersion),
 			ContentType:    v.ContentType,
 			ETag:           v.ETag,
 			PieceCID:       v.PieceCID,

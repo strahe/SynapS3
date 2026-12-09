@@ -63,6 +63,7 @@ type ObjectListItem struct {
 type ObjectLocation struct {
 	Cache    bool `json:"cache"`
 	Filecoin bool `json:"filecoin"`
+	Database bool `json:"database"`
 }
 
 type ProvenanceResponse struct {
@@ -265,20 +266,28 @@ func (a *AdminClient) GetJSON(ctx context.Context, path string, output any) (str
 }
 
 func (a *AdminClient) DoJSON(ctx context.Context, method, path string, payload, output any) (string, error) {
-	var body io.Reader
-	if payload != nil {
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return "", fmt.Errorf("marshal payload: %w", err)
-		}
-		body = bytes.NewReader(raw)
+	if payload == nil {
+		return a.do(ctx, method, path, "", nil, output)
 	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("marshal payload: %w", err)
+	}
+	return a.do(ctx, method, path, "application/json", bytes.NewReader(raw), output)
+}
+
+// PostBody posts body as the raw request body and decodes a JSON response.
+func (a *AdminClient) PostBody(ctx context.Context, path, contentType string, body []byte, output any) (string, error) {
+	return a.do(ctx, http.MethodPost, path, contentType, bytes.NewReader(body), output)
+}
+
+func (a *AdminClient) do(ctx context.Context, method, path, contentType string, body io.Reader, output any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, method, a.baseURL+path, body)
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if a.csrf != "" {
 		req.Header.Set(csrfHeader, a.csrf)

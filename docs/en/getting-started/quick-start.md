@@ -50,7 +50,7 @@ mc cp hello.txt synaps3/demo/hello.txt
 mc cat synaps3/demo/hello.txt
 ```
 
-`mc cat` prints the uploaded content. Objects must be at least 127 bytes, so the sample file is padded to 128 characters.
+`mc cat` prints the uploaded content. The sample file is padded to 128 characters so that it is stored on Filecoin; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 
 Uploads to a new bucket return `503 SlowDown` until SynapS3 finishes preparing its storage. Retry when the bucket is ready; see [S3 Requests Return SlowDown](../operations/troubleshooting.md#s3-requests-return-slowdown).
 

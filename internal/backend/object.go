@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -52,11 +53,9 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 
 	versionID := model.NewVersionID()
 
-	if input.ContentLength != nil {
-		if err := objectlimits.ValidateFOCUploadSize(*input.ContentLength); err != nil {
-			admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
-			return s3response.PutObjectOutput{}, objectSizeAPIError(err)
-		}
+	if input.ContentLength != nil && *input.ContentLength > objectlimits.MaxFOCUploadSize {
+		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
+		return s3response.PutObjectOutput{}, objectSizeAPIError(&objectlimits.SizeError{Size: *input.ContentLength, Err: objectlimits.ErrTooLarge})
 	}
 
 	body, err := withWriteChecksum(input.Body, writeChecksums{
@@ -69,10 +68,54 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 	if err != nil {
 		return s3response.PutObjectOutput{}, contentWriteError(err)
 	}
+	body = objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body))
+
+	meta := make(map[string]string)
+	if input.Metadata != nil {
+		meta = input.Metadata
+	}
+	version := &model.ObjectVersion{
+		VersionID:   versionID,
+		BucketID:    bucket.ID,
+		Key:         keyName,
+		ContentType: stringOrDefault(input.ContentType, "application/octet-stream"),
+		Metadata:    meta,
+		SystemMetadata: model.ObjectSystemMetadata{
+			CacheControl:       derefStr(input.CacheControl),
+			ContentDisposition: derefStr(input.ContentDisposition),
+			ContentEncoding:    derefStr(input.ContentEncoding),
+			ContentLanguage:    derefStr(input.ContentLanguage),
+			Expires:            derefStr(input.Expires),
+		},
+	}
+	condition := writeObjectCondition(input.IfMatch, input.IfNoneMatch)
+
+	// A declared length of at least the Filecoin minimum goes to the cache
+	// unread. Zero is what a request without a length declares.
+	if input.ContentLength == nil || *input.ContentLength < objectlimits.MinFOCUploadSize {
+		small, rest, err := splitSmallBody(body)
+		if err != nil {
+			admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
+			return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("reading object: %w", err))
+		}
+		if rest == nil {
+			if input.ContentLength != nil && *input.ContentLength > 0 && *input.ContentLength != int64(len(small)) {
+				admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
+				return s3response.PutObjectOutput{}, s3err.GetAPIError(s3err.ErrContentLengthMismatch)
+			}
+			holdInDatabase(version, small)
+			if _, err := b.repos.Objects.CreateVersionAndSetCurrent(ctx, version, condition); err != nil {
+				admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
+				return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("creating object version: %w", err))
+			}
+			return b.putObjectStored(bucketName, version), nil
+		}
+		body = rest
+	}
 
 	// Stage beside the content directory: the destination is content-addressed
 	// and only nameable once the staged checksum resolves a content row.
-	staged, err := b.cache.PutStaged(ctx, bucketName, stagingCacheKey(versionID), objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body)), declaredWriteSize(input.ContentLength))
+	staged, err := b.cache.PutStaged(ctx, bucketName, stagingCacheKey(versionID), body, declaredWriteSize(input.ContentLength))
 	if err != nil {
 		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
 		if errors.Is(err, objectlimits.ErrTooLarge) {
@@ -88,20 +131,15 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 		return s3response.PutObjectOutput{}, objectSizeAPIError(err)
 	}
 
-	// Build metadata map from input.
-	meta := make(map[string]string)
-	if input.Metadata != nil {
-		meta = input.Metadata
-	}
-	contentType := stringOrDefault(input.ContentType, "application/octet-stream")
-
 	content, err := b.ensureContentForBytes(ctx, b.repos, bucket, cacheInfo.Size, cacheInfo.Checksum)
 	if err != nil {
 		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
 		return s3response.PutObjectOutput{}, err
 	}
+	version.ContentID = &content.ID
+	version.Size = cacheInfo.Size
+	version.ETag = cacheInfo.ETag
 	cacheKey := model.ContentCacheKey(content.ID)
-	var objectID int64
 	cacheCommitted := false
 	// The content gate stays held from the physical commit through the database
 	// transaction. A deletion therefore observes either the old state or the
@@ -112,28 +150,13 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 		}
 		cacheCommitted = true
 		return b.repos.WithTx(ctx, func(txRepos *repository.Repositories) error {
-			version := &model.ObjectVersion{
-				VersionID:   versionID,
-				BucketID:    bucket.ID,
-				Key:         keyName,
-				Size:        cacheInfo.Size,
-				ETag:        cacheInfo.ETag,
-				ContentType: contentType,
-				Metadata:    meta,
-				SystemMetadata: model.ObjectSystemMetadata{
-					CacheControl:       derefStr(input.CacheControl),
-					ContentDisposition: derefStr(input.ContentDisposition),
-					ContentEncoding:    derefStr(input.ContentEncoding),
-					ContentLanguage:    derefStr(input.ContentLanguage),
-					Expires:            derefStr(input.Expires),
-				},
-				ContentID: &content.ID,
-			}
-			objectID, err = txRepos.Objects.CreateVersionAndSetCurrent(ctx, version, writeObjectCondition(input.IfMatch, input.IfNoneMatch))
+			// The transaction may run again, and creating a version fills it in.
+			attempt := *version
+			objectID, err := txRepos.Objects.CreateVersionAndSetCurrent(ctx, &attempt, condition)
 			if err != nil {
 				return fmt.Errorf("creating object version: %w", err)
 			}
-			return b.enqueuePostWriteTask(ctx, txRepos, objectID, versionID, version.ContentID)
+			return b.enqueuePostWriteTask(ctx, txRepos, objectID, versionID, attempt.ContentID)
 		})
 	})
 	if err != nil {
@@ -141,16 +164,17 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 		b.abandonFailedWriteContent(ctx, bucketName, content.ID, cacheCommitted, "orphaned content cache file after put tx failure")
 		return s3response.PutObjectOutput{}, contentWriteError(err)
 	}
+	return b.putObjectStored(bucketName, version), nil
+}
 
-	b.logger.Info("object stored", "bucket", bucketName, "key", keyName, "size", cacheInfo.Size, "versionID", versionID)
+func (b *SynapseBackend) putObjectStored(bucketName string, version *model.ObjectVersion) s3response.PutObjectOutput {
+	b.logger.Info("object stored", "bucket", bucketName, "key", version.Key, "size", version.Size, "versionID", version.VersionID)
 	admin.ObjectOperationsTotal.WithLabelValues("put", "success").Inc()
-
-	etag := fmt.Sprintf(`"%s"`, cacheInfo.ETag)
 	return s3response.PutObjectOutput{
-		ETag:      etag,
-		VersionID: versionID,
-		Size:      &cacheInfo.Size,
-	}, nil
+		ETag:      fmt.Sprintf(`"%s"`, version.ETag),
+		VersionID: version.VersionID,
+		Size:      &version.Size,
+	}
 }
 
 func objectSizeAPIError(err error) s3err.APIError {
@@ -843,18 +867,6 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 		return copyObjectVersionResult{}, err
 	}
 
-	versionID := model.NewVersionID()
-	staged, err := b.cache.PutStaged(ctx, input.DestinationBucket.Name, stagingCacheKey(versionID), objectlimits.LimitFOCUploadReader(srcResult.Body), srcResult.Size)
-	_ = srcResult.Body.Close()
-	if err != nil {
-		return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("staging copy destination: %w", err))
-	}
-	defer func() { _ = staged.Rollback() }()
-	cacheInfo := staged.Info
-	if err := objectlimits.ValidateFOCUploadSize(cacheInfo.Size); err != nil {
-		return copyObjectVersionResult{}, err
-	}
-
 	metadata := make(map[string]string)
 	contentType := input.SourceVersion.ContentType
 	systemMetadata := input.SourceVersion.SystemMetadata
@@ -867,6 +879,57 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 	} else {
 		maps.Copy(metadata, input.SourceVersion.Metadata)
 	}
+	version := &model.ObjectVersion{
+		VersionID:      model.NewVersionID(),
+		BucketID:       input.DestinationBucket.ID,
+		Key:            input.DestinationKey,
+		ContentType:    contentType,
+		Metadata:       metadata,
+		SystemMetadata: systemMetadata,
+	}
+	create := func(repos *repository.Repositories, version *model.ObjectVersion) (int64, error) {
+		if input.Restore == nil {
+			return repos.Objects.CreateVersionAndSetCurrent(ctx, version, input.Condition)
+		}
+		return repos.Objects.CreateRestoredVersionAndSetCurrent(
+			ctx,
+			version,
+			input.Restore.SourceVersionID,
+			input.Restore.ExpectedCurrentVersionID,
+		)
+	}
+	copied := func() copyObjectVersionResult {
+		return copyObjectVersionResult{
+			SourceVersionID: input.SourceVersion.VersionID,
+			VersionID:       version.VersionID,
+			ETag:            fmt.Sprintf(`"%s"`, version.ETag),
+			LastModified:    time.Now(),
+		}
+	}
+
+	if srcResult.Size < objectlimits.MinFOCUploadSize {
+		data, err := io.ReadAll(srcResult.Body)
+		_ = srcResult.Body.Close()
+		if err != nil {
+			return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("reading copy source: %w", err))
+		}
+		holdInDatabase(version, data)
+		if _, err := create(b.repos, version); err != nil {
+			return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("creating copy destination version: %w", err))
+		}
+		return copied(), nil
+	}
+
+	staged, err := b.cache.PutStaged(ctx, input.DestinationBucket.Name, stagingCacheKey(version.VersionID), objectlimits.LimitFOCUploadReader(srcResult.Body), srcResult.Size)
+	_ = srcResult.Body.Close()
+	if err != nil {
+		return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("staging copy destination: %w", err))
+	}
+	defer func() { _ = staged.Rollback() }()
+	cacheInfo := staged.Info
+	if err := objectlimits.ValidateFOCUploadSize(cacheInfo.Size); err != nil {
+		return copyObjectVersionResult{}, err
+	}
 
 	// Content is bucket-scoped, so a copy always resolves content in the
 	// destination bucket, whether or not the source shares it.
@@ -874,8 +937,10 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 	if err != nil {
 		return copyObjectVersionResult{}, err
 	}
+	version.ContentID = &content.ID
+	version.Size = cacheInfo.Size
+	version.ETag = cacheInfo.ETag
 	cacheKey := model.ContentCacheKey(content.ID)
-	var objectID int64
 	cacheCommitted := false
 	err = b.cacheGate.Commit(ctx, cacheKey, func() error {
 		if err := staged.CommitAs(input.DestinationBucket.Name, cacheKey); err != nil {
@@ -883,44 +948,20 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 		}
 		cacheCommitted = true
 		return b.repos.WithTx(ctx, func(txRepos *repository.Repositories) error {
-			version := &model.ObjectVersion{
-				VersionID:      versionID,
-				BucketID:       input.DestinationBucket.ID,
-				Key:            input.DestinationKey,
-				Size:           cacheInfo.Size,
-				ETag:           cacheInfo.ETag,
-				ContentType:    contentType,
-				Metadata:       metadata,
-				SystemMetadata: systemMetadata,
-				ContentID:      &content.ID,
-			}
-			if input.Restore == nil {
-				objectID, err = txRepos.Objects.CreateVersionAndSetCurrent(ctx, version, input.Condition)
-			} else {
-				objectID, err = txRepos.Objects.CreateRestoredVersionAndSetCurrent(
-					ctx,
-					version,
-					input.Restore.SourceVersionID,
-					input.Restore.ExpectedCurrentVersionID,
-				)
-			}
+			// The transaction may run again, and creating a version fills it in.
+			attempt := *version
+			objectID, err := create(txRepos, &attempt)
 			if err != nil {
 				return fmt.Errorf("creating copy destination version: %w", err)
 			}
-			return b.enqueuePostWriteTask(ctx, txRepos, objectID, versionID, version.ContentID)
+			return b.enqueuePostWriteTask(ctx, txRepos, objectID, attempt.VersionID, attempt.ContentID)
 		})
 	})
 	if err != nil {
 		b.abandonFailedWriteContent(ctx, input.DestinationBucket.Name, content.ID, cacheCommitted, "orphaned content cache file after copy tx failure")
 		return copyObjectVersionResult{}, contentWriteError(err)
 	}
-
-	return copyObjectVersionResult{
-		SourceVersionID: input.SourceVersion.VersionID,
-		VersionID:       versionID,
-		ETag:            fmt.Sprintf(`"%s"`, cacheInfo.ETag),
-		LastModified:    time.Now(),
-	}, nil
+	return copied(), nil
 }
 
 func (b *SynapseBackend) copyObjectError(err error) error {
@@ -1015,7 +1056,7 @@ func restoreSourceAlreadyCurrent(source, current *model.ObjectVersion) bool {
 	if source.VersionID == current.VersionID {
 		return true
 	}
-	if current.State == model.ObjectStateFailed || current.IsDeleteMarker || (!current.InCache && !current.InFilecoin) {
+	if current.State == model.ObjectStateFailed || current.IsDeleteMarker || (!current.InCache && !current.InFilecoin && !current.InDatabase()) {
 		return false
 	}
 	return current.Size == source.Size &&
