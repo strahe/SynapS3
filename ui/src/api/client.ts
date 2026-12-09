@@ -22,6 +22,7 @@ export class APIError extends Error {
 
 export const internalRootOwnerAccessKey = '__internal_root__'
 export const objectVersionAlreadyCurrentCode = 'object_version_already_current'
+export const minFOCUploadSize = 127
 export const maxFOCUploadSize = 1_065_353_216
 
 export function validateFOCUploadSize(size: number) {

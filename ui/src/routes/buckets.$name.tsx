@@ -189,7 +189,13 @@ import {
   storageConfirmationRetryNote,
   storageConfirmationTasksSearch,
 } from '@/lib/storage-confirmation-attention'
-import { objectStateLabel, replicaLabel, transferMethodLabel } from '@/lib/storage-status-labels'
+import {
+  databaseObjectNote,
+  databaseUploadNote,
+  objectStateLabel,
+  replicaLabel,
+  transferMethodLabel,
+} from '@/lib/storage-status-labels'
 import { bucketStorageDataSetTopologyLinkModel, observabilityStatusLabel } from '@/lib/storage-topology'
 import { formatBytes, formatNumber, formatTokenAmount, timeAgo } from '@/lib/utils'
 
@@ -627,6 +633,7 @@ function ProvenanceSummary({ data }: { data: ObjectProvenance }) {
           </DetailField>
         )}
       </DetailGrid>
+      {!hasReplicas && <p className="mt-3 text-sm text-muted-foreground">{databaseObjectNote()}</p>}
     </div>
   )
 }
@@ -1399,6 +1406,7 @@ function UploadObjectsDialog({
               <span className="text-sm text-muted-foreground">{formatCountLabel(items.length, 'selected file')}</span>
             </div>
             <FieldDescription>Maximum size: {formatBytes(maxFOCUploadSize)}</FieldDescription>
+            <FieldDescription>{databaseUploadNote()}</FieldDescription>
           </Field>
         </FieldGroup>
 
