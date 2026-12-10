@@ -244,6 +244,9 @@ jobs:
         run: python3 scripts/ci_plan.py record --worker verify
 
   package:
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/package.yml
 
   publish:

@@ -7,6 +7,9 @@ inputs:
   publish:
     description: Push the image by digest to GHCR.
     default: 'false'
+  push-tags:
+    description: Push the image with its tags to GHCR.
+    default: 'false'
   read-only-go-cache:
     description: Keep restored Go archives read-only, saving an archive on a complete miss.
     default: 'false'
@@ -82,7 +85,7 @@ runs:
           }
 
     - name: Log in to GHCR
-      if: inputs.publish == 'true'
+      if: inputs.publish == 'true' || inputs.push-tags == 'true'
       uses: docker/login-action@v4
       with:
         registry: ghcr.io
@@ -115,11 +118,13 @@ runs:
         platforms: linux/${{ inputs.arch }}
         tags: ${{ inputs.publish != 'true' && steps.meta.outputs.tags || '' }}
         labels: ${{ steps.meta.outputs.labels }}
+        push: ${{ inputs.push-tags == 'true' }}
+        provenance: false
         outputs: ${{ inputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.image.outputs.name) || '' }}
         cache-from: type=gha,scope=synaps3-image-${{ inputs.arch }},timeout=2m
         cache-to: type=gha,scope=synaps3-image-${{ inputs.arch }},mode=max,ignore-error=true,timeout=2m
         build-args: |
           GO_BUILD_IMAGE=${{ steps.go-cache.outputs.go-build-image || 'golang:1.27.2-alpine' }}
-          VERSION=${{ github.event_name == 'workflow_dispatch' && 'ci-manual-test' || github.ref_type == 'tag' && github.ref_name || 'edge' }}
+          VERSION=${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && 'ci-manual-test' || github.ref_type == 'tag' && github.ref_name || 'edge' }}
           COMMIT=${{ github.sha }}
           BUILD_DATE=${{ steps.image.outputs.build-date }}
