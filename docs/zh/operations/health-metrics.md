@@ -58,7 +58,7 @@ scrape_configs:
 | `synaps3_cache_used_bytes` | 缓存磁盘用量。 |
 | `synaps3_cache_hits_total`、`synaps3_cache_misses_total` | 命中缓存的读取数和未命中的读取数。 |
 | `synaps3_task_queue_depth` | 按类型和状态统计的等待中和运行中任务数，不含失败任务。 |
-| `synaps3_object_state_distribution` | 按状态（`cached`、`uploading`、`committing`、`replicating`、`stored`、`failed`）统计的对象数。 |
+| `synaps3_object_state_distribution` | 按状态（`cached`、`uploading`、`committing`、`replicating`、`stored`、`failed`、`database`）统计的对象数。 |
 | `synaps3_database_metrics_collection_success` | 上一次采集数据库指标成功为 `1`，否则为 `0`。 |
 | `synaps3_database_metrics_last_success_timestamp_seconds` | 上一次采集成功的时间，Unix 秒。 |
 

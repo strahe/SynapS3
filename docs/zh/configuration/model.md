@@ -119,7 +119,7 @@ SynapS3 进程必须能读取这两个文件。不启用原生 TLS 时，生产 
 
 ## 缓存
 
-`cache.max_size_gb` 是本地缓存用量上限，单位 GiB。写入在读取请求体之前先预留完整大小；放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。
+`cache.max_size_gb` 是本地缓存用量上限，单位 GiB。使用缓存的写入在读取请求体之前先预留完整大小；放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。
 
 | `cache.eviction_policy` | 行为 |
 | --- | --- |

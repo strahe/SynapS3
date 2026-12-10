@@ -50,7 +50,7 @@ mc cp hello.txt synaps3/demo/hello.txt
 mc cat synaps3/demo/hello.txt
 ```
 
-`mc cat` 会输出上传的内容。对象至少 127 字节，所以示例文件补齐到 128 个字符。
+`mc cat` 会输出上传的内容。示例文件补齐到 128 个字符，这样它会存到 Filecoin；见[稳定限制](../reference/s3-compatibility.md#稳定限制)。
 
 SynapS3 为新存储桶准备好存储之前，上传会返回 `503 SlowDown`。存储桶就绪后重试；见 [S3 请求返回 SlowDown](../operations/troubleshooting.md#s3-请求返回-slowdown)。
 

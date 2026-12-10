@@ -554,10 +554,18 @@ func TestPutObjectRejectsInvalidBodySize(t *testing.T) {
 		wantBytes     uint64
 	}{
 		{
-			name:      "below minimum",
-			body:      strings.Repeat("a", chain.MinUploadSize-1),
-			wantCode:  s3err.ErrEntityTooSmall,
-			wantBytes: chain.MinUploadSize - 1,
+			name:          "small body shorter than declared length",
+			body:          "abc",
+			contentLength: ptrInt64(5),
+			wantCode:      s3err.ErrContentLengthMismatch,
+			wantBytes:     3,
+		},
+		{
+			name:          "small body longer than declared length",
+			body:          "abcdefghij",
+			contentLength: ptrInt64(5),
+			wantCode:      s3err.ErrContentLengthMismatch,
+			wantBytes:     10,
 		},
 		{
 			name:          "known length above maximum",
@@ -579,7 +587,7 @@ func TestPutObjectRejectsInvalidBodySize(t *testing.T) {
 			counters := observability.NewTransferCounters()
 			tb := newTestBackendWithOptions(t, backend.WithTransferCounters(counters))
 			ctx := context.Background()
-			seedActiveBucket(t, tb, "put-size-limit-bucket")
+			bucket := seedActiveBucket(t, tb, "put-size-limit-bucket")
 
 			_, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 				Bucket:        aws.String("put-size-limit-bucket"),
@@ -599,6 +607,9 @@ func TestPutObjectRejectsInvalidBodySize(t *testing.T) {
 			}
 			if used := tb.cache.UsedBytes(); used != 0 {
 				t.Fatalf("rejected body left %d bytes in the cache", used)
+			}
+			if version, err := tb.repos.Objects.GetCurrentVersionByBucketAndKey(ctx, bucket.ID, "file.txt"); err != nil || version != nil {
+				t.Fatalf("rejected body left version %v, err=%v", version, err)
 			}
 			if got := counters.Totals().Client.UploadBytes; got != tt.wantBytes {
 				t.Errorf("rejected upload bytes = %d, want %d", got, tt.wantBytes)

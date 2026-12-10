@@ -1,6 +1,6 @@
 # AGENTS.md
 
-SynapS3 is a self-hosted S3-compatible gateway for Filecoin storage. An S3 write is stored in the local cache and committed to PostgreSQL before SynapS3 responds; background tasks then upload, replicate, and clean up data with Filecoin storage providers, and run wallet operations.
+SynapS3 is a self-hosted S3-compatible gateway for Filecoin storage. An S3 write is stored in the local cache and committed to PostgreSQL before SynapS3 responds; background tasks then upload, replicate, and clean up data with Filecoin storage providers, and run wallet operations. An object smaller than 127 bytes is stored only in PostgreSQL, in its version row.
 
 `internal/app` assembles the runtime. S3 requests go through VersityGW into `internal/backend`; `internal/admin` serves the Admin API and the dashboard built from `ui/`.
 

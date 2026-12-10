@@ -149,5 +149,5 @@ curl -u admin http://127.0.0.1:9090/api/v1/observability/providers
 1. 客户端使用 path-style 寻址。
 2. Access key 和 secret key 正确，用户角色允许该操作，见[创建凭据](../getting-started/s3-clients.md#创建凭据)。
 3. 端点正确：本地评估用 `http://localhost:8080`，生产环境用你的 HTTPS 端点。
-4. 对象大小在 127 到 1,065,353,216 字节之间，对象键符合[稳定限制](../reference/s3-compatibility.md#稳定限制)。
+4. 对象大小不超过 1,065,353,216 字节，对象键符合[稳定限制](../reference/s3-compatibility.md#稳定限制)。
 5. 遇到 `503 SlowDown` 时，见 [S3 请求返回 SlowDown](#s3-请求返回-slowdown)。

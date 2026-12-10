@@ -58,7 +58,7 @@ A Prometheus container cannot reach the host loopback address. Bind `admin.addr`
 | `synaps3_cache_used_bytes` | Cache disk usage. |
 | `synaps3_cache_hits_total`, `synaps3_cache_misses_total` | Reads served from the cache, and reads that missed it. |
 | `synaps3_task_queue_depth` | Pending and running tasks by type and status. Failed tasks are not included. |
-| `synaps3_object_state_distribution` | Objects by state (`cached`, `uploading`, `committing`, `replicating`, `stored`, `failed`). |
+| `synaps3_object_state_distribution` | Objects by state (`cached`, `uploading`, `committing`, `replicating`, `stored`, `failed`, `database`). |
 | `synaps3_database_metrics_collection_success` | `1` if the last collection of database-backed metrics succeeded, otherwise `0`. |
 | `synaps3_database_metrics_last_success_timestamp_seconds` | Time of the last successful collection, in Unix seconds. |
 

@@ -1,6 +1,7 @@
 package objectreader
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ type Source string
 const (
 	SourceCache    Source = "cache"
 	SourceProvider Source = "provider"
+	SourceDatabase Source = "database"
 )
 
 type BucketVisibility func(model.BucketStatus) bool
@@ -156,6 +158,9 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 			}
 		}
 	}
+	if version.InDatabase() {
+		return resultFromVersion(version, databaseBody(version), SourceDatabase, false), nil
+	}
 
 	body, cacheErr := r.openCached(ctx, bucketName, version)
 	if cacheErr == nil {
@@ -218,6 +223,9 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 			}
 		}
 	}
+	if version.InDatabase() {
+		return resultFromVersion(version, databaseBody(version), SourceDatabase, cacheMiss), nil
+	}
 
 	body, cacheErr := r.openCached(ctx, bucketName, version)
 	if cacheErr == nil {
@@ -260,6 +268,12 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 		)
 	}
 	return resultFromVersion(version, body, SourceProvider, cacheMiss), nil
+}
+
+// databaseBody serves a version held in the database from the row already
+// read, without touching the cache or a storage provider.
+func databaseBody(version *model.ObjectVersion) io.ReadCloser {
+	return io.NopCloser(bytes.NewReader(version.InlineData))
 }
 
 func resultFromVersion(version *model.ObjectVersion, body io.ReadCloser, source Source, cacheMiss bool) *Result {

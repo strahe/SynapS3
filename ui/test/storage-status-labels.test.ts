@@ -18,6 +18,7 @@ test('object state labels describe the derived storage position in user-facing t
   assert.equal(objectStateLabel('committing', 'syncing'), 'Submitting to Filecoin')
   assert.equal(objectStateLabel('replicating', 'syncing'), 'Syncing replicas')
   assert.equal(objectStateLabel('stored', 'success'), 'Stored on Filecoin')
+  assert.equal(objectStateLabel('database', 'success'), 'Stored in database')
   assert.equal(objectStateLabel('failed', 'warning'), 'Needs attention')
 })
 

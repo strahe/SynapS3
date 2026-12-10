@@ -26,7 +26,7 @@ CLI 需要 Admin 密码，见 [Admin 命令](../reference/cli.md#admin-命令)�
 
 存储桶名称会写入 Filecoin 数据集元数据，在链上公开可见。不要在存储桶名称中包含敏感信息。
 
-对象大小必须在 127 到 1,065,353,216 字节之间。对象键和分段上传的限制见[稳定限制](../reference/s3-compatibility.md#稳定限制)。示例上传下面这个测试文件：
+对象大小不能超过 1,065,353,216 字节。对象键和分段上传的限制见[稳定限制](../reference/s3-compatibility.md#稳定限制)。示例上传下面这个测试文件，它补齐到 128 个字符，这样会存到 Filecoin：
 
 ```bash
 printf '%*s\n' 128 'hello synaps3' > hello.txt
@@ -97,5 +97,5 @@ mc cat synaps3/demo/hello.txt
 | `AccessDenied` | 检查 access key 和 secret key。创建存储桶需要 `userplus` 或 `admin` 角色。 |
 | 客户端使用 virtual-hosted 风格的存储桶 URL | 启用 path-style 寻址。 |
 | `503 SlowDown` | 查看错误消息，并参考 [S3 请求返回 SlowDown](../operations/troubleshooting.md#s3-请求返回-slowdown)。 |
-| 对象大小被拒绝 | 对象大小保持在 127 到 1,065,353,216 字节之间。 |
+| 对象大小被拒绝 | 对象大小不超过 1,065,353,216 字节。 |
 | 上传成功，但 Filecoin 存储仍在等待 | 查看仪表盘 **Tasks** 页面，或运行 `synaps3 admin task list --status pending`。 |

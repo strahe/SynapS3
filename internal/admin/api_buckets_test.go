@@ -4969,31 +4969,34 @@ func TestAPIBucketObjectUpload_RejectsMissingUploaderSize(t *testing.T) {
 	}
 }
 
-func TestAPIBucketObjectUpload_RejectsEmptyObject(t *testing.T) {
-	srv, repos := newBucketAPITestServer(t)
-	ctx := context.Background()
-	bucket := &model.Bucket{Name: "upload-empty-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
-	if err := repos.Buckets.Create(ctx, bucket); err != nil {
-		t.Fatalf("Buckets.Create: %v", err)
-	}
-	uploader := &recordingObjectUploader{}
-	srv.WithObjectUploader(uploader)
+func TestAPIBucketObjectUpload_PassesSmallObjectsToUploader(t *testing.T) {
+	for _, size := range []int{0, 1, chain.MinUploadSize - 1} {
+		t.Run(strconv.Itoa(size)+" bytes", func(t *testing.T) {
+			srv, repos := newBucketAPITestServer(t)
+			bucket := &model.Bucket{Name: "upload-small-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
+			if err := repos.Buckets.Create(t.Context(), bucket); err != nil {
+				t.Fatalf("Buckets.Create: %v", err)
+			}
+			body := strings.Repeat("a", size)
+			storedSize := int64(size)
+			uploader := &recordingObjectUploader{output: s3response.PutObjectOutput{ETag: `"etag"`, VersionID: "version", Size: &storedSize}}
+			srv.WithObjectUploader(uploader)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-empty-bucket/objects/upload?key=empty.txt", strings.NewReader(""))
-	req.SetPathValue("name", bucket.Name)
-	setBucketWriteHeaders(req)
-	rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-small-bucket/objects/upload?key=small.txt", strings.NewReader(body))
+			req.SetPathValue("name", bucket.Name)
+			setBucketWriteHeaders(req)
+			rr := httptest.NewRecorder()
 
-	srv.handleAPIUploadObject(rr, req)
+			srv.handleAPIUploadObject(rr, req)
 
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d, body=%s", rr.Code, http.StatusBadRequest, rr.Body.String())
-	}
-	if uploader.calls != 0 {
-		t.Fatalf("uploader calls = %d, want 0", uploader.calls)
-	}
-	if !strings.Contains(rr.Body.String(), "EntityTooSmall") {
-		t.Fatalf("body = %s, want EntityTooSmall", rr.Body.String())
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d, body=%s", rr.Code, http.StatusOK, rr.Body.String())
+			}
+			if uploader.calls != 1 || uploader.body != body || !uploader.hasContentLength || uploader.contentLength != storedSize {
+				t.Fatalf("uploader = calls:%d body:%q length:%d declared:%t, want the %d-byte body passed through",
+					uploader.calls, uploader.body, uploader.contentLength, uploader.hasContentLength, size)
+			}
+		})
 	}
 }
 
@@ -5005,13 +5008,6 @@ func TestAPIBucketObjectUpload_RejectsFOCSizeLimits(t *testing.T) {
 		wantStatus    int
 		wantError     string
 	}{
-		{
-			name:          "below minimum",
-			body:          strings.Repeat("a", chain.MinUploadSize-1),
-			contentLength: chain.MinUploadSize - 1,
-			wantStatus:    http.StatusBadRequest,
-			wantError:     "EntityTooSmall",
-		},
 		{
 			name:          "above maximum",
 			body:          "short body",

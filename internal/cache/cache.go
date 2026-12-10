@@ -32,7 +32,12 @@ type StagedObject struct {
 	commit   func() error
 	commitAs func(bucket, key string) error
 	rollback func() error
+	open     func() (io.ReadCloser, error)
 }
+
+// Open reads the staged bytes. It fails once the object is committed or rolled
+// back.
+func (s *StagedObject) Open() (io.ReadCloser, error) { return s.open() }
 
 // Commit renames the staged file to the final cache path (atomic).
 func (s *StagedObject) Commit() error { return s.commit() }

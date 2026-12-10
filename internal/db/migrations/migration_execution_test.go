@@ -121,6 +121,65 @@ func TestMigrationsPreserveDataOnRepeatAndMarkerRecovery(t *testing.T) {
 	})
 }
 
+func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
+	const name = "2026120801"
+	db := newPostgresMigrationDB(t)
+	ctx := t.Context()
+	earlier := migrate.NewMigrations()
+	for _, migration := range Migrations.Sorted() {
+		if migration.Name < name {
+			earlier.Add(migration)
+		}
+	}
+	before := newMigrator(db, earlier)
+	if err := before.Init(ctx); err != nil {
+		t.Fatalf("initialize migrator: %v", err)
+	}
+	if _, err := before.Migrate(ctx); err != nil {
+		t.Fatalf("apply earlier migrations: %v", err)
+	}
+
+	bucketID := insertSchemaTestBucket(t, db, "inline-data-migration")
+	contentID := insertSchemaTestContent(t, db, bucketID, "existing-version")
+	if _, err := db.ExecContext(ctx, `INSERT INTO objects (id, bucket_id, key, created_at, updated_at)
+		VALUES (1, ?, 'existing.txt', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
+		t.Fatalf("insert object: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO object_versions
+		(version_id, object_id, bucket_id, key, content_id, size, e_tag, content_type, is_delete_marker, created_at, updated_at)
+		VALUES
+		('v-data', 1, ?, 'existing.txt', ?, 1, 'etag', 'text/plain', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+		('v-marker', 1, ?, 'existing.txt', NULL, 0, '', '', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		bucketID, contentID, bucketID); err != nil {
+		t.Fatalf("insert existing versions: %v", err)
+	}
+
+	if _, err := NewMigrator(db).Migrate(ctx); err != nil {
+		t.Fatalf("apply inline data migration: %v", err)
+	}
+
+	var versions []struct {
+		VersionID string `bun:"version_id"`
+		ContentID *int64 `bun:"content_id"`
+		Size      int64  `bun:"size"`
+		HasInline bool   `bun:"has_inline"`
+	}
+	if err := db.NewRaw(`SELECT version_id, content_id, size, inline_data IS NOT NULL AS has_inline
+		FROM object_versions ORDER BY version_id`).Scan(ctx, &versions); err != nil {
+		t.Fatalf("read versions after migration: %v", err)
+	}
+	if len(versions) != 2 {
+		t.Fatalf("versions after migration = %d, want 2", len(versions))
+	}
+	data, marker := versions[0], versions[1]
+	if data.VersionID != "v-data" || data.ContentID == nil || *data.ContentID != contentID || data.Size != 1 || data.HasInline {
+		t.Fatalf("data version after migration = %+v", data)
+	}
+	if marker.VersionID != "v-marker" || marker.ContentID != nil || marker.Size != 0 || marker.HasInline {
+		t.Fatalf("delete marker after migration = %+v", marker)
+	}
+}
+
 // A partial baseline with an empty marker is refused unchanged, both before
 // startup migrates and by the baseline itself, so migration execution cannot alter it.
 func TestPartialBaselineWithEmptyMarkerIsRefusedUnchanged(t *testing.T) {

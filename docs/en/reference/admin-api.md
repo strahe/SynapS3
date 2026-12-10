@@ -109,7 +109,7 @@ Request:
 }
 ```
 
-Use `current_version_id` from the version list as `expected_current_version_id`. On success, the response contains `key`, `source_version_id`, and the new `version_id`; earlier versions and delete markers are unchanged. The restore runs synchronously for up to one hour and needs cache space for the new version.
+Use `current_version_id` from the version list as `expected_current_version_id`. On success, the response contains `key`, `source_version_id`, and the new `version_id`; earlier versions and delete markers are unchanged. The restore runs synchronously for up to one hour. Restoring a version of at least 127 bytes needs cache space for the new version.
 
 | Status | Cause |
 | --- | --- |

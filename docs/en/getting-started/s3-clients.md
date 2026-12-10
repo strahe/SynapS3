@@ -26,7 +26,7 @@ The CLI needs the Admin password; see [Admin Commands](../reference/cli.md#admin
 
 Bucket names are written to Filecoin data set metadata, which is public on-chain. Do not put sensitive information in bucket names.
 
-Objects must be 127 to 1,065,353,216 bytes. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits. The examples upload this test file:
+Objects can be at most 1,065,353,216 bytes. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits. The examples upload this test file, padded to 128 characters so that it is stored on Filecoin:
 
 ```bash
 printf '%*s\n' 128 'hello synaps3' > hello.txt
@@ -97,5 +97,5 @@ mc cat synaps3/demo/hello.txt
 | `AccessDenied` | Check the access key and secret key. Creating a bucket needs the `userplus` or `admin` role. |
 | The client uses virtual-hosted bucket URLs | Enable path-style addressing. |
 | `503 SlowDown` | Read the error message and see [S3 Requests Return SlowDown](../operations/troubleshooting.md#s3-requests-return-slowdown). |
-| Object size is rejected | Keep the object between 127 and 1,065,353,216 bytes. |
+| Object size is rejected | Keep the object at or below 1,065,353,216 bytes. |
 | The upload succeeds but Filecoin storage is pending | Check the dashboard **Tasks** page or `synaps3 admin task list --status pending`. |
