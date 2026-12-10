@@ -1,0 +1,50 @@
+name: GHCR Cleanup
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: List the versions that would be deleted without deleting them
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-image:
+    name: Delete PR image
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Delete pull request image
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+        with:
+          package: synaps3
+          delete-tags: pr-${{ github.event.pull_request.number }}
+
+  untagged:
+    name: untagged versions
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    concurrency:
+      group: ghcr-cleanup-untagged
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Delete untagged versions
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+        with:
+          package: synaps3
+          delete-untagged: true
+          older-than: 1 day
+          dry-run: ${{ inputs.dry-run }}

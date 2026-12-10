@@ -23,8 +23,39 @@ env:
   DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
 jobs:
+  image:
+    name: PR image
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ vars.RUNS_ON_AMD64 || vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      outcome: ${{ steps.image.outcome }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Select image checks
+        id: plan
+        uses: ./.github/actions/ci-plan
+
+      - name: Build PR image
+        id: image
+        if: steps.plan.outputs.docker_image == 'true'
+        uses: ./.github/actions/docker-image
+        with:
+          arch: amd64
+          read-only-go-cache: 'true'
+          push-tags: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
+
   package:
-    name: image, docs, and deployment
+    name: docs and deployment
+    needs: image
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.RUNS_ON_AMD64 || vars.RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 20
     outputs:
@@ -41,14 +72,6 @@ jobs:
       - name: Select package checks
         id: plan
         uses: ./.github/actions/ci-plan
-
-      - name: Build PR image
-        id: image
-        if: ${{ !cancelled() && steps.plan.outputs.docker_image == 'true' && github.event_name == 'pull_request' }}
-        uses: ./.github/actions/docker-image
-        with:
-          arch: amd64
-          read-only-go-cache: 'true'
 
       - name: Build documentation
         id: docs
@@ -85,5 +108,5 @@ jobs:
         env:
           CI_PLAN: ${{ steps.plan.outputs.plan }}
           CI_CHECKS: >-
-            {"docker_image":"${{ steps.image.outcome }}","docs":"${{ steps.docs.outcome }}","docker_entrypoint":"${{ steps.entrypoint.outcome }}","docker_deployment":"${{ steps.deployment.outcome }}"}
+            {"docker_image":"${{ needs.image.outputs.outcome || 'skipped' }}","docs":"${{ steps.docs.outcome }}","docker_entrypoint":"${{ steps.entrypoint.outcome }}","docker_deployment":"${{ steps.deployment.outcome }}"}
         run: python3 scripts/ci_plan.py record --worker package
