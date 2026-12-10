@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   pr-image:
-    name: PR image
+    name: Delete PR image
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 10
