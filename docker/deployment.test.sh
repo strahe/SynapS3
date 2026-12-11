@@ -296,7 +296,7 @@ test_init_image_tag() {
     no_git_dir=$(new_case_dir)
     copy_deployment_files "$no_git_dir"
     rm -rf "$no_git_dir/.git"
-    if make --no-print-directory -C "$no_git_dir" docker-init $release_arg >"$out_file" 2>"$err_file"; then
+    if LC_ALL=C make --no-print-directory -C "$no_git_dir" docker-init $release_arg >"$out_file" 2>"$err_file"; then
       fail "docker-init accepted a directory that is not a git checkout"
     fi
     assert_contains "$err_file" "not a git repository"
@@ -432,7 +432,7 @@ test_make_lifecycle_contract() {
         DOCKER_COMPOSE="$bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
       fail "docker-up accepted SYNAPS3_IMAGE_TAG=$raw_tag"
     fi
-    assert_contains "$error_log" "must be an unquoted image tag"
+    assert_contains "$error_log" "must be written as SYNAPS3_IMAGE_TAG=<tag> with an unquoted image tag"
     [ ! -s "$compose_log" ] || fail "docker-up invoked Compose for SYNAPS3_IMAGE_TAG=$raw_tag"
   done
   grep -v '^SYNAPS3_IMAGE_TAG=' "$case_dir/.env" >"$case_dir/.env.next"
@@ -445,6 +445,18 @@ test_make_lifecycle_contract() {
   fi
   assert_contains "$error_log" "exactly one SYNAPS3_IMAGE_TAG entry"
   printf '%s\n' 'SYNAPS3_IMAGE_TAG=v1.0.0' >>"$case_dir/.env"
+  cp "$case_dir/.env" "$case_dir/.env.valid"
+  for duplicate in 'export SYNAPS3_IMAGE_TAG=v1.1.0' 'SYNAPS3_IMAGE_TAG = v1.1.0'; do
+    printf '%s\n' "$duplicate" >>"$case_dir/.env"
+    if SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
+      make --no-print-directory -C "$case_dir" docker-up \
+        DOCKER_COMPOSE="$bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
+      fail "docker-up accepted a second SYNAPS3_IMAGE_TAG entry: $duplicate"
+    fi
+    assert_contains "$error_log" "exactly one SYNAPS3_IMAGE_TAG entry"
+    cat "$case_dir/.env.valid" >"$case_dir/.env"
+  done
+  rm -f "$case_dir/.env.valid"
 
   SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
     make --no-print-directory -C "$case_dir" docker-up \

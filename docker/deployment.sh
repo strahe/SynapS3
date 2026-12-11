@@ -73,7 +73,7 @@ checkout_release_tags() {
 require_release_checkout() {
   require_git_checkout
   if ! checkout_release_tags | grep -Fqx -- "$1"; then
-    echo "This checkout is not at release $1. Run git checkout $1, or set SYNAPS3_IMAGE_TAG to the release this checkout is at." >&2
+    echo "This checkout is not at release $1. Run git fetch --depth 1 origin tag $1 && git checkout $1, or set SYNAPS3_IMAGE_TAG to the release this checkout is at." >&2
     exit 1
   fi
 }
@@ -282,14 +282,14 @@ check_deployment() {
   fi
   compose_files=$(sed -n 's/^COMPOSE_FILE=//p' "$ENV_FILE" | tr -d '\r')
 
-  image_tag_count=$(grep -c '^SYNAPS3_IMAGE_TAG=' "$ENV_FILE" || true)
+  image_tag_count=$(grep -Ec '^[[:space:]]*(export[[:space:]]+)?SYNAPS3_IMAGE_TAG[[:space:]]*[=:]' "$ENV_FILE" || true)
   if [ "$image_tag_count" -ne 1 ]; then
     echo "$ENV_FILE must contain exactly one SYNAPS3_IMAGE_TAG entry, such as SYNAPS3_IMAGE_TAG=v1.0.0 for the release this checkout is at." >&2
     exit 1
   fi
   image_tag=$(sed -n 's/^SYNAPS3_IMAGE_TAG=//p' "$ENV_FILE" | tr -d '\r')
   if ! valid_image_tag "$image_tag"; then
-    echo "SYNAPS3_IMAGE_TAG in $ENV_FILE must be an unquoted image tag such as v1.0.0, without spaces or comments." >&2
+    echo "SYNAPS3_IMAGE_TAG in $ENV_FILE must be written as SYNAPS3_IMAGE_TAG=<tag> with an unquoted image tag such as v1.0.0, without spaces or comments." >&2
     exit 1
   fi
   case ":$compose_files:" in
