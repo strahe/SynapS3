@@ -1,8 +1,14 @@
 services:
   synaps3:
-    image: ghcr.io/strahe/synaps3:edge
+    image: ghcr.io/strahe/synaps3:${SYNAPS3_IMAGE_TAG:?Set SYNAPS3_IMAGE_TAG in .env to the release tag you checked out, such as v1.0.0}
     restart: unless-stopped
+    stop_grace_period: 30s
     network_mode: host
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "5"
     env_file:
       - path: .env
         required: false

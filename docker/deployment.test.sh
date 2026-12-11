@@ -4,7 +4,7 @@ set -eu
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/synaps3-deployment-test.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT HUP INT TERM
-unset ADMIN_DOMAIN COMPOSE_FILE IMAGE_SOURCE SYNAPS3_CONFIG DATABASE_SOURCE POSTGRES_APP_PASSWORD POSTGRES_PORT
+unset ADMIN_DOMAIN COMPOSE_FILE IMAGE_SOURCE SYNAPS3_CONFIG DATABASE_SOURCE POSTGRES_APP_PASSWORD POSTGRES_PORT SYNAPS3_IMAGE_TAG
 
 fail() {
   echo "FAIL: $*" >&2
@@ -41,6 +41,27 @@ new_case_dir() {
   mktemp -d "$TEST_ROOT/case.XXXXXX"
 }
 
+test_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=test -c user.email=test@example.invalid "$@"
+}
+
+tag_checkout() {
+  target=$1
+  shift
+  test_git -C "$target" init -q -b main
+  test_git -C "$target" add -A
+  test_git -C "$target" commit -q -m deployment
+  for tag in "$@"; do
+    test_git -C "$target" tag "$tag"
+  done
+}
+
+set_image_tag() {
+  sed "s/^SYNAPS3_IMAGE_TAG=.*/SYNAPS3_IMAGE_TAG=$2/" "$1/.env" >"$1/.env.next"
+  cat "$1/.env.next" >"$1/.env"
+  rm -f "$1/.env.next"
+}
+
 copy_deployment_files() {
   target=$1
   mkdir -p "$target/docker"
@@ -53,6 +74,7 @@ copy_deployment_files() {
     "$ROOT_DIR/compose.postgres.yaml" \
     "$target/"
   cp "$ROOT_DIR/docker/Caddyfile" "$ROOT_DIR/docker/deployment.sh" "$ROOT_DIR/docker/postgres-init.sql" "$target/docker/"
+  tag_checkout "$target" v1.0.0
 }
 
 install_fake_tools() {
@@ -150,6 +172,8 @@ test_init_contract() {
   assert_contains "$out_file" "Admin remains local at http://127.0.0.1:9090/"
   assert_contains "$out_file" "Managed PostgreSQL will listen on 127.0.0.1:15432"
   assert_contains "$out_file" "set SYNAPS3_FILECOIN_PRIVATE_KEY in .env"
+  assert_contains "$case_dir/.env" "SYNAPS3_IMAGE_TAG=v1.0.0"
+  assert_contains "$out_file" "ghcr.io/strahe/synaps3:v1.0.0"
 
   printf '%s\n' 'SYNAPS3_FILECOIN_PRIVATE_KEY=preserve-this-value' >>"$case_dir/.env"
   if make --no-print-directory -C "$case_dir" docker-init ADMIN_DOMAIN=other.example.test >"$out_file" 2>"$err_file"; then
@@ -183,6 +207,7 @@ test_init_contract() {
   copy_deployment_files "$local_dir"
   make --no-print-directory -C "$local_dir" docker-init IMAGE_SOURCE=local ADMIN_DOMAIN=admin.example.test >"$out_file"
   assert_contains "$local_dir/.env" "COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.local.yaml:compose.admin-https.yaml"
+  assert_contains "$local_dir/.env" "SYNAPS3_IMAGE_TAG=local"
 
   external_dir=$(new_case_dir)
   copy_deployment_files "$external_dir"
@@ -252,6 +277,82 @@ EOF
   done
 }
 
+test_init_image_tag() {
+  out_file="$TEST_ROOT/image-tag-output.log"
+  err_file="$TEST_ROOT/image-tag-error.log"
+
+  untagged_dir=$(new_case_dir)
+  copy_deployment_files "$untagged_dir"
+  test_git -C "$untagged_dir" tag -d v1.0.0 >/dev/null
+  if make --no-print-directory -C "$untagged_dir" docker-init >"$out_file" 2>"$err_file"; then
+    fail "docker-init accepted a checkout without a release tag"
+  fi
+  assert_contains "$err_file" "This checkout is not at a release tag"
+  [ ! -e "$untagged_dir/.env" ] && [ ! -e "$untagged_dir/.postgres-admin-password" ] || fail "docker-init without a release tag left deployment files"
+  make --no-print-directory -C "$untagged_dir" docker-init SYNAPS3_IMAGE_TAG=edge >"$out_file"
+  assert_contains "$untagged_dir/.env" "SYNAPS3_IMAGE_TAG=edge"
+
+  for release_arg in '' SYNAPS3_IMAGE_TAG=v1.0.0; do
+    no_git_dir=$(new_case_dir)
+    copy_deployment_files "$no_git_dir"
+    rm -rf "$no_git_dir/.git"
+    if make --no-print-directory -C "$no_git_dir" docker-init $release_arg >"$out_file" 2>"$err_file"; then
+      fail "docker-init accepted a directory that is not a git checkout"
+    fi
+    assert_contains "$err_file" "not a git repository"
+    assert_contains "$err_file" "must run from the root of a git checkout of a release. Clone one with: git clone --depth 1 --branch"
+    [ ! -e "$no_git_dir/.env" ] || fail "docker-init outside a git checkout created .env"
+  done
+
+  outer_dir=$(new_case_dir)
+  nested_dir="$outer_dir/synaps3"
+  mkdir "$nested_dir"
+  copy_deployment_files "$nested_dir"
+  rm -rf "$nested_dir/.git"
+  tag_checkout "$outer_dir" v2.3.0
+  if make --no-print-directory -C "$nested_dir" docker-init >"$out_file" 2>"$err_file"; then
+    fail "docker-init used the release tag of an enclosing repository"
+  fi
+  assert_contains "$err_file" "must run from the root of a git checkout"
+  [ ! -e "$nested_dir/.env" ] || fail "docker-init inside another repository created .env"
+
+  several_dir=$(new_case_dir)
+  copy_deployment_files "$several_dir"
+  test_git -C "$several_dir" tag v1.0.0-rc.1
+  if make --no-print-directory -C "$several_dir" docker-init >"$out_file" 2>"$err_file"; then
+    fail "docker-init chose one of several release tags"
+  fi
+  assert_contains "$err_file" "several release tags"
+  [ ! -e "$several_dir/.env" ] || fail "docker-init with several release tags created .env"
+  make --no-print-directory -C "$several_dir" docker-init SYNAPS3_IMAGE_TAG=v1.0.0 >"$out_file"
+  assert_contains "$several_dir/.env" "SYNAPS3_IMAGE_TAG=v1.0.0"
+
+  other_release_dir=$(new_case_dir)
+  copy_deployment_files "$other_release_dir"
+  if make --no-print-directory -C "$other_release_dir" docker-init SYNAPS3_IMAGE_TAG=v1.1.0 >"$out_file" 2>"$err_file"; then
+    fail "docker-init accepted a release other than the checkout"
+  fi
+  assert_contains "$err_file" "This checkout is not at release v1.1.0"
+  [ ! -e "$other_release_dir/.env" ] || fail "docker-init for another release created .env"
+
+  for invalid in 'v1.0.0 extra' '-edge' "$(printf 'edge\nCOMPOSE_FILE=override.yaml')"; do
+    invalid_dir=$(new_case_dir)
+    copy_deployment_files "$invalid_dir"
+    if SYNAPS3_IMAGE_TAG="$invalid" make --no-print-directory -C "$invalid_dir" docker-init >"$out_file" 2>"$err_file"; then
+      fail "docker-init accepted SYNAPS3_IMAGE_TAG=$invalid"
+    fi
+    assert_contains "$err_file" "SYNAPS3_IMAGE_TAG must be an image tag"
+    [ ! -e "$invalid_dir/.env" ] || fail "docker-init with SYNAPS3_IMAGE_TAG=$invalid created .env"
+  done
+
+  local_dir=$(new_case_dir)
+  copy_deployment_files "$local_dir"
+  if make --no-print-directory -C "$local_dir" docker-init IMAGE_SOURCE=local SYNAPS3_IMAGE_TAG=v1.0.0 >"$out_file" 2>"$err_file"; then
+    fail "docker-init accepted SYNAPS3_IMAGE_TAG for a local image"
+  fi
+  assert_contains "$err_file" "applies only to the published image"
+}
+
 test_make_lifecycle_contract() {
   uninitialized_dir=$(new_case_dir)
   copy_deployment_files "$uninitialized_dir"
@@ -287,14 +388,14 @@ test_make_lifecycle_contract() {
   assert_contains "$error_log" ".env permissions are 644"
   chmod 600 "$case_dir/.env"
 
-  for deployment_override in ADMIN_DOMAIN COMPOSE_FILE POSTGRES_APP_PASSWORD POSTGRES_PORT; do
+  for deployment_override in ADMIN_DOMAIN COMPOSE_FILE POSTGRES_APP_PASSWORD POSTGRES_PORT SYNAPS3_IMAGE_TAG; do
     : >"$compose_log"
     if env "$deployment_override=override.example.test" SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
       make --no-print-directory -C "$case_dir" docker-up \
         DOCKER_COMPOSE="$bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
       fail "docker-up accepted the $deployment_override override"
     fi
-    assert_contains "$error_log" "reads ADMIN_DOMAIN, COMPOSE_FILE, POSTGRES_APP_PASSWORD, and POSTGRES_PORT from .env"
+    assert_contains "$error_log" "reads ADMIN_DOMAIN, COMPOSE_FILE, POSTGRES_APP_PASSWORD, POSTGRES_PORT, and SYNAPS3_IMAGE_TAG from .env"
     [ ! -s "$compose_log" ] || fail "docker-up invoked Compose after rejecting the $deployment_override override"
   done
 
@@ -314,6 +415,36 @@ test_make_lifecycle_contract() {
   fi
   assert_contains "$error_log" ".postgres-admin-password not found"
   mv "$case_dir/password.moved" "$case_dir/.postgres-admin-password"
+
+  set_image_tag "$case_dir" v1.1.0
+  : >"$compose_log"
+  if SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
+    make --no-print-directory -C "$case_dir" docker-up \
+      DOCKER_COMPOSE="$bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
+    fail "docker-up accepted an image tag from another release"
+  fi
+  assert_contains "$error_log" "This checkout is not at release v1.1.0"
+  [ ! -s "$compose_log" ] || fail "docker-up invoked Compose for an image tag from another release"
+  for raw_tag in '"v1.1.0"' "'v1.1.0'" ' v1.1.0' 'v1.0.0 # note'; do
+    set_image_tag "$case_dir" "$raw_tag"
+    if SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
+      make --no-print-directory -C "$case_dir" docker-up \
+        DOCKER_COMPOSE="$bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
+      fail "docker-up accepted SYNAPS3_IMAGE_TAG=$raw_tag"
+    fi
+    assert_contains "$error_log" "must be an unquoted image tag"
+    [ ! -s "$compose_log" ] || fail "docker-up invoked Compose for SYNAPS3_IMAGE_TAG=$raw_tag"
+  done
+  grep -v '^SYNAPS3_IMAGE_TAG=' "$case_dir/.env" >"$case_dir/.env.next"
+  cat "$case_dir/.env.next" >"$case_dir/.env"
+  rm -f "$case_dir/.env.next"
+  if SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
+    make --no-print-directory -C "$case_dir" docker-up \
+      DOCKER_COMPOSE="$bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
+    fail "docker-up started without SYNAPS3_IMAGE_TAG"
+  fi
+  assert_contains "$error_log" "exactly one SYNAPS3_IMAGE_TAG entry"
+  printf '%s\n' 'SYNAPS3_IMAGE_TAG=v1.0.0' >>"$case_dir/.env"
 
   SYNAPS3_TEST_COMPOSE_LOG="$compose_log" \
     make --no-print-directory -C "$case_dir" docker-up \
@@ -371,6 +502,29 @@ test_make_lifecycle_contract() {
     make --no-print-directory -C "$local_dir" docker-up \
       DOCKER_COMPOSE="$local_bin_dir/docker-compose" >"$output_log"
   assert_contains "$local_compose_log" "up -d --build --remove-orphans --wait"
+
+  edge_dir=$(new_case_dir)
+  copy_deployment_files "$edge_dir"
+  test_git -C "$edge_dir" tag -d v1.0.0 >/dev/null
+  make --no-print-directory -C "$edge_dir" docker-init SYNAPS3_IMAGE_TAG=edge >/dev/null
+  edge_bin_dir=$(install_fake_tools "$edge_dir")
+  edge_compose_log="$edge_dir/compose.log"
+  : >"$edge_compose_log"
+  SYNAPS3_TEST_COMPOSE_LOG="$edge_compose_log" \
+    make --no-print-directory -C "$edge_dir" docker-up \
+      DOCKER_COMPOSE="$edge_bin_dir/docker-compose" >"$output_log"
+  assert_contains "$edge_compose_log" "up -d --remove-orphans --wait"
+
+  rm -rf "$edge_dir/.git"
+  set_image_tag "$edge_dir" v1.0.0
+  : >"$edge_compose_log"
+  if SYNAPS3_TEST_COMPOSE_LOG="$edge_compose_log" \
+    make --no-print-directory -C "$edge_dir" docker-up \
+      DOCKER_COMPOSE="$edge_bin_dir/docker-compose" >"$output_log" 2>"$error_log"; then
+    fail "docker-up checked a release outside a git checkout"
+  fi
+  assert_contains "$error_log" "must run from the root of a git checkout"
+  [ ! -s "$edge_compose_log" ] || fail "docker-up invoked Compose outside a git checkout"
 }
 
 test_verify_contract() {
@@ -437,6 +591,10 @@ test_compose_and_caddy_config() {
   (cd "$case_dir" && sh docker/deployment.sh check >/dev/null)
 
   docker compose --project-directory "$case_dir" config >"$case_dir/rendered.yaml"
+  assert_contains "$case_dir/rendered.yaml" "image: ghcr.io/strahe/synaps3:v1.0.0"
+  assert_contains "$case_dir/rendered.yaml" "max-size: 50m"
+  assert_contains "$case_dir/rendered.yaml" 'max-file: "5"'
+  assert_contains "$case_dir/rendered.yaml" "stop_grace_period: 30s"
   assert_not_contains "$case_dir/rendered.yaml" "image: caddy:2.11.4-alpine"
   assert_contains "$case_dir/rendered.yaml" "image: postgres:18"
   assert_contains "$case_dir/rendered.yaml" "host_ip: 127.0.0.1"
@@ -455,6 +613,12 @@ test_compose_and_caddy_config() {
     fail "Compose accepted a managed database without POSTGRES_APP_PASSWORD"
   fi
   assert_contains "$case_dir/error.log" "Set POSTGRES_APP_PASSWORD in .env"
+
+  sed '/^SYNAPS3_IMAGE_TAG=/d' "$case_dir/.env" >"$case_dir/.env.invalid"
+  if docker compose --project-directory "$case_dir" --env-file "$case_dir/.env.invalid" config --quiet 2>"$case_dir/error.log"; then
+    fail "Compose accepted a deployment without SYNAPS3_IMAGE_TAG"
+  fi
+  assert_contains "$case_dir/error.log" "Set SYNAPS3_IMAGE_TAG in .env"
 
   external_dir=$(new_case_dir)
   copy_deployment_files "$external_dir"
@@ -501,6 +665,7 @@ test_compose_and_caddy_config() {
 }
 
 test_init_contract
+test_init_image_tag
 test_make_lifecycle_contract
 test_verify_contract
 test_compose_and_caddy_config

@@ -16,8 +16,10 @@ Docker 部署通过 Docker Compose 运行 SynapS3，默认同时运行 PostgreSQ
 
 ## 初始化部署
 
+克隆要运行的发布版本，把 `vX.Y.Z` 换成 [Releases](https://github.com/strahe/SynapS3/releases) 页面上的最新版本：
+
 ```bash
-git clone --depth 1 https://github.com/strahe/SynapS3.git
+git clone --depth 1 --branch vX.Y.Z https://github.com/strahe/SynapS3.git
 cd SynapS3
 ```
 
@@ -31,6 +33,8 @@ cd SynapS3
 | 从当前代码构建 | 公网 HTTPS | `make docker-init IMAGE_SOURCE=local ADMIN_DOMAIN=admin.example.com` |
 
 `docker-init` 创建权限为 `0600` 的 `.env` 和 `.postgres-admin-password`，任一文件已存在时拒绝覆盖。它会生成两个 PostgreSQL 密码：`synaps3` 应用角色的密码写入 `.env`，管理员密码写入 `.postgres-admin-password`。`synaps3` 角色拥有数据库，但不是超级用户。
+
+`docker-init` 把检出代码所在的发布标签以 `SYNAPS3_IMAGE_TAG` 写入 `.env`，部署运行该版本的镜像。`SYNAPS3_IMAGE_TAG` 与检出代码不是同一个发布版本时，`make docker-up` 拒绝启动。要运行未发布的 `main` 分支，克隆 `main` 并在命令中加上 `SYNAPS3_IMAGE_TAG=edge`。运行过 `edge` 后，部署只能换到包含 `edge` 所执行数据库迁移的发布版本，更早的版本会拒绝启动。
 
 托管的 PostgreSQL 监听 `127.0.0.1:15432`。要换端口，在命令中加上 `POSTGRES_PORT=<port>`。
 
@@ -171,7 +175,7 @@ make docker-logs DOCKER_SERVICE=caddy
      sh -c 'cd /backup && tar tzf synaps3-data.tgz >/dev/null && sha256sum synaps3-db.dump synaps3-data.tgz > synaps3-backup.sha256 && sha256sum -c synaps3-backup.sha256'
    ```
 
-3. 把 `.env` 和 `.postgres-admin-password` 与备份放在一起。
+3. 把 `.env` 和 `.postgres-admin-password` 与备份放在一起。`.env` 中的 `SYNAPS3_IMAGE_TAG` 是发布标签时，它就是写入这份备份的版本；`edge` 和 `local` 不记录版本。
 4. 重启并验证：
 
    ```bash
@@ -181,7 +185,7 @@ make docker-logs DOCKER_SERVICE=caddy
 
 使用 `DATABASE_SOURCE=external` 时，用该数据库服务器自己的工具备份；上面的 `pg_dump` 命令只适用于托管数据库。Caddy 卷不属于恢复点，但应保留，以免重新签发证书。
 
-恢复时，从备份的 `.env`、`.postgres-admin-password` 和空卷开始，先恢复数据库，再恢复运行数据：
+恢复时，从备份的 `.env`、`.postgres-admin-password` 和空卷开始；其中的 `SYNAPS3_IMAGE_TAG` 是发布标签时，先检出该发布版本。先恢复数据库，再恢复运行数据：
 
 ```bash
 docker compose up -d --wait postgres
@@ -199,13 +203,19 @@ make docker-verify
 
 ## 升级
 
-先完成备份。使用已发布镜像的部署运行：
+先完成备份，再检出新的发布版本：
 
 ```bash
-git pull --ff-only
+git fetch --depth 1 origin tag vX.Y.Z
+git checkout vX.Y.Z
+```
+
+把 `.env` 中的 `SYNAPS3_IMAGE_TAG` 改成同一个标签（没有这一行就加上），然后重启：
+
+```bash
 docker compose pull
 make docker-up
 make docker-verify
 ```
 
-从当前代码构建镜像的部署跳过 `docker compose pull`，`make docker-up` 会重新构建镜像。已发布镜像使用可移动的 `edge` 标签，升级没有自动回滚。恢复正常流量前，完成[生产环境检查清单](../operations/production-checklist.md)。
+从当前代码构建镜像的部署把 `SYNAPS3_IMAGE_TAG` 设为 `local`，跳过 `docker compose pull`，`make docker-up` 会重新构建镜像。升级没有自动回滚。恢复正常流量前，完成[生产环境检查清单](../operations/production-checklist.md)。

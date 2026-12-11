@@ -9,7 +9,7 @@ description: 构建 SynapS3 二进制，准备 PostgreSQL 和钱包，并启动�
 
 ## 前置条件
 
-- Go 1.27.2 或更高版本。
+- Go 1.27.5 或更高版本。
 - `make`。
 - 用于 cgo 的 C 工具链，例如 `gcc` 或 `clang`。
 - Node.js 22.12 或更高版本，以及 pnpm 12。
