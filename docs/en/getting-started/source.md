@@ -9,7 +9,7 @@ This page builds the `synaps3` binary and runs it directly. For containers, see 
 
 ## Prerequisites
 
-- Go 1.27.2 or later.
+- Go 1.27.5 or later.
 - `make`.
 - A C toolchain for cgo, such as `gcc` or `clang`.
 - Node.js 22.12 or later and pnpm 12.

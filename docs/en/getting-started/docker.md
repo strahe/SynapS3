@@ -16,8 +16,10 @@ The Docker deployment runs SynapS3 and, by default, PostgreSQL 18 with Docker Co
 
 ## Initialize the Deployment
 
+Clone the release to run, replacing `vX.Y.Z` with the latest version on the [Releases](https://github.com/strahe/SynapS3/releases) page:
+
 ```bash
-git clone --depth 1 https://github.com/strahe/SynapS3.git
+git clone --depth 1 --branch vX.Y.Z https://github.com/strahe/SynapS3.git
 cd SynapS3
 ```
 
@@ -31,6 +33,8 @@ Choose an initialization command:
 | Built from this checkout | Public HTTPS | `make docker-init IMAGE_SOURCE=local ADMIN_DOMAIN=admin.example.com` |
 
 `docker-init` creates `.env` and `.postgres-admin-password` with mode `0600` and refuses to overwrite either file. It generates both PostgreSQL passwords: the `synaps3` application role password goes to `.env`, and the administrator password goes to `.postgres-admin-password`. The `synaps3` role owns the database but is not a superuser.
+
+`docker-init` writes the checkout's release tag to `.env` as `SYNAPS3_IMAGE_TAG`, and the deployment runs that image. `make docker-up` refuses to start when `SYNAPS3_IMAGE_TAG` names a release other than the checkout's. To run the unreleased `main` branch, clone `main` and add `SYNAPS3_IMAGE_TAG=edge` to the command. After running `edge`, the deployment can move only to a release that includes the database migrations `edge` applied; earlier releases refuse to start.
 
 The managed PostgreSQL listens on `127.0.0.1:15432`. Add `POSTGRES_PORT=<port>` to the command to use another port.
 
@@ -171,7 +175,7 @@ Caddy keeps retrying after you fix the cause. Do not delete `synaps3-caddy-data`
      sh -c 'cd /backup && tar tzf synaps3-data.tgz >/dev/null && sha256sum synaps3-db.dump synaps3-data.tgz > synaps3-backup.sha256 && sha256sum -c synaps3-backup.sha256'
    ```
 
-3. Keep `.env` and `.postgres-admin-password` with the backup.
+3. Keep `.env` and `.postgres-admin-password` with the backup. When `SYNAPS3_IMAGE_TAG` in `.env` is a release tag, it is the version that wrote the backup; `edge` and `local` do not record a version.
 4. Restart and verify:
 
    ```bash
@@ -181,7 +185,7 @@ Caddy keeps retrying after you fix the cause. Do not delete `synaps3-caddy-data`
 
 With `DATABASE_SOURCE=external`, back up the database with that server's own tools; the `pg_dump` command above covers only the managed database. The Caddy volumes are not part of the recovery point; keep them to avoid reissuing certificates.
 
-To restore, start from the backed-up `.env` and `.postgres-admin-password` and empty volumes. Restore the database before the runtime data:
+To restore, start from the backed-up `.env` and `.postgres-admin-password` and empty volumes; when its `SYNAPS3_IMAGE_TAG` is a release tag, check out that release first. Restore the database before the runtime data:
 
 ```bash
 docker compose up -d --wait postgres
@@ -199,13 +203,19 @@ See [Runtime Data](../configuration/runtime-data.md) for the consistency rules.
 
 ## Upgrade
 
-Back up first, then for a published-image deployment:
+Back up first, then check out the new release:
 
 ```bash
-git pull --ff-only
+git fetch --depth 1 origin tag vX.Y.Z
+git checkout vX.Y.Z
+```
+
+Set `SYNAPS3_IMAGE_TAG` in `.env` to the same tag, adding the line if it is missing, then restart:
+
+```bash
 docker compose pull
 make docker-up
 make docker-verify
 ```
 
-For a deployment built from the checkout, skip `docker compose pull`; `make docker-up` rebuilds the image. The published image uses the movable `edge` tag, and the upgrade has no automatic rollback. Complete the [Production Checklist](../operations/production-checklist.md) before restoring normal traffic.
+For a deployment built from the checkout, set `SYNAPS3_IMAGE_TAG=local` and skip `docker compose pull`; `make docker-up` rebuilds the image. The upgrade has no automatic rollback. Complete the [Production Checklist](../operations/production-checklist.md) before restoring normal traffic.

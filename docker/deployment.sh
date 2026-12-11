@@ -40,6 +40,44 @@ valid_port() {
   [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]
 }
 
+valid_image_tag() {
+  case "$1" in
+    '' | [.-]* | *[!A-Za-z0-9_.-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 128 ]
+}
+
+release_tag() {
+  case "$1" in
+    v[0-9]*.[0-9]*.[0-9]*) return 0 ;;
+  esac
+  return 1
+}
+
+require_git_checkout() {
+  toplevel=$(git rev-parse --show-toplevel) || toplevel=
+  if [ "$toplevel" != "$(pwd -P)" ]; then
+    echo "SynapS3 must run from the root of a git checkout of a release. Clone one with: git clone --depth 1 --branch vX.Y.Z https://github.com/strahe/SynapS3.git" >&2
+    exit 1
+  fi
+}
+
+checkout_release_tags() {
+  git tag --points-at HEAD 2>/dev/null | while IFS= read -r tag; do
+    if release_tag "$tag"; then
+      printf '%s\n' "$tag"
+    fi
+  done
+}
+
+require_release_checkout() {
+  require_git_checkout
+  if ! checkout_release_tags | grep -Fqx -- "$1"; then
+    echo "This checkout is not at release $1. Run git fetch --depth 1 origin tag $1 && git checkout $1, or set SYNAPS3_IMAGE_TAG to the release this checkout is at." >&2
+    exit 1
+  fi
+}
+
 random_secret() {
   secret=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
   [ "${#secret}" -eq 48 ] || {
@@ -83,6 +121,7 @@ write_deployment_files() {
   {
     printf '# Docker deployment selection. Managed by make docker-init.\n'
     printf 'COMPOSE_FILE=%s\n' "$compose_files"
+    printf 'SYNAPS3_IMAGE_TAG=%s\n' "$image_tag"
     if [ -n "$domain" ]; then
       printf 'ADMIN_DOMAIN=%s\n' "$domain"
     fi
@@ -140,7 +179,8 @@ init_deployment() {
   if [ "$database_source" = managed ]; then
     compose_files=$compose_files:compose.postgres.yaml
   fi
-  case "${IMAGE_SOURCE:-published}" in
+  image_source=${IMAGE_SOURCE:-published}
+  case "$image_source" in
     published) ;;
     local) compose_files=$compose_files:compose.local.yaml ;;
     *)
@@ -152,12 +192,47 @@ init_deployment() {
     compose_files=$compose_files:compose.admin-https.yaml
   fi
 
+  if [ "$image_source" = local ]; then
+    if [ -n "${SYNAPS3_IMAGE_TAG:-}" ]; then
+      echo "SYNAPS3_IMAGE_TAG applies only to the published image; IMAGE_SOURCE=local builds the image from this checkout." >&2
+      exit 1
+    fi
+    image_tag=local
+  elif [ -n "${SYNAPS3_IMAGE_TAG:-}" ]; then
+    image_tag=$SYNAPS3_IMAGE_TAG
+    if ! valid_image_tag "$image_tag"; then
+      echo "SYNAPS3_IMAGE_TAG must be an image tag such as v1.0.0 or edge." >&2
+      exit 1
+    fi
+    if release_tag "$image_tag"; then
+      require_release_checkout "$image_tag"
+    fi
+  else
+    require_git_checkout
+    release_tags=$(checkout_release_tags)
+    release_tag_count=$(printf '%s' "$release_tags" | grep -c . || true)
+    if [ "$release_tag_count" -eq 0 ]; then
+      echo "This checkout is not at a release tag. Check out a release, such as git checkout v1.0.0, or run make docker-init SYNAPS3_IMAGE_TAG=edge to follow the unreleased main branch." >&2
+      exit 1
+    fi
+    if [ "$release_tag_count" -gt 1 ]; then
+      echo "This checkout has several release tags: $(printf '%s' "$release_tags" | tr '\n' ' '). Choose one with make docker-init SYNAPS3_IMAGE_TAG=<tag>." >&2
+      exit 1
+    fi
+    image_tag=$release_tags
+  fi
+
   write_deployment_files
 
   if [ -n "$domain" ]; then
     echo "Created $ENV_FILE. Admin HTTPS will use https://$domain/."
   else
     echo "Created $ENV_FILE. Admin remains local at http://127.0.0.1:9090/."
+  fi
+  if [ "$image_source" = local ]; then
+    echo "The image will be built from this checkout."
+  else
+    echo "The deployment will use ghcr.io/strahe/synaps3:$image_tag."
   fi
   if [ "$database_source" = managed ]; then
     echo "Managed PostgreSQL will listen on 127.0.0.1:$postgres_port; its administrator password is in $POSTGRES_ADMIN_PASSWORD_FILE."
@@ -206,6 +281,25 @@ check_deployment() {
     exit 1
   fi
   compose_files=$(sed -n 's/^COMPOSE_FILE=//p' "$ENV_FILE" | tr -d '\r')
+
+  image_tag_count=$(grep -Ec '^[[:space:]]*(export[[:space:]]+)?SYNAPS3_IMAGE_TAG[[:space:]]*[=:]' "$ENV_FILE" || true)
+  if [ "$image_tag_count" -ne 1 ]; then
+    echo "$ENV_FILE must contain exactly one SYNAPS3_IMAGE_TAG entry, such as SYNAPS3_IMAGE_TAG=v1.0.0 for the release this checkout is at." >&2
+    exit 1
+  fi
+  image_tag=$(sed -n 's/^SYNAPS3_IMAGE_TAG=//p' "$ENV_FILE" | tr -d '\r')
+  if ! valid_image_tag "$image_tag"; then
+    echo "SYNAPS3_IMAGE_TAG in $ENV_FILE must be written as SYNAPS3_IMAGE_TAG=<tag> with an unquoted image tag such as v1.0.0, without spaces or comments." >&2
+    exit 1
+  fi
+  case ":$compose_files:" in
+    *:compose.local.yaml:*) ;;
+    *)
+      if release_tag "$image_tag"; then
+        require_release_checkout "$image_tag"
+      fi
+      ;;
+  esac
 
   https_enabled=0
   case ":$compose_files:" in
@@ -412,9 +506,9 @@ logs_deployment() {
 command=${1:-}
 case "$command" in
   check | up | verify | down | status | logs | password)
-    for name in ADMIN_DOMAIN COMPOSE_FILE POSTGRES_APP_PASSWORD POSTGRES_PORT; do
+    for name in ADMIN_DOMAIN COMPOSE_FILE POSTGRES_APP_PASSWORD POSTGRES_PORT SYNAPS3_IMAGE_TAG; do
       if eval "[ \"\${$name+x}\" = x ]"; then
-        echo "This command reads ADMIN_DOMAIN, COMPOSE_FILE, POSTGRES_APP_PASSWORD, and POSTGRES_PORT from $ENV_FILE. Unset the environment variables and retry; edit $ENV_FILE first to change the deployment." >&2
+        echo "This command reads ADMIN_DOMAIN, COMPOSE_FILE, POSTGRES_APP_PASSWORD, POSTGRES_PORT, and SYNAPS3_IMAGE_TAG from $ENV_FILE. Unset the environment variables and retry; edit $ENV_FILE first to change the deployment." >&2
         exit 1
       fi
     done
