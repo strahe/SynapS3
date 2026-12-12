@@ -289,28 +289,43 @@ func (c *ReadinessChecker) checkWallet(ctx context.Context, client ReadinessClie
 	}
 }
 
-func addPaymentRunwayCheck(result *ReadinessResult, account *PaymentAccountInfo) {
+// PaymentRunwayStatus grades how long the payment account can keep paying:
+// blocked once the runway has expired, warning under 30 days.
+func PaymentRunwayStatus(account *PaymentAccountInfo) ReadinessStatus {
 	switch {
 	case account == nil:
-		result.unknown("payment_runway", "Payment account runway could not be calculated.")
+		return ReadinessStatusUnknown
 	case account.NoActiveSpend:
-		result.ready("payment_runway", "Payment account runway is healthy.")
+		return ReadinessStatusReady
 	case account.RunwaySeconds == nil:
-		result.unknown("payment_runway", "Payment account runway could not be calculated.")
+		return ReadinessStatusUnknown
 	case *account.RunwaySeconds <= 0:
+		return ReadinessStatusBlocked
+	case *account.RunwaySeconds < readinessRunwayWarningSeconds:
+		return ReadinessStatusWarning
+	default:
+		return ReadinessStatusReady
+	}
+}
+
+func addPaymentRunwayCheck(result *ReadinessResult, account *PaymentAccountInfo) {
+	switch PaymentRunwayStatus(account) {
+	case ReadinessStatusBlocked:
 		result.blocked(
 			"payment_runway",
 			"Payment account runway has expired.",
 			"Fund the payment account before uploading to Filecoin.",
 		)
-	case *account.RunwaySeconds < readinessRunwayWarningSeconds:
+	case ReadinessStatusWarning:
 		result.warning(
 			"payment_runway",
 			"Payment account runway is under 30 days.",
 			"Top up the payment account to maintain at least 30 days of runway.",
 		)
-	default:
+	case ReadinessStatusReady:
 		result.ready("payment_runway", "Payment account runway is healthy.")
+	default:
+		result.unknown("payment_runway", "Payment account runway could not be calculated.")
 	}
 }
 

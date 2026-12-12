@@ -88,7 +88,7 @@ func adminStatusCommand() *cli.Command {
 					return writeAdminJSON(cmd.Root().Writer, result)
 				}
 				return writeAdminSetupStatus(cmd.Root().Writer, health, settings)
-			case "ok":
+			case "ok", "warning":
 				var system adminSystemInfo
 				if err := client.getJSON(ctx, "/api/v1/system/info", &system); err != nil {
 					return err
@@ -147,7 +147,7 @@ func adminS3UserCommand() *cli.Command {
 				Usage: "create an S3 user",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "optional S3 user name"},
-					&cli.StringFlag{Name: "role", Usage: "S3 user role: user, userplus, or admin"},
+					&cli.StringFlag{Name: "role", Usage: "S3 user role: user (default), userplus, or admin"},
 					&cli.BoolFlag{Name: "yes", Usage: "confirm high-risk admin user creation"},
 				},
 				Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -843,8 +843,9 @@ func decodeAdminAPIError(resp *http.Response) error {
 }
 
 type adminHealthResponse struct {
-	Status string   `json:"status"`
-	Errors []string `json:"errors,omitempty"`
+	Status   string   `json:"status"`
+	Errors   []string `json:"errors,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type adminSystemInfo struct {
@@ -918,7 +919,8 @@ type adminSettingsTLSConfig struct {
 }
 
 type adminSettingsS3Config struct {
-	Region string `json:"region"`
+	Region            string `json:"region"`
+	MaxBucketsPerUser int    `json:"max_buckets_per_user"`
 }
 
 type adminSettingsFilecoinConfig struct {
@@ -1056,6 +1058,7 @@ var adminEditableSettings = map[string]adminSettingSpec{
 	"server.tls.cert_file":                       {path: []string{"server", "tls", "cert_file"}, kind: adminSettingString},
 	"server.tls.key_file":                        {path: []string{"server", "tls", "key_file"}, kind: adminSettingString},
 	"s3.region":                                  {path: []string{"s3", "region"}, kind: adminSettingString},
+	"s3.max_buckets_per_user":                    {path: []string{"s3", "max_buckets_per_user"}, kind: adminSettingInt},
 	"filecoin.network":                           {path: []string{"filecoin", "network"}, kind: adminSettingString},
 	"filecoin.rpc_url":                           {path: []string{"filecoin", "rpc_url"}, kind: adminSettingString},
 	"filecoin.with_cdn":                          {path: []string{"filecoin", "with_cdn"}, kind: adminSettingBool},
@@ -1169,6 +1172,9 @@ func reviewRequiredSettingsChanges(current adminSettingsResponse, values map[str
 	}
 	if value, ok := values["server.max_requests"].(int); ok && value > current.Config.Server.MaxRequests {
 		fields = append(fields, "server.max_requests")
+	}
+	if value, ok := values["s3.max_buckets_per_user"].(int); ok && value > current.Config.S3.MaxBucketsPerUser {
+		fields = append(fields, "s3.max_buckets_per_user")
 	}
 	if value, ok := values["filecoin.network"].(string); ok &&
 		!strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(current.Config.Filecoin.Network)) {
@@ -1317,6 +1323,16 @@ func writeAdminReadyStatus(w io.Writer, health adminHealthResponse, system admin
 	}); err != nil {
 		return err
 	}
+	if len(health.Warnings) > 0 {
+		if _, err := fmt.Fprintln(w, "Warnings:"); err != nil {
+			return err
+		}
+		for _, msg := range health.Warnings {
+			if _, err := fmt.Fprintf(w, "- %s\n", msg); err != nil {
+				return err
+			}
+		}
+	}
 
 	if _, err := fmt.Fprintln(w); err != nil {
 		return err
@@ -1437,6 +1453,7 @@ func writeAdminSettingsSummary(w io.Writer, settings adminSettingsResponse) erro
 			title: "S3",
 			rows: []adminOutputRow{
 				{Name: "s3.region", Value: settings.Config.S3.Region},
+				{Name: "s3.max_buckets_per_user", Value: strconv.Itoa(settings.Config.S3.MaxBucketsPerUser)},
 			},
 		},
 		{

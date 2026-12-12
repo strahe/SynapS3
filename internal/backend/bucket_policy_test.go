@@ -701,3 +701,50 @@ func TestPutObjectAcl_WritableBucket(t *testing.T) {
 		t.Fatalf("PutObjectAcl: %v", err)
 	}
 }
+
+func TestBucketACLRefusesPublicWrite(t *testing.T) {
+	tb := newTestBackend(t)
+	ctx := context.Background()
+	seedS3Account(t, tb, "acl-owner")
+	publicACL := func(permission auth.Permission) []byte {
+		data, err := json.Marshal(auth.ACL{
+			Owner: "acl-owner",
+			Grantees: []auth.Grantee{
+				{Permission: auth.PermissionFullControl, Access: "acl-owner", Type: types.TypeCanonicalUser},
+				{Permission: permission, Access: "all-users", Type: types.TypeGroup},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Marshal ACL: %v", err)
+		}
+		return data
+	}
+	denied := s3err.GetAPIError(s3err.ErrAccessDenied).Code
+	requireDenied := func(action string, err error) {
+		t.Helper()
+		apiErr, ok := err.(s3err.APIError)
+		if !ok || apiErr.Code != denied {
+			t.Fatalf("%s error = %v, want %s", action, err, denied)
+		}
+	}
+
+	requireDenied("CreateBucket", tb.backend.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("public-write-new")}, publicACL(auth.PermissionWrite)))
+	if stored, err := tb.repos.Buckets.GetByName(ctx, "public-write-new"); err != nil || stored != nil {
+		t.Fatalf("refused bucket = %#v, err=%v", stored, err)
+	}
+	if err := tb.backend.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("public-read-new")}, publicACL(auth.PermissionRead)); err != nil {
+		t.Fatalf("CreateBucket with public-read: %v", err)
+	}
+
+	bkt := &model.Bucket{Name: "acl-ready", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
+	if err := tb.repos.Buckets.Create(ctx, bkt); err != nil {
+		t.Fatalf("seeding bucket: %v", err)
+	}
+	requireDenied("PutBucketAcl", tb.backend.PutBucketAcl(ctx, "acl-ready", publicACL(auth.PermissionWrite)))
+	if stored, err := tb.backend.GetBucketAcl(ctx, &s3.GetBucketAclInput{Bucket: aws.String("acl-ready")}); err != nil || stored != nil {
+		t.Fatalf("ACL after refused update = %s, err=%v", stored, err)
+	}
+	if err := tb.backend.PutBucketAcl(ctx, "acl-ready", publicACL(auth.PermissionRead)); err != nil {
+		t.Fatalf("PutBucketAcl with public-read: %v", err)
+	}
+}

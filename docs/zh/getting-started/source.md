@@ -96,7 +96,7 @@ curl http://127.0.0.1:9090/healthz
 ./bin/synaps3 wallet approve
 ```
 
-健康检查返回 `{"status":"ok"}`。每笔交易输出 `Transaction: <hash>` 和 `Status: confirmed`；FWSS 已批准时，`approve` 输出 `FWSS approval: already approved`。
+健康检查返回 `{"status":"ok"}`。每笔交易输出 `Transaction: <hash>` 和 `Status: confirmed`；FWSS 已批准时，`approve` 输出 `FWSS approval: already approved`。这次批准允许 FWSS 从支付账户扣款，额度不设上限。
 
 明文 HTTP 只用于本地评估。生产环境见[网络暴露](../operations/production-checklist.md#网络暴露)。
 

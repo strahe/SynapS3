@@ -35,8 +35,8 @@ synaps3 wallet approve
 | --- | --- |
 | `generate` | `Address: <address>` and `Private key: <key>`. Run it in a private terminal. |
 | `fund-testnet` | Claims Calibration test FIL and USDFC. Prints `CalibnetUSDFC: <hash>` and `CalibnetFIL: <hash>` on success. |
-| `deposit` | Deposits USDFC into the payment account. Prints `Transaction: <hash>` and `Status: confirmed`. |
-| `approve` | Approves FWSS to spend from the payment account. Prints `Transaction: <hash>` and `Status: confirmed`, or `FWSS approval: already approved`. |
+| `deposit` | Deposits USDFC into the payment account. It does not approve FWSS. Prints `Transaction: <hash>` and `Status: confirmed`. |
+| `approve` | Gives FWSS an unlimited allowance to spend from the payment account. Prints `Transaction: <hash>` and `Status: confirmed`, or `FWSS approval: already approved`. |
 
 All wallet commands accept `--json`. `deposit` and `approve` wait up to `--timeout` (default `5m`) for the receipt; if it does not arrive in time, they print `Status: submitted`. A failed broadcast also prints the transaction hash when available and exits with an error; check that transaction on chain before submitting another payment.
 
@@ -93,7 +93,7 @@ synaps3 admin storage-confirmation list
 
 ### S3 Users
 
-- Roles are `user`, `userplus` (default), and `admin`; see [Create Credentials](../getting-started/s3-clients.md#create-credentials).
+- Roles are `user` (default), `userplus`, and `admin`; see [Create Credentials](../getting-started/s3-clients.md#create-credentials).
 - `create` and `rotate-secret` print the secret key once.
 - Creating an `admin` user, assigning the `admin` role, and deleting a user require `--yes`.
 - Names are optional and unique. `update <access-key> --name ''` clears a name.
@@ -101,7 +101,7 @@ synaps3 admin storage-confirmation list
 ### Settings
 
 - `settings get` prints all settings, or one field when you name it.
-- `settings set` saves `field=value` pairs. It refuses fields set by environment variables. Raising `server.max_connections` or `server.max_requests`, changing `filecoin.network`, and enabling `filecoin.allow_private_networks` require `--yes`.
+- `settings set` saves `field=value` pairs. It refuses fields set by environment variables. Raising `server.max_connections`, `server.max_requests`, or `s3.max_buckets_per_user`, changing `filecoin.network`, and enabling `filecoin.allow_private_networks` require `--yes`.
 - Saved settings apply after a restart.
 
 ### Tasks

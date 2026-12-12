@@ -13,7 +13,7 @@ description: 检查新部署的 SynapS3 节点，创建 S3 凭据，并上传第
 curl http://127.0.0.1:9090/healthz
 ```
 
-返回 `{"status":"ok"}` 后再继续。返回 `setup` 或 `unhealthy` 时，见[故障排查](../operations/troubleshooting.md)。
+状态为 `ok` 或 `warning` 后再继续。返回 `setup` 或 `unhealthy` 时，见[故障排查](../operations/troubleshooting.md)。
 
 如果节点在远程主机上且未启用 Admin HTTPS，先转发 Admin 端口，再在浏览器打开 `http://127.0.0.1:9090`：
 
@@ -23,10 +23,10 @@ ssh -L 9090:127.0.0.1:9090 user@server
 
 ## 创建 S3 用户
 
-在仪表盘打开 **S3 users**，点击 **Create S3 user**；或者运行：
+下面的示例会创建存储桶，这需要 **User+** 角色。在仪表盘打开 **S3 users**，点击 **Create S3 user** 并选择 **User+**；或者运行：
 
 ```bash
-synaps3 admin s3-user create
+synaps3 admin s3-user create --role userplus
 ```
 
 Secret key 只显示一次。把它保存到权限为 `0600` 的客户端配置文件中。

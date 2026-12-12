@@ -408,9 +408,17 @@ func TestRefreshMetrics(t *testing.T) {
 		}
 		return metric.GetGauge().GetValue()
 	}
-	lastSuccess := metricValue(DatabaseMetricsLastSuccess)
-	if lastSuccess <= 0 || metricValue(DatabaseMetricsCollectionSuccess) != 1 {
-		t.Fatal("successful database sample has no freshness evidence")
+	success := func(collection string) float64 {
+		t.Helper()
+		return metricValue(DatabaseMetricsCollectionSuccess.WithLabelValues(collection))
+	}
+	lastSuccess := func(collection string) float64 {
+		t.Helper()
+		return metricValue(DatabaseMetricsLastSuccess.WithLabelValues(collection))
+	}
+	tasksLastSuccess, objectsLastSuccess := lastSuccess(metricsCollectionTasks), lastSuccess(metricsCollectionObjects)
+	if tasksLastSuccess <= 0 || objectsLastSuccess <= 0 || success(metricsCollectionTasks) != 1 || success(metricsCollectionObjects) != 1 {
+		t.Fatal("successful sample has no freshness evidence")
 	}
 
 	db.SetMaxOpenConns(1)
@@ -424,11 +432,17 @@ func TestRefreshMetrics(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if metricValue(DatabaseMetricsCollectionSuccess) != 0 || metricValue(DatabaseMetricsLastSuccess) != lastSuccess {
-		t.Fatal("failed database sample replaced freshness evidence")
+	if success(metricsCollectionTasks) != 0 || lastSuccess(metricsCollectionTasks) != tasksLastSuccess ||
+		success(metricsCollectionObjects) != 0 || lastSuccess(metricsCollectionObjects) != objectsLastSuccess {
+		t.Fatal("failed sample replaced freshness evidence")
 	}
-	if count := metricValue(ObjectStateDistribution.WithLabelValues(string(model.ObjectStateCached))); count != 1 {
+	objectGauge := ObjectStateDistribution.WithLabelValues(string(model.ObjectStateCached))
+	if count := metricValue(objectGauge); count != 1 {
 		t.Fatalf("failed sample changed object count to %v", count)
+	}
+	// The abandoned object load finishes once it gets the connection.
+	if _, err := srv.objects.Refresh(ctx); err != nil {
+		t.Fatal(err)
 	}
 
 	taskGauge := TaskQueueDepth.WithLabelValues(string(model.TaskTypeStorageStore), string(model.TaskStatusPending))
@@ -443,26 +457,27 @@ func TestRefreshMetrics(t *testing.T) {
 		}
 	})
 	srv.refreshMetrics(ctx)
-	if metricValue(taskGauge) != previousTaskCount ||
-		metricValue(ObjectStateDistribution.WithLabelValues(string(model.ObjectStateCached))) != 1 ||
-		metricValue(DatabaseMetricsLastSuccess) != lastSuccess || metricValue(DatabaseMetricsCollectionSuccess) != 0 {
-		t.Fatal("failed object query published a partial database metrics sample")
+	if metricValue(taskGauge) != previousTaskCount+1 || success(metricsCollectionTasks) != 1 {
+		t.Fatal("failed object query held back the task metrics")
+	}
+	if metricValue(objectGauge) != 1 || success(metricsCollectionObjects) != 0 || lastSuccess(metricsCollectionObjects) != objectsLastSuccess {
+		t.Fatal("failed object query replaced the object metrics")
 	}
 	if _, err := db.ExecContext(ctx, "ALTER TABLE metrics_unavailable_copies RENAME TO storage_copies"); err != nil {
 		t.Fatal(err)
 	}
 	srv.refreshMetrics(ctx)
-	if metricValue(taskGauge) != previousTaskCount+1 || metricValue(DatabaseMetricsCollectionSuccess) != 1 {
-		t.Fatal("database metrics did not recover after the failed object query")
+	if success(metricsCollectionObjects) != 1 {
+		t.Fatal("object metrics did not recover after the failed object query")
 	}
 	stopped, stop := context.WithCancel(ctx)
 	stop()
 	finished := make(chan struct{})
-	go func() { srv.RunDatabaseMetrics(stopped); close(finished) }()
+	go func() { srv.RunMetrics(stopped); close(finished) }()
 	select {
 	case <-finished:
 	case <-time.After(testwait.Timeout):
-		t.Fatal("database sampling did not stop")
+		t.Fatal("metrics sampling did not stop")
 	}
 }
 

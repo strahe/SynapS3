@@ -96,7 +96,7 @@ curl http://127.0.0.1:9090/healthz
 ./bin/synaps3 wallet approve
 ```
 
-Health returns `{"status":"ok"}`. Each transaction prints `Transaction: <hash>` and `Status: confirmed`; if FWSS is already approved, `approve` prints `FWSS approval: already approved`.
+Health returns `{"status":"ok"}`. Each transaction prints `Transaction: <hash>` and `Status: confirmed`; if FWSS is already approved, `approve` prints `FWSS approval: already approved`. The approval gives FWSS an unlimited allowance to spend from the payment account.
 
 Plain HTTP is for local evaluation. For production, see [Network Exposure](../operations/production-checklist.md#network-exposure).
 

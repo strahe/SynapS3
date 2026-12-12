@@ -48,6 +48,7 @@ func TestHandleAPIWallet_ReturnsStructuredWalletResponse(t *testing.T) {
 			PaymentAccount: &synapse.PaymentAccountInfo{
 				Funds:               big.NewInt(100),
 				AvailableFunds:      big.NewInt(80),
+				WithdrawableFunds:   big.NewInt(60),
 				LockupCurrent:       big.NewInt(20),
 				LockupRate:          big.NewInt(2),
 				LockupLastSettledAt: big.NewInt(3727000),
@@ -101,6 +102,9 @@ func TestHandleAPIWallet_ReturnsStructuredWalletResponse(t *testing.T) {
 	}
 	if resp.PaymentAccount == nil || resp.PaymentAccount.LockupRatePerMonth == nil || *resp.PaymentAccount.LockupRatePerMonth != "172800" {
 		t.Fatalf("payment_account.lockup_rate_per_month = %#v, want 172800", resp.PaymentAccount)
+	}
+	if resp.PaymentAccount.WithdrawableFunds == nil || *resp.PaymentAccount.WithdrawableFunds != "60" {
+		t.Fatalf("payment_account.withdrawable_funds = %v, want 60", resp.PaymentAccount.WithdrawableFunds)
 	}
 }
 

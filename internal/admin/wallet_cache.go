@@ -135,6 +135,7 @@ func clonePaymentAccountInfo(info *synapse.PaymentAccountInfo) *synapse.PaymentA
 	out := &synapse.PaymentAccountInfo{
 		Funds:               cloneBigInt(info.Funds),
 		AvailableFunds:      cloneBigInt(info.AvailableFunds),
+		WithdrawableFunds:   cloneBigInt(info.WithdrawableFunds),
 		LockupCurrent:       cloneBigInt(info.LockupCurrent),
 		LockupRate:          cloneBigInt(info.LockupRate),
 		LockupLastSettledAt: cloneBigInt(info.LockupLastSettledAt),

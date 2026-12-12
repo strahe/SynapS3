@@ -22,7 +22,7 @@ description: 查询 SynapS3 支持哪些 S3 操作、对象限制，以及版本
 
 | 类别 | 操作 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| Bucket | `CreateBucket` | 支持 | |
+| Bucket | `CreateBucket` | 支持 | 需要 `userplus` 或 `admin` 角色，见[访问控制](#访问控制)。 |
 | Bucket | `HeadBucket` | 支持 | |
 | Bucket | `ListBuckets` | 支持 | |
 | Bucket | `DeleteBucket` | 不支持 | 返回 `501 NotImplemented`。 |
@@ -61,6 +61,10 @@ description: 查询 SynapS3 支持哪些 S3 操作、对象限制，以及版本
 ## 访问控制
 
 Bucket ACL 授权允许其他 S3 用户按所授权限读取、写入和列出数据。即使是 `FULL_CONTROL`，也不允许 `GetObjectAttributes`、删除指定版本、`ListParts`、`AbortMultipartUpload` 或修改存储桶配置；这些操作需要存储桶所有者，或 `admin` 角色的 S3 用户。拥有写权限的用户可以创建并完成分段上传，但列出分段或中止上传需要所有者或 admin。
+
+`userplus` 用户最多拥有 `s3.max_buckets_per_user` 个存储桶（默认 `10`），再调用 `CreateBucket` 会返回 `400 TooManyBuckets`。在仪表盘替该用户创建的存储桶计入这个数量，但不受它限制。
+
+`CreateBucket` 和 `PutBucketAcl` 会拒绝 `public-read-write` ACL，返回 `403 AccessDenied`。`public-read` 可以使用。
 
 ## 版本控制与删除
 

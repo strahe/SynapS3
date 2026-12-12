@@ -20,6 +20,7 @@ description: 查询用于覆盖配置字段、控制 CLI 和容器的 SYNAPS3_ �
 | `SYNAPS3_SERVER_TLS_CERT_FILE` | `server.tls.cert_file` |
 | `SYNAPS3_SERVER_TLS_KEY_FILE` | `server.tls.key_file` |
 | `SYNAPS3_S3_REGION` | `s3.region` |
+| `SYNAPS3_S3_MAX_BUCKETS_PER_USER` | `s3.max_buckets_per_user` |
 | `SYNAPS3_FILECOIN_NETWORK` | `filecoin.network` |
 | `SYNAPS3_FILECOIN_RPC_URL` | `filecoin.rpc_url` |
 | `SYNAPS3_FILECOIN_PRIVATE_KEY` | `filecoin.private_key` |

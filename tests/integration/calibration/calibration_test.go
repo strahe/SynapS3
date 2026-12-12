@@ -339,7 +339,7 @@ func (r *calibrationRuntime) WaitReady(ctx context.Context, timeout time.Duratio
 		reqCancel()
 		last = raw
 		lastErr = err
-		if err == nil && health.Status == "ok" {
+		if err == nil && (health.Status == "ok" || health.Status == "warning") {
 			authCtx, authCancel := context.WithTimeout(waitCtx, 10*time.Second)
 			err = r.Admin.Authenticate(authCtx, adminUsername, r.AdminPassword)
 			authCancel()

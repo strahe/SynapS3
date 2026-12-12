@@ -76,6 +76,7 @@ const tabFields = {
     'server.tls.cert_file',
     'server.tls.key_file',
     's3.region',
+    's3.max_buckets_per_user',
   ],
   filecoin: [
     'filecoin.network',
@@ -362,6 +363,14 @@ function SettingsPage() {
                 data={data}
                 errors={fieldErrors}
                 onChange={(region) => setForm({ ...form, s3: { ...form.s3, region } })}
+              />
+              <NumberField
+                label="Max buckets per user"
+                field="s3.max_buckets_per_user"
+                value={form.s3.max_buckets_per_user}
+                data={data}
+                errors={fieldErrors}
+                onChange={(value) => setForm({ ...form, s3: { ...form.s3, max_buckets_per_user: value } })}
               />
               <TextField
                 label="S3 port"

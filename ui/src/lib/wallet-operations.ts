@@ -21,6 +21,7 @@ export interface WalletOperationConfirmation {
   description: string
   actionLabel: string
   amount: string
+  warning?: string
 }
 
 export interface WalletOperationDraft {
@@ -42,17 +43,19 @@ export function createWalletOperationDraft({
   amountBaseUnits,
   decimals,
   requestPrefix = type,
+  withdrawableBaseUnits,
 }: {
   type: WalletOperationType
   amountBaseUnits: string
   decimals: number
   requestPrefix?: string
+  withdrawableBaseUnits?: string | null
 }): WalletOperationDraft {
   return {
     type,
     amount: amountBaseUnits,
     clientRequestID: requestID(requestPrefix),
-    confirmation: buildWalletOperationConfirmation({ type, amountBaseUnits, decimals }),
+    confirmation: buildWalletOperationConfirmation({ type, amountBaseUnits, decimals, withdrawableBaseUnits }),
   }
 }
 
@@ -136,25 +139,36 @@ export function buildWalletOperationConfirmation({
   type,
   amountBaseUnits,
   decimals,
+  withdrawableBaseUnits,
 }: {
   type: WalletOperationType
   amountBaseUnits: string
   decimals: number
+  withdrawableBaseUnits?: string | null
 }): WalletOperationConfirmation {
   if (type === 'approve') {
     return {
       title: 'Confirm FWSS approval',
-      description: 'This will allow FWSS to spend USDFC for storage payments. It does not move funds.',
+      description:
+        'This gives FWSS an unlimited allowance to spend USDFC from the payment account for storage payments. It does not move funds.',
       actionLabel: 'Approve FWSS',
       amount: 'No USDFC transfer',
     }
   }
   const verb = type === 'withdraw' ? 'withdraw' : 'fund'
+  const withdrawable = type === 'withdraw' ? parseBaseUnitBigInt(withdrawableBaseUnits) : null
+  const amount = parseBaseUnitBigInt(amountBaseUnits)
   return {
     title: `Confirm ${verb}`,
     description: 'This will broadcast an on-chain transaction from the configured wallet.',
     actionLabel: `Confirm ${verb}`,
     amount: formatTokenAmount(amountBaseUnits, decimals, 'USDFC'),
+    ...(withdrawable != null && amount != null && amount > withdrawable
+      ? {
+          warning:
+            'This leaves less than 30 days of runway. When it runs out, uploads are no longer registered on Filecoin and providers are no longer paid.',
+        }
+      : {}),
   }
 }
 

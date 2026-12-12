@@ -41,6 +41,20 @@ test('wallet approve action has no transfer amount', () => {
   assert.deepEqual(walletOperationPayload(draft), { client_request_id: draft.clientRequestID })
 })
 
+test('wallet withdraw confirmation warns only above the withdrawable amount', () => {
+  const confirmation = (amountBaseUnits: string, withdrawableBaseUnits?: string | null) =>
+    createWalletOperationDraft({ type: 'withdraw', amountBaseUnits, decimals: 18, withdrawableBaseUnits }).confirmation
+
+  assert.match(confirmation('101', '100').warning ?? '', /less than 30 days/)
+  assert.equal(confirmation('100', '100').warning, undefined)
+  assert.equal(confirmation('101', null).warning, undefined)
+  assert.equal(
+    createWalletOperationDraft({ type: 'fund', amountBaseUnits: '101', decimals: 18, withdrawableBaseUnits: '100' })
+      .confirmation.warning,
+    undefined
+  )
+})
+
 test('wallet operation draft reuses the same client request id for retry', () => {
   const draft = createWalletOperationDraft({
     type: 'fund',

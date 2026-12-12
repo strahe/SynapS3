@@ -3,11 +3,13 @@ package backend_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/strahe/synaps3/internal/backend"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/versity/versitygw/auth"
 	"github.com/versity/versitygw/s3err"
@@ -344,5 +346,31 @@ func TestListBucketsFiltersNonAdminByOwnerAccessKey(t *testing.T) {
 	}
 	if len(adminResult.Buckets.Bucket) != 4 {
 		t.Fatalf("admin buckets = %#v, want all four buckets", adminResult.Buckets.Bucket)
+	}
+}
+
+func TestCreateBucketReportsTooManyBucketsAtOwnerLimit(t *testing.T) {
+	tb := newTestBackendWithOptions(t, backend.WithMaxBucketsPerUser(1))
+	ctx := context.Background()
+	seedS3Account(t, tb, "capped-owner")
+	acl, err := json.Marshal(auth.ACL{Owner: "capped-owner"})
+	if err != nil {
+		t.Fatalf("Marshal ACL: %v", err)
+	}
+
+	if err := tb.backend.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("capped-first")}, acl); err != nil {
+		t.Fatalf("first CreateBucket: %v", err)
+	}
+	err = tb.backend.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("capped-second")}, acl)
+	apiErr, ok := err.(s3err.APIError)
+	if !ok {
+		t.Fatalf("expected APIError, got %T: %v", err, err)
+	}
+	if apiErr.Code != "TooManyBuckets" || apiErr.HTTPStatusCode != http.StatusBadRequest {
+		t.Fatalf("error = %s/%d, want TooManyBuckets/400", apiErr.Code, apiErr.HTTPStatusCode)
+	}
+	stored, err := tb.repos.Buckets.GetByName(ctx, "capped-second")
+	if err != nil || stored != nil {
+		t.Fatalf("refused bucket = %#v, err=%v", stored, err)
 	}
 }

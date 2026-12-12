@@ -1,19 +1,34 @@
 package admin
 
 import (
+	"math"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
+const (
+	metricsCollectionTasks   = "tasks"
+	metricsCollectionObjects = "objects"
+)
+
+// newUnreadGauge registers a gauge that reports NaN until it is first set, so
+// an alert on a balance or runway cannot fire before the wallet has been read.
+func newUnreadGauge(opts prometheus.GaugeOpts) prometheus.Gauge {
+	gauge := promauto.NewGauge(opts)
+	gauge.Set(math.NaN())
+	return gauge
+}
+
 var (
-	DatabaseMetricsCollectionSuccess = promauto.NewGauge(prometheus.GaugeOpts{
+	DatabaseMetricsCollectionSuccess = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "synaps3", Subsystem: "database_metrics", Name: "collection_success",
-		Help: "Whether the most recent database metrics collection succeeded",
-	})
-	DatabaseMetricsLastSuccess = promauto.NewGauge(prometheus.GaugeOpts{
+		Help: "Whether the most recent collection of task or object metrics succeeded",
+	}, []string{"collection"})
+	DatabaseMetricsLastSuccess = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "synaps3", Subsystem: "database_metrics", Name: "last_success_timestamp_seconds",
-		Help: "Unix timestamp of the last successful database metrics collection",
-	})
+		Help: "Unix timestamp of the last successful collection of task or object metrics",
+	}, []string{"collection"})
 	// ObjectOperationsTotal counts S3 object operations by type and status.
 	ObjectOperationsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "synaps3",
@@ -62,6 +77,39 @@ var (
 		Name:      "queue_depth",
 		Help:      "Number of tasks by type and status",
 	}, []string{"type", "status"})
+
+	WalletFILBalance = newUnreadGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "wallet", Name: "fil_balance",
+		Help: "FIL held by the wallet address for gas",
+	})
+	WalletUSDFCBalance = newUnreadGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "wallet", Name: "usdfc_balance",
+		Help: "USDFC held by the wallet address outside the payment account",
+	})
+	PaymentAccountFunds = newUnreadGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "payment_account", Name: "funds_usdfc",
+		Help: "USDFC deposited in the payment account",
+	})
+	PaymentAccountAvailableFunds = newUnreadGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "payment_account", Name: "available_funds_usdfc",
+		Help: "USDFC in the payment account that is not locked for storage payments",
+	})
+	PaymentAccountSpendPerDay = newUnreadGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "payment_account", Name: "spend_usdfc_per_day",
+		Help: "USDFC the payment account pays storage providers per day",
+	})
+	PaymentAccountRunwaySeconds = newUnreadGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "payment_account", Name: "runway_seconds",
+		Help: "Seconds until the payment account can no longer pay at the current rate; +Inf when nothing is being paid",
+	})
+	WalletMetricsCollectionSuccess = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "wallet_metrics", Name: "collection_success",
+		Help: "Whether the most recent wallet metrics collection read every value",
+	})
+	WalletMetricsLastSuccess = promauto.NewGauge(prometheus.GaugeOpts{
+		Namespace: "synaps3", Subsystem: "wallet_metrics", Name: "last_success_timestamp_seconds",
+		Help: "Unix timestamp of the last complete wallet metrics collection",
+	})
 
 	// ObjectStateDistribution tracks object count by state.
 	ObjectStateDistribution = promauto.NewGaugeVec(prometheus.GaugeOpts{

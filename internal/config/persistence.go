@@ -246,6 +246,7 @@ func renderTOMLConfig(cfg *Config, presence PersistedFieldPresence, saveMode boo
 			Name: "s3",
 			Fields: []initFieldDescriptor{
 				{Field: "s3.region", Key: "region", Value: cfg.S3.Region, Enabled: saveMode},
+				{Field: "s3.max_buckets_per_user", Key: "max_buckets_per_user", Value: cfg.S3.MaxBucketsPerUser, Enabled: saveMode},
 			},
 		},
 		{

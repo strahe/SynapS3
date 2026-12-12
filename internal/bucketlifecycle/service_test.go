@@ -12,6 +12,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
 	taskengine "github.com/strahe/synaps3/internal/worker"
+	"github.com/versity/versitygw/auth"
 )
 
 type provisionTestHandler struct{ definition taskengine.Definition }
@@ -233,5 +234,89 @@ func TestServiceDeleteReturnsUnsupported(t *testing.T) {
 	_, err := s.Delete(context.Background(), "test-bucket", DeleteOptions{})
 	if !errors.Is(err, ErrDeleteNotSupported) {
 		t.Fatalf("Delete error = %v, want %v", err, ErrDeleteNotSupported)
+	}
+}
+
+func seedLifecycleOwner(t *testing.T, repos *repository.Repositories, accessKey string, role auth.Role) *string {
+	t.Helper()
+	if err := repos.S3Accounts.Create(t.Context(), &model.S3Account{
+		AccessKey: accessKey, SecretKey: "secret-" + accessKey, Role: role,
+	}); err != nil {
+		t.Fatalf("S3Accounts.Create(%s): %v", accessKey, err)
+	}
+	return &accessKey
+}
+
+func lifecycleTaskCount(t *testing.T, repos *repository.Repositories) int64 {
+	t.Helper()
+	counts, err := repos.Tasks.CountByScope(t.Context(), repository.TaskScopeWork)
+	if err != nil {
+		t.Fatalf("CountByScope: %v", err)
+	}
+	var total int64
+	for _, count := range counts {
+		total += count.Count
+	}
+	return total
+}
+
+func TestServiceCreateRefusesUserPlusOwnerOverBucketLimit(t *testing.T) {
+	repos := testutil.NewTestRepos(t)
+	var cacheDirs []string
+	mockCache := &testutil.MockCache{CreateBucketDirFunc: func(_ context.Context, bucket string) error {
+		cacheDirs = append(cacheDirs, bucket)
+		return nil
+	}}
+	s := newLifecycleTestService(t, repos, mockCache, slog.Default())
+	owner := seedLifecycleOwner(t, repos, "limited-owner", auth.RoleUserPlus)
+	create := func(name string) error {
+		_, err := s.CreateWithOptions(t.Context(), CreateOptions{Name: name, OwnerAccessKey: owner, OwnerBucketLimit: 1})
+		return err
+	}
+
+	if err := create("limit-first"); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	tasksBefore := lifecycleTaskCount(t, repos)
+
+	if err := create("limit-second"); !errors.Is(err, ErrBucketLimitReached) {
+		t.Fatalf("second create error = %v, want ErrBucketLimitReached", err)
+	}
+	stored, err := repos.Buckets.GetByName(t.Context(), "limit-second")
+	if err != nil || stored != nil {
+		t.Fatalf("refused bucket = %#v, err=%v", stored, err)
+	}
+	if got := lifecycleTaskCount(t, repos); got != tasksBefore {
+		t.Fatalf("tasks after refused create = %d, want %d", got, tasksBefore)
+	}
+	if len(cacheDirs) != 1 || cacheDirs[0] != "limit-first" {
+		t.Fatalf("cache dirs = %v, want only limit-first", cacheDirs)
+	}
+
+	if err := create("limit-first"); !errors.Is(err, repository.ErrAlreadyExists) {
+		t.Fatalf("duplicate create at the limit error = %v, want ErrAlreadyExists", err)
+	}
+}
+
+func TestServiceCreateBucketLimitAppliesOnlyToUserPlusOwners(t *testing.T) {
+	repos := testutil.NewTestRepos(t)
+	mockCache := &testutil.MockCache{CreateBucketDirFunc: func(context.Context, string) error { return nil }}
+	s := newLifecycleTestService(t, repos, mockCache, slog.Default())
+	admin := seedLifecycleOwner(t, repos, "admin-owner", auth.RoleAdmin)
+	uncapped := seedLifecycleOwner(t, repos, "uncapped-owner", auth.RoleUserPlus)
+
+	for _, tc := range []struct {
+		name  string
+		owner *string
+		limit int
+	}{
+		{"admin-a", admin, 1},
+		{"admin-b", admin, 1},
+		{"uncapped-a", uncapped, 0},
+		{"uncapped-b", uncapped, 0},
+	} {
+		if _, err := s.CreateWithOptions(t.Context(), CreateOptions{Name: tc.name, OwnerAccessKey: tc.owner, OwnerBucketLimit: tc.limit}); err != nil {
+			t.Fatalf("create %s: %v", tc.name, err)
+		}
 	}
 }

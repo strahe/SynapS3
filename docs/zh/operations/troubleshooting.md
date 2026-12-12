@@ -19,7 +19,7 @@ synaps3 admin task stats
 
 `{"status":"setup"}` 表示缺少必需设置或设置无效。`synaps3 admin status` 和 **Settings** 页面会列出这些设置。
 
-最常见的原因是缺少钱包私钥。设置 `SYNAPS3_FILECOIN_PRIVATE_KEY` 或 `filecoin.private_key`（需要时用 `synaps3 wallet generate` 生成），重启 SynapS3，确认 `/healthz` 返回 `ok`。
+最常见的原因是缺少钱包私钥。设置 `SYNAPS3_FILECOIN_PRIVATE_KEY` 或 `filecoin.private_key`（需要时用 `synaps3 wallet generate` 生成），重启 SynapS3，确认 `/healthz` 不再返回 `setup`。
 
 ## 启动失败
 
@@ -102,6 +102,12 @@ synaps3 admin task retry 42
 副本失败时，在 **Tasks** 页面或对象的 **Provenance** 对话框中点击 **Retry**。副本显示 **Stored** 即表示完成。
 
 确认过的失败，点击 **Acknowledge** 或运行 `synaps3 admin task acknowledge <id>`，即可移到 **Closed**。确认不会改变任务结果，也不影响能否重试。失败较多时，在 **Open** 中筛选 **Failed**，按需再筛选 **Operation**，然后点击 **Acknowledge all**；或者运行 `synaps3 admin task acknowledge --type <type> --yes`。确认之后才记录的失败仍保留在 **Open** 中。
+
+## 资金不足
+
+状态为 `warning` 且带有 `funds: payment runway is under 30 days`，表示按当前费率，支付账户会在 30 天内用完；`funds: payment runway has expired` 表示已经用完。SynapS3 继续提供服务。余量用完后，上传的数据留在缓存里，不会登记到 Filecoin，新建的存储桶也一直停在准备中，直到账户补足资金。
+
+在 **Wallet** 页面或用 `synaps3 wallet deposit <amount>` 存入 USDFC。SynapS3 每五分钟重新检查一次余量。
 
 ## 钱包操作
 

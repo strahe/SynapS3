@@ -455,6 +455,7 @@ func setupModeAllowedField(field string) bool {
 		"server.tls.cert_file",
 		"server.tls.key_file",
 		"s3.region",
+		"s3.max_buckets_per_user",
 		"cache.dir",
 		"cache.max_size_gb",
 		"cache.eviction_policy",

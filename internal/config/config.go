@@ -27,6 +27,7 @@ const (
 	DefaultFilecoinCopies    = 3
 	MaxFilecoinDefaultCopies = model.StorageCopiesMax
 	DefaultUploadConcurrency = 4
+	DefaultMaxBucketsPerUser = 10
 
 	// Registration batching. 200 pieces without metadata stay inside the
 	// add-pieces message size limit; legacy data sets are capped lower at run
@@ -69,7 +70,8 @@ type TLSConfig struct {
 }
 
 type S3Config struct {
-	Region string `koanf:"region"`
+	Region            string `koanf:"region"`
+	MaxBucketsPerUser int    `koanf:"max_buckets_per_user"`
 }
 
 type FilecoinConfig struct {
@@ -192,7 +194,8 @@ func defaultConfig() *Config {
 			WriteStallTimeout: time.Minute,
 		},
 		S3: S3Config{
-			Region: "us-east-1",
+			Region:            "us-east-1",
+			MaxBucketsPerUser: DefaultMaxBucketsPerUser,
 		},
 		Filecoin: FilecoinConfig{
 			Network:            "calibration",
@@ -527,6 +530,9 @@ func (c *Config) FieldValidationErrors() []FieldError {
 	// S3 region.
 	if strings.TrimSpace(c.S3.Region) == "" {
 		add("s3.region", "must be non-empty")
+	}
+	if c.S3.MaxBucketsPerUser < 1 {
+		add("s3.max_buckets_per_user", fmt.Sprintf("must be >= 1, got %d", c.S3.MaxBucketsPerUser))
 	}
 
 	// Universal task engine.

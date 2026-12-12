@@ -16,7 +16,7 @@ type objectAggregateRow struct {
 }
 
 func (r *BunObjectRepo) OverviewSnapshot(ctx context.Context) (ObjectOverviewSnapshot, error) {
-	rows, err := r.aggregateCurrentObjects(ctx, true)
+	rows, err := r.aggregateCurrentObjects(ctx)
 	if err != nil {
 		return ObjectOverviewSnapshot{}, err
 	}
@@ -29,11 +29,8 @@ func (r *BunObjectRepo) OverviewSnapshot(ctx context.Context) (ObjectOverviewSna
 	return snapshot, nil
 }
 
-func (r *BunObjectRepo) aggregateCurrentObjects(ctx context.Context, sizes bool) ([]objectAggregateRow, error) {
-	totalSize := "0::bigint"
-	if sizes {
-		totalSize = "COALESCE(SUM(current_version.size), 0)"
-	}
+func (r *BunObjectRepo) aggregateCurrentObjects(ctx context.Context) ([]objectAggregateRow, error) {
+	const totalSize = "COALESCE(SUM(current_version.size), 0)"
 	// Materialize per-content facts so shared objects do not repeat copy scans.
 	// Versions held in the database have no content and form their own group.
 	query := `WITH current_versions AS MATERIALIZED (
