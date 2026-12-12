@@ -37,7 +37,8 @@ test('URL status changes reset batch pagination without reusing another status c
       task_status: null,
       status_message: null,
       last_error: null,
-      transaction_id: null,
+      tx_hash: null,
+      confirmed_tx_hash: null,
     }
     const cursor = Buffer.from(JSON.stringify({ created_at: batch.created_at, request_id: batch.request_id })).toString(
       'base64url'
@@ -85,8 +86,8 @@ test('manual submission keeps the list open and exposes batch contents and confi
   await page.getByRole('option', { name: 'SYSTEMTESTOWNER (User+)' }).click()
   await create.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'manual-batches-e2e' })).toBeVisible()
-  await page.getByRole('button', { name: 'Upload', exact: true }).click()
-  const upload = page.getByRole('dialog', { name: 'Upload objects' })
+  await page.getByRole('button', { name: 'Upload files', exact: true }).first().click()
+  const upload = page.getByRole('dialog', { name: 'Upload files' })
   await upload
     .getByLabel('Files')
     .setInputFiles({ name: 'manual.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(132_000, 'b') })
@@ -141,7 +142,7 @@ test('manual submission keeps the list open and exposes batch contents and confi
     await expect(detail.getByRole('note', { name: `Batch ID: ${batchID}`, exact: true })).toBeVisible()
     await expect(detail.getByRole('note', { name: 'Object key: manual.bin', exact: true })).toBeVisible()
     await expect(detail.getByText('Completed', { exact: true })).toBeVisible({ timeout: 30_000 })
-    await expect(detail.getByRole('note', { name: /^Transaction:/ })).toBeVisible()
+    await expect(detail.getByRole('note', { name: /^Submitted transaction:/ })).toBeVisible()
     await expect(detail.locator('time[datetime]')).toHaveCount(2)
     await expect(detail.getByRole('button', { name: 'Submit next batch', exact: true })).toHaveCount(0)
     await page.keyboard.press('Escape')

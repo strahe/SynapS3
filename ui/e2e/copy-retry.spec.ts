@@ -19,7 +19,7 @@ test('failed tasks retry through their task ID before and after acknowledgement'
   const failedTask = (): TaskItem => ({
     id: 201,
     type: 'storage_pull',
-    operation: 'Transfer data',
+    operation: 'Replicate data',
     status: 'failed',
     presentation_status: 'failed',
     subject_type: 'storage_copy',
@@ -81,12 +81,15 @@ test('failed tasks retry through their task ID before and after acknowledgement'
     await expect(retry).toBeVisible()
     if (!viewed) {
       await page.getByRole('button', { name: 'Details for task 201', exact: true }).click()
-      const details = page.getByRole('dialog', { name: 'Task 201', exact: true })
+      const details = page.getByRole('dialog', { name: 'Replicate data', exact: true })
+      await expect(details).toHaveAccessibleDescription('Task 201')
       await expect(details.getByRole('tab', { name: 'Overview', exact: true })).toHaveAttribute('aria-selected', 'true')
-      await expect(details.getByRole('heading', { name: 'Execution policy' })).toBeVisible()
+      await expect(details.getByRole('heading', { name: 'Current execution policy' })).toBeVisible()
       await expect(details.getByText('Attempt limit', { exact: true }).locator('..')).toContainText('6')
-      await expect(details.getByText('Retries scheduled', { exact: true }).locator('..')).toContainText('5 / 5')
-      await expect(details.getByText('Automatic retries', { exact: true }).locator('..')).toContainText('Limit reached')
+      await expect(details.getByText('Scheduled retries / current limit', { exact: true }).locator('..')).toContainText(
+        '5 / 5'
+      )
+      await expect(details.getByText('Automatic retries', { exact: true }).locator('..')).toContainText('0 remaining')
       await expect(details.getByRole('note', { name: `Task error: ${failedTask().last_error}` })).toBeVisible()
       await details.getByRole('tab', { name: 'History', exact: true }).click()
       await expect(
@@ -105,7 +108,7 @@ test('failed tasks retry through their task ID before and after acknowledgement'
     expect(reads).toBeGreaterThan(previousReads)
   }
   expect(requests).toBe(2)
-  await expect(page.getByRole('alert').first()).toBeVisible()
+  await expect(page.getByText('Could not retry task 201', { exact: true })).toBeVisible()
 })
 
 test('open task details refresh execution, history and events until closed', async ({ page, systemServer }) => {
@@ -147,7 +150,8 @@ test('open task details refresh execution, history and events until closed', asy
   await page.clock.install()
   await page.goto(new URL('/tasks', systemServer.adminURL).toString())
   await page.getByRole('button', { name: 'Details for task 201', exact: true }).click()
-  const details = page.getByRole('dialog', { name: 'Task 201', exact: true })
+  const details = page.getByRole('dialog', { name: 'Test upload speed', exact: true })
+  await expect(details).toHaveAccessibleDescription('Task 201')
   await expect(details.getByText('Running', { exact: true })).toBeVisible()
   await expect.poll(() => Object.values(reads).every((count) => count > 0)).toBe(true)
   completed = true
@@ -179,8 +183,8 @@ test('provenance retries a failed replica and shows its updated recovery state',
   await page.getByRole('option', { name: 'SYSTEMTESTOWNER (User+)' }).click()
   await create.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'copy-retry-e2e' })).toBeVisible()
-  await page.getByRole('button', { name: 'Upload', exact: true }).click()
-  const upload = page.getByRole('dialog', { name: 'Upload objects' })
+  await page.getByRole('button', { name: 'Upload files', exact: true }).first().click()
+  const upload = page.getByRole('dialog', { name: 'Upload files' })
   await upload.getByLabel('Files').setInputFiles({
     name: 'retry.bin',
     mimeType: 'application/octet-stream',

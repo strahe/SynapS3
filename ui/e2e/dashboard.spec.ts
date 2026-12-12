@@ -23,6 +23,7 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
     retry_of_task_id: null,
     acknowledgeable: false,
     retry_count: 0,
+    max_attempts: null,
     available_at: '2026-10-01T00:00:00Z',
     created_at: '2026-10-01T00:00:00Z',
     updated_at: '2026-10-01T00:00:00Z',
@@ -34,7 +35,8 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
       data_set_id: '39911',
       piece_count: 2,
       piece_cids: ['bafy-piece-1', 'bafy-piece-2'],
-      transaction_id: transaction,
+      tx_hash: transaction,
+      confirmed_tx_hash: null,
       submitted_at: '2026-10-01T00:00:00Z',
       attention_at: '2026-10-01T00:00:01Z',
     },
@@ -59,17 +61,17 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
   await expect(page.getByText('Storage confirmation failed', { exact: true })).toBeVisible()
   await expect(page.getByText('Confirmation does not match')).toBeVisible()
   await page.getByText('Batch details', { exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Registry 32', exact: true })).toBeVisible()
   for (const identity of [
-    'Provider: 32',
     'Data set: 39911',
     'Piece CID: bafy-piece-1',
     'Piece CID: bafy-piece-2',
-    `Transaction: ${transaction}`,
+    `Submitted transaction: ${transaction}`,
   ]) {
     await expect(page.getByRole('note', { name: identity, exact: true })).toBeVisible()
   }
   await expect(page.getByRole('button', { name: 'Release', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Dismiss', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Acknowledge', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
   await expect(page.getByText('Storage confirmation failed', { exact: true })).toBeVisible()
@@ -107,16 +109,7 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   expect(adminSessionCookie).toBeDefined()
   expect(adminSessionCookie?.expires ?? 0).toBeGreaterThan(Math.floor(Date.now() / 1000) + 29 * 24 * 60 * 60)
   await expect(page.getByText('Setup required')).toHaveCount(0)
-  for (const navigation of [
-    'Overview',
-    'Buckets',
-    'Storage topology',
-    'Batches',
-    'Tasks',
-    'Wallet',
-    'S3 users',
-    'Settings',
-  ]) {
+  for (const navigation of ['Overview', 'Buckets', 'Storage', 'Batches', 'Tasks', 'Wallet', 'S3 users', 'Settings']) {
     await expect(page.getByRole('link', { name: navigation, exact: true })).toBeVisible()
   }
 
@@ -135,8 +128,8 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   const savedBucket = await page.request.get(new URL('/api/v1/buckets/dashboard-e2e', page.url()).toString())
   expect(await savedBucket.json()).toMatchObject({ provider_selection_strategy: 'speed' })
 
-  await page.getByRole('button', { name: 'Upload', exact: true }).click()
-  const uploadDialog = page.getByRole('dialog', { name: 'Upload objects' })
+  await page.getByRole('button', { name: 'Upload files', exact: true }).first().click()
+  const uploadDialog = page.getByRole('dialog', { name: 'Upload files' })
   await uploadDialog.getByLabel('Files').setInputFiles({
     name: 'dashboard.bin',
     mimeType: 'application/octet-stream',
@@ -199,21 +192,21 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await expect(replacement.getByRole('button', { name: 'Replace provider' })).toBeEnabled()
   const refreshURL = `**/api/v1/observability/providers/${target.provider_id}/refresh`
   await page.route(refreshURL, (route) => route.fulfill({ status: 503, body: '{"error":"unavailable"}' }))
-  await replacement.getByRole('button', { name: 'Refresh provider' }).click()
-  await expect(replacement.getByText('Could not refresh this provider. Try again.')).toBeVisible()
+  await replacement.getByRole('button', { name: 'Check now' }).click()
+  await expect(replacement.getByText('Could not check this provider. Try again.')).toBeVisible()
   await page.unroute(refreshURL)
   await providerPicker.click()
   await page.getByRole('button', { name: new RegExp(`System provider ${otherTarget.provider_id}`) }).click()
   await expect(providerPicker).toHaveText('Review a provider')
   await expect(confirmation).toHaveValue('')
-  await expect(replacement.getByText('Could not refresh this provider. Try again.')).toHaveCount(0)
+  await expect(replacement.getByText('Could not check this provider. Try again.')).toHaveCount(0)
   await expect(replacement.getByRole('button', { name: 'Replace provider' })).toBeDisabled()
   await expect(replacement.getByRole('button', { name: 'Test upload speed', exact: true })).toBeEnabled()
   await replacement.getByRole('button', { name: 'Cancel' }).click()
   await expect(replacement).toBeHidden()
 
   await page.getByRole('tab', { name: 'Objects' }).click()
-  await page.getByRole('button', { name: 'Upload', exact: true }).click()
+  await page.getByRole('button', { name: 'Upload files', exact: true }).click()
   await uploadDialog.getByLabel('Files').setInputFiles({
     name: 'dashboard.bin',
     mimeType: 'application/octet-stream',
@@ -265,8 +258,8 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await page.keyboard.press('Escape')
   await expect(versionsDialog).toBeHidden()
 
-  await page.getByRole('link', { name: 'Storage topology', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Storage topology' })).toBeVisible()
+  await page.getByRole('link', { name: 'Storage', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Storage', exact: true })).toBeVisible()
   await page.getByRole('tab', { name: 'Providers' }).click()
   for (const providerID of ['101', '102', '103']) {
     await expect(page.getByRole('row').filter({ hasText: providerID })).toBeVisible()
@@ -298,6 +291,7 @@ test('provider details keep FWSS collection times independent and preserve the d
   const olderCollection = new Date(Date.now() - 7.5 * 86_400_000).toISOString()
   let endorsedCheckedAt: string | undefined = olderCollection
   await page.route('**/api/v1/observability/providers**', async (route) => {
+    if (new URL(route.request().url()).pathname !== '/api/v1/observability/providers') return route.continue()
     const response = await route.fetch()
     const body = (await response.json()) as { items: ObservabilityProviderObservation[] }
     const profile = body.items.find((item) => item.facts.provider_id === '101')?.provider_profile
@@ -413,7 +407,7 @@ test('upload speed controls remain visible with keyboard reasons and use refresh
   const detailAction = details.getByRole('button', { name: 'Test upload speed', exact: true })
   await expect(detailAction).toBeDisabled()
   await expect(detailAction).toHaveAccessibleDescription(reason)
-  await details.getByRole('button', { name: 'Refresh provider', exact: true }).click()
+  await details.getByRole('button', { name: 'Check now', exact: true }).click()
   await expect(detailAction).toBeEnabled()
   await detailAction.click()
   await expect(details.getByRole('button', { name: 'Testing upload speed…', exact: true })).toBeDisabled()
@@ -520,6 +514,13 @@ test('admin session renewal follows trusted activity and sign-out cancels an in-
   page,
   systemServer,
 }) => {
+  await page.addInitScript(() => {
+    const state: AuthRefreshTestState = { requests: 0, completed: 0, aborted: 0, offsetMs: 0 }
+    const testWindow = window as typeof window & { authRefreshTestState: typeof state }
+    testWindow.authRefreshTestState = state
+    const currentTime = Date.now.bind(Date)
+    Date.now = () => currentTime() + state.offsetMs
+  })
   await page.goto(systemServer.adminURL)
   await page.getByLabel('Username').fill('admin')
   await page.getByLabel('Password').fill('system-test-admin-password')
@@ -527,12 +528,9 @@ test('admin session renewal follows trusted activity and sign-out cancels an in-
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
 
   await page.evaluate(() => {
-    const state: AuthRefreshTestState = { requests: 0, completed: 0, aborted: 0, offsetMs: 6 * 60 * 1000 }
-    const testWindow = window as typeof window & { authRefreshTestState: typeof state }
-    testWindow.authRefreshTestState = state
+    const state = (window as typeof window & { authRefreshTestState: AuthRefreshTestState }).authRefreshTestState
+    state.offsetMs = 6 * 60 * 1000
     const originalFetch = window.fetch.bind(window)
-    const currentTime = Date.now.bind(Date)
-    Date.now = () => currentTime() + state.offsetMs
     window.fetch = async (input, init) => {
       const requestURL = input instanceof Request ? input.url : input.toString()
       if (!requestURL.endsWith('/api/v1/auth/refresh')) {

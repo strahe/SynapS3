@@ -23,7 +23,7 @@ test('worker concurrency settings are saved and read back', async ({ page }) => 
     await expect(page.getByText('Removal concurrency', { exact: true })).toHaveCount(0)
     await uploadConcurrency.fill('6')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
-    const settingsReview = page.getByRole('alertdialog', { name: 'Save reviewed settings?' })
+    const settingsReview = page.getByRole('alertdialog', { name: 'Save reviewed settings' })
     await expect(settingsReview.getByText('Upload concurrency', { exact: true })).toBeVisible()
     await expect(settingsReview.getByText('Increases concurrent uploads.', { exact: true })).toBeVisible()
     const savedSettings = page.waitForResponse(
