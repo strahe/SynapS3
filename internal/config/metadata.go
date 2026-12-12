@@ -37,7 +37,7 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 	},
 	"server.read_stall_timeout": {
 		Label:       "Read stall timeout",
-		Description: "Time an S3 connection may spend waiting for the client to send data. Receiving 8 KiB, or sending any response data, starts it over. A connection that sends nothing closes after the same time. Restart required.",
+		Description: "Time an S3 connection may spend waiting for the client to send data. Receiving 8 KiB, or sending any response data, starts it over. Restart required.",
 		Env:         "SYNAPS3_SERVER_READ_STALL_TIMEOUT",
 		Editable:    true,
 	},

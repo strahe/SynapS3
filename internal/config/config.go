@@ -405,7 +405,7 @@ func (c *Config) FieldValidationErrors() []FieldError {
 		add("server.port", msg)
 	}
 
-	// Server concurrency.
+	// Server limits.
 	if c.Server.MaxConnections < 1 {
 		add("server.max_connections", fmt.Sprintf("must be >= 1, got %d", c.Server.MaxConnections))
 	}

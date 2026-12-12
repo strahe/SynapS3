@@ -120,7 +120,7 @@ The SynapS3 process must be able to read both files. Without native TLS, put the
 
 When more than `server.max_requests` S3 requests are in flight, extra requests receive `503 SlowDown`.
 
-SynapS3 closes an S3 connection that stops making progress. A connection may spend `server.read_stall_timeout` in total waiting for the client to send data, and `server.write_stall_timeout` in total waiting for the client to accept data. Moving 8 KiB in a direction starts that direction's time over, and sending response data also starts the read time over. A connection that sends nothing therefore closes after `server.read_stall_timeout`, and a transfer slower than 8 KiB per timeout is cut off.
+SynapS3 closes an S3 connection that stops making progress. A connection may spend `server.read_stall_timeout` in total waiting for the client to send data, and `server.write_stall_timeout` in total waiting for the client to accept data. Moving 8 KiB in a direction starts that direction's time over, and sending response data also starts the read time over. A client that keeps SynapS3 waiting for a whole timeout without moving 8 KiB is cut off.
 
 ## Cache
 

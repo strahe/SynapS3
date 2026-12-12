@@ -294,43 +294,54 @@ func testMatrixDotSegmentKeys(t *testing.T, harness *systemtest.Harness, client 
 		}
 		return response.StatusCode, matrixReadResponse(t, response)
 	}
-	keys := []string{"dots/a/./b", "dots/a/../b", "dots/a/b", "dots/b"}
 	content := func(key string) []byte { return bytes.Repeat([]byte(key+"\n"), 16) }
 
-	for _, key := range keys {
-		if status, body := do(http.MethodPut, key, content(key)); status != http.StatusOK {
-			t.Fatalf("PUT %q = %d %s", key, status, body)
+	// Each group deletes its first key and expects the others to stay.
+	for _, group := range []struct {
+		prefix string
+		keys   []string
+	}{
+		{"dots/", []string{"dots/a/../b", "dots/a/./b", "dots/a/b", "dots/b"}},
+		{"..", []string{"..", "../file.txt"}},
+	} {
+		keys := group.keys
+		for _, key := range keys {
+			if status, body := do(http.MethodPut, key, content(key)); status != http.StatusOK {
+				t.Fatalf("PUT %q = %d %s", key, status, body)
+			}
 		}
-	}
-	for _, key := range keys {
-		if status, body := do(http.MethodGet, key, nil); status != http.StatusOK || !bytes.Equal(body, content(key)) {
-			t.Fatalf("GET %q = %d %q, want its own content", key, status, body)
+		for _, key := range keys {
+			if status, body := do(http.MethodGet, key, nil); status != http.StatusOK || !bytes.Equal(body, content(key)) {
+				t.Fatalf("GET %q = %d %q, want its own content", key, status, body)
+			}
+			if status, _ := do(http.MethodHead, key, nil); status != http.StatusOK {
+				t.Fatalf("HEAD %q = %d", key, status)
+			}
 		}
-		if status, _ := do(http.MethodHead, key, nil); status != http.StatusOK {
-			t.Fatalf("HEAD %q = %d", key, status)
+		list, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &group.prefix})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	list, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: aws.String("dots/")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var listed []string
-	for _, object := range list.Contents {
-		listed = append(listed, aws.ToString(object.Key))
-	}
-	slices.Sort(listed)
-	if want := slices.Sorted(slices.Values(keys)); !slices.Equal(listed, want) {
-		t.Fatalf("listed keys = %q, want %q", listed, want)
-	}
+		var listed []string
+		for _, object := range list.Contents {
+			listed = append(listed, aws.ToString(object.Key))
+		}
+		slices.Sort(listed)
+		if want := slices.Sorted(slices.Values(keys)); !slices.Equal(listed, want) {
+			t.Fatalf("listed keys = %q, want %q", listed, want)
+		}
 
-	if status, body := do(http.MethodDelete, "dots/a/../b", nil); status != http.StatusNoContent {
-		t.Fatalf("DELETE = %d %s", status, body)
-	}
-	if status, _ := do(http.MethodGet, "dots/a/../b", nil); status != http.StatusNotFound {
-		t.Fatalf("GET deleted key = %d, want 404", status)
-	}
-	if status, body := do(http.MethodGet, "dots/b", nil); status != http.StatusOK || !bytes.Equal(body, content("dots/b")) {
-		t.Fatalf("GET %q after deleting %q = %d %q", "dots/b", "dots/a/../b", status, body)
+		if status, body := do(http.MethodDelete, keys[0], nil); status != http.StatusNoContent {
+			t.Fatalf("DELETE %q = %d %s", keys[0], status, body)
+		}
+		if status, _ := do(http.MethodGet, keys[0], nil); status != http.StatusNotFound {
+			t.Fatalf("GET deleted key %q = %d, want 404", keys[0], status)
+		}
+		for _, key := range keys[1:] {
+			if status, body := do(http.MethodGet, key, nil); status != http.StatusOK || !bytes.Equal(body, content(key)) {
+				t.Fatalf("GET %q after deleting %q = %d %q", key, keys[0], status, body)
+			}
+		}
 	}
 }
 

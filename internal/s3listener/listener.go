@@ -96,8 +96,7 @@ func (c *conn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Write sends p in pieces that each end where the write budget starts over,
-// so that a piece never waits on bytes the budget does not require.
+// Write sends p in pieces that each end where the write budget starts over.
 func (c *conn) Write(p []byte) (int, error) {
 	var written int
 	for len(p) > 0 {

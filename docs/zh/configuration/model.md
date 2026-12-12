@@ -120,7 +120,7 @@ SynapS3 进程必须能读取这两个文件。不启用原生 TLS 时，生产 
 
 同时处理的 S3 请求超过 `server.max_requests` 时，多出的请求收到 `503 SlowDown`。
 
-SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发送数据的累计时间不能超过 `server.read_stall_timeout`，等待客户端接收数据的累计时间不能超过 `server.write_stall_timeout`。某个方向每传输 8 KiB，该方向重新计时；发出响应数据也会让读方向重新计时。因此连上以后不发数据的连接在 `server.read_stall_timeout` 后关闭，慢于每个超时 8 KiB 的传输会被断开。
+SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发送数据的累计时间不能超过 `server.read_stall_timeout`，等待客户端接收数据的累计时间不能超过 `server.write_stall_timeout`。某个方向每传输 8 KiB，该方向重新计时；发出响应数据也会让读方向重新计时。客户端让 SynapS3 等满一个超时时长仍没有传完 8 KiB，连接会被断开。
 
 ## 缓存
 

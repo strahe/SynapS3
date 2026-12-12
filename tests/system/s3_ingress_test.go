@@ -184,10 +184,14 @@ func TestSystemS3IngressClosesStalledConnections(t *testing.T) {
 		// from the write side.
 		e2e.Eventually(t, ctx, testwait.Timeout, "server to close the unread download", func(context.Context) (string, bool, error) {
 			_, err := connection.Write([]byte(" "))
+			if timedOut(err) {
+				t.Fatalf("server left the unread download open: %v", err)
+			}
 			return fmt.Sprint(err), err != nil, nil
 		})
-		if received, err := io.Copy(io.Discard, response.Body); received >= int64(len(body)) {
-			t.Fatalf("received all %d bytes of the download, error %v; want a cut-off response", received, err)
+		received, err := io.Copy(io.Discard, response.Body)
+		if received >= int64(len(body)) || timedOut(err) {
+			t.Fatalf("received %d of %d bytes of the download, error %v; want a response the server cut off", received, len(body), err)
 		}
 	})
 }
@@ -263,11 +267,16 @@ func floodRequest(t *testing.T, socket, head string) (int, []byte) {
 	}
 
 	result := <-flooded
-	var netErr net.Error
-	if result.err == nil || (errors.As(result.err, &netErr) && netErr.Timeout()) {
+	if result.err == nil || timedOut(result.err) {
 		t.Fatalf("server took %d body bytes without closing the connection (write error: %v)", result.sent, result.err)
 	}
 	return response.StatusCode, body
+}
+
+// timedOut reports whether err is an expired connection deadline.
+func timedOut(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func requireClosedByServer(t *testing.T, connection net.Conn) {
