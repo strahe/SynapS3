@@ -64,11 +64,7 @@ test('provider replacement renders mocked setup eligibility and confirmations', 
     const actions = details.getByRole('button', { name: 'Actions for Replica 1', exact: true })
     if (state === 'unknown') {
       await expect(actions).toHaveCount(0)
-      await expect(
-        details.getByText(
-          'Could not confirm whether storage setup succeeded. Check its task before replacing the provider.'
-        )
-      ).toBeVisible()
+      await expect(details.getByText('Check the storage setup task before replacing this provider.')).toBeVisible()
     } else {
       if (setupError) await expect(details.getByText(setupError, { exact: true })).toBeVisible()
       await actions.click()

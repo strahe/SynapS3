@@ -60,7 +60,11 @@ async function pauseClock(page: Page) {
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
 }
 
-test('task details explain stopped retries, independent limits and recorded provider exclusions', async ({
+async function blockServerEvents(page: Page) {
+  await page.route('**/api/v1/events', (route) => route.fulfill({ status: 204 }))
+}
+
+test('task details explain the current retry policy, independent limits and recorded provider exclusions', async ({
   page,
   systemServer,
 }) => {
@@ -107,8 +111,10 @@ test('task details explain stopped retries, independent limits and recorded prov
   await page.getByRole('button', { name: 'Details for task 201', exact: true }).click()
   const details = page.getByRole('dialog')
   await expect(details.getByText('Attempt limit', { exact: true }).locator('..')).toContainText('6')
-  await expect(details.getByText('Retries scheduled', { exact: true }).locator('..')).toContainText('0 / 5')
-  await expect(details.getByText('Automatic retries', { exact: true }).locator('..')).toContainText('Stopped')
+  await expect(details.getByText('Scheduled retries / current limit', { exact: true }).locator('..')).toContainText(
+    '0 / 5'
+  )
+  await expect(details.getByText('Automatic retries', { exact: true }).locator('..')).toContainText('5 remaining')
   await expect(details.getByText('Current attempt', { exact: true })).toHaveCount(0)
   await expect(details.getByText('Enabled', { exact: true })).toHaveCount(0)
   await expect(details.getByText('Retry starts a new task with a fresh retry allowance.')).toBeVisible()
@@ -132,7 +138,9 @@ test('task details explain stopped retries, independent limits and recorded prov
   await page.reload()
   await page.getByRole('button', { name: 'Details for task 201', exact: true }).click()
   await expect(details.getByText('Automatic retries', { exact: true }).locator('..')).toContainText('4 remaining')
-  await expect(details.getByText('Retries scheduled', { exact: true }).locator('..')).toContainText('1 / 5')
+  await expect(details.getByText('Scheduled retries / current limit', { exact: true }).locator('..')).toContainText(
+    '1 / 5'
+  )
   await expect(details.getByText(/^Next retry:/)).toBeVisible()
 })
 
@@ -335,6 +343,7 @@ test('task subjects load on demand and reuse data across overlays, refreshes, an
       })
     }
   })
+  await blockServerEvents(page)
   await openTasks(page, systemServer.adminURL)
   expect(requests).toEqual([])
   await expect(page.getByText('2m 13s', { exact: true })).toHaveCount(3)
@@ -377,7 +386,7 @@ test('task subjects load on demand and reuse data across overlays, refreshes, an
   const third = page.getByRole('button', { name: 'Content #129', exact: true })
   await third.focus()
   await expect(
-    page.getByText('Unable to load information. Close and reopen to try again.', { exact: true })
+    page.getByText('Could not load information. Close and reopen to try again.', { exact: true })
   ).toBeVisible()
   expect(requests).toEqual(['128', '129'])
   await page.getByRole('button', { name: 'Refresh', exact: true }).focus()
@@ -493,6 +502,7 @@ test('touch opens the same subject information and acknowledgement preserves fai
       await route.fulfill({ json: subject })
     })
     const row = task(201)
+    await blockServerEvents(page)
     await openTasks(page, systemServer.adminURL, [row])
     await page.getByRole('button', { name: 'Content #128', exact: true }).tap()
     await expect(page.getByRole('dialog').getByText(fileKey)).toBeVisible()
