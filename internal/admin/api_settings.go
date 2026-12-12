@@ -144,6 +144,8 @@ func (s *SettingsService) settingsDraft(req settingsUpdateRequest) (*config.Conf
 		setString("server.port", &next.Server.Port, req.Server.Port)
 		setInt("server.max_connections", &next.Server.MaxConnections, req.Server.MaxConnections)
 		setInt("server.max_requests", &next.Server.MaxRequests, req.Server.MaxRequests)
+		setDuration("server.read_stall_timeout", &next.Server.ReadStallTimeout, req.Server.ReadStallTimeout)
+		setDuration("server.write_stall_timeout", &next.Server.WriteStallTimeout, req.Server.WriteStallTimeout)
 		if req.Server.TLS != nil {
 			setBool("server.tls.enabled", &next.Server.TLS.Enabled, req.Server.TLS.Enabled)
 			setString("server.tls.cert_file", &next.Server.TLS.CertFile, req.Server.TLS.CertFile)
@@ -376,10 +378,12 @@ type settingsEditableConfig struct {
 }
 
 type settingsServerConfig struct {
-	Port           string            `json:"port"`
-	TLS            settingsTLSConfig `json:"tls"`
-	MaxConnections int               `json:"max_connections"`
-	MaxRequests    int               `json:"max_requests"`
+	Port              string            `json:"port"`
+	TLS               settingsTLSConfig `json:"tls"`
+	MaxConnections    int               `json:"max_connections"`
+	MaxRequests       int               `json:"max_requests"`
+	ReadStallTimeout  string            `json:"read_stall_timeout"`
+	WriteStallTimeout string            `json:"write_stall_timeout"`
 }
 
 type settingsTLSConfig struct {
@@ -494,10 +498,12 @@ type settingsUpdateRequest struct {
 }
 
 type settingsServerUpdate struct {
-	Port           *string            `json:"port,omitempty"`
-	TLS            *settingsTLSUpdate `json:"tls,omitempty"`
-	MaxConnections *int               `json:"max_connections,omitempty"`
-	MaxRequests    *int               `json:"max_requests,omitempty"`
+	Port              *string            `json:"port,omitempty"`
+	TLS               *settingsTLSUpdate `json:"tls,omitempty"`
+	MaxConnections    *int               `json:"max_connections,omitempty"`
+	MaxRequests       *int               `json:"max_requests,omitempty"`
+	ReadStallTimeout  *string            `json:"read_stall_timeout,omitempty"`
+	WriteStallTimeout *string            `json:"write_stall_timeout,omitempty"`
 }
 
 type settingsTLSUpdate struct {
@@ -577,8 +583,10 @@ func toSettingsEditableConfig(cfg *config.Config) settingsEditableConfig {
 				CertFile: cfg.Server.TLS.CertFile,
 				KeyFile:  cfg.Server.TLS.KeyFile,
 			},
-			MaxConnections: cfg.Server.MaxConnections,
-			MaxRequests:    cfg.Server.MaxRequests,
+			MaxConnections:    cfg.Server.MaxConnections,
+			MaxRequests:       cfg.Server.MaxRequests,
+			ReadStallTimeout:  cfg.Server.ReadStallTimeout.String(),
+			WriteStallTimeout: cfg.Server.WriteStallTimeout.String(),
 		},
 		S3: settingsS3Config{
 			Region: cfg.S3.Region,
@@ -667,6 +675,8 @@ func editableValidationErrors(cfg *config.Config) []config.FieldError {
 		"server.port":                                {},
 		"server.max_connections":                     {},
 		"server.max_requests":                        {},
+		"server.read_stall_timeout":                  {},
+		"server.write_stall_timeout":                 {},
 		"server.tls.cert_file":                       {},
 		"server.tls.key_file":                        {},
 		"s3.region":                                  {},

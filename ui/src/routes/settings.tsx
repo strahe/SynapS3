@@ -70,6 +70,8 @@ const tabFields = {
     'server.port',
     'server.max_connections',
     'server.max_requests',
+    'server.read_stall_timeout',
+    'server.write_stall_timeout',
     'server.tls.enabled',
     'server.tls.cert_file',
     'server.tls.key_file',
@@ -384,6 +386,22 @@ function SettingsPage() {
                 data={data}
                 errors={fieldErrors}
                 onChange={(value) => setForm({ ...form, server: { ...form.server, max_requests: value } })}
+              />
+              <TextField
+                label="Read stall timeout"
+                field="server.read_stall_timeout"
+                value={form.server.read_stall_timeout}
+                data={data}
+                errors={fieldErrors}
+                onChange={(value) => setForm({ ...form, server: { ...form.server, read_stall_timeout: value } })}
+              />
+              <TextField
+                label="Write stall timeout"
+                field="server.write_stall_timeout"
+                value={form.server.write_stall_timeout}
+                data={data}
+                errors={fieldErrors}
+                onChange={(value) => setForm({ ...form, server: { ...form.server, write_stall_timeout: value } })}
               />
               <CheckboxField
                 label="TLS enabled"

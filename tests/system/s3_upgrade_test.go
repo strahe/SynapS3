@@ -226,7 +226,6 @@ func testMatrixDeleteValidation(t *testing.T, harness *systemtest.Harness, clien
 	}{
 		{"empty", "MalformedXML", "<Delete></Delete>"},
 		{"over limit", "MalformedXML", "<Delete>" + strings.Repeat(objectXML, 1001) + "</Delete>"},
-		{"invalid key", "400", "<Delete>" + objectXML + "<Object><Key>../outside.bin</Key></Object></Delete>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://synaps3.system.test/"+bucket+"?delete", strings.NewReader(tc.body))
@@ -246,6 +245,103 @@ func testMatrixDeleteValidation(t *testing.T, harness *systemtest.Harness, clien
 				t.Fatalf("rejected batch changed current version: %#v, %v", head, err)
 			}
 		})
+	}
+	t.Run("key with a leading parent segment", func(t *testing.T) {
+		out, err := client.DeleteObjects(t.Context(), &s3.DeleteObjectsInput{Bucket: &bucket, Delete: &types.Delete{
+			Objects: []types.ObjectIdentifier{{Key: aws.String("../outside.bin")}},
+		}})
+		if err != nil || len(out.Deleted) != 1 || len(out.Errors) != 0 {
+			t.Fatalf("batch delete = %#v, %v", out, err)
+		}
+		head, err := client.HeadObject(t.Context(), &s3.HeadObjectInput{Bucket: &bucket, Key: &key})
+		if err != nil || aws.ToString(head.VersionId) != aws.ToString(version) {
+			t.Fatalf("batch changed another key's current version: %#v, %v", head, err)
+		}
+	})
+}
+
+func testMatrixPostObject(t *testing.T, harness *systemtest.Harness, client *s3.Client, bucket string) {
+	rawClient := matrixHTTPClient(t, harness.S3SocketPath())
+	key := "posted.bin"
+	payload := bytes.Repeat([]byte("posted object\n"), 32)
+	response, err := rawClient.Do(matrixPostRequest(t, bucket, key, payload, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseBody := matrixReadResponse(t, response)
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		t.Fatalf("POST object = %d %s", response.StatusCode, responseBody)
+	}
+	e2e.AssertS3Object(t, t.Context(), client, bucket, key, payload, sha256.Sum256(payload))
+}
+
+func testMatrixDotSegmentKeys(t *testing.T, harness *systemtest.Harness, client *s3.Client, bucket string) {
+	rawClient := matrixHTTPClient(t, harness.S3SocketPath())
+	do := func(method, key string, body []byte) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			reader = bytes.NewReader(body)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), method, "http://synaps3.system.test/"+bucket+"/"+key, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matrixSignRequest(t, request, "UNSIGNED-PAYLOAD")
+		response, err := rawClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, matrixReadResponse(t, response)
+	}
+	content := func(key string) []byte { return bytes.Repeat([]byte(key+"\n"), 16) }
+
+	// Each group deletes its first key and expects the others to stay.
+	for _, group := range []struct {
+		prefix string
+		keys   []string
+	}{
+		{"dots/", []string{"dots/a/../b", "dots/a/./b", "dots/a/b", "dots/b"}},
+		{"..", []string{"..", "../file.txt"}},
+	} {
+		keys := group.keys
+		for _, key := range keys {
+			if status, body := do(http.MethodPut, key, content(key)); status != http.StatusOK {
+				t.Fatalf("PUT %q = %d %s", key, status, body)
+			}
+		}
+		for _, key := range keys {
+			if status, body := do(http.MethodGet, key, nil); status != http.StatusOK || !bytes.Equal(body, content(key)) {
+				t.Fatalf("GET %q = %d %q, want its own content", key, status, body)
+			}
+			if status, _ := do(http.MethodHead, key, nil); status != http.StatusOK {
+				t.Fatalf("HEAD %q = %d", key, status)
+			}
+		}
+		list, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &group.prefix})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed []string
+		for _, object := range list.Contents {
+			listed = append(listed, aws.ToString(object.Key))
+		}
+		slices.Sort(listed)
+		if want := slices.Sorted(slices.Values(keys)); !slices.Equal(listed, want) {
+			t.Fatalf("listed keys = %q, want %q", listed, want)
+		}
+
+		if status, body := do(http.MethodDelete, keys[0], nil); status != http.StatusNoContent {
+			t.Fatalf("DELETE %q = %d %s", keys[0], status, body)
+		}
+		if status, _ := do(http.MethodGet, keys[0], nil); status != http.StatusNotFound {
+			t.Fatalf("GET deleted key %q = %d, want 404", keys[0], status)
+		}
+		for _, key := range keys[1:] {
+			if status, body := do(http.MethodGet, key, nil); status != http.StatusOK || !bytes.Equal(body, content(key)) {
+				t.Fatalf("GET %q after deleting %q = %d %q", key, keys[0], status, body)
+			}
+		}
 	}
 }
 
@@ -538,7 +634,11 @@ func testMatrixSSECustomerEncryption(t *testing.T, logger *slog.Logger) {
 		{"ListParts invalid fields", http.MethodGet, "/" + partKey + "?uploadId=" + url.QueryEscape(aws.ToString(upload.UploadId)), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request, err := http.NewRequestWithContext(t.Context(), tc.method, "https://synaps3.system.test/"+bucket+tc.path, bytes.NewReader(payload))
+			var body io.Reader
+			if tc.method == http.MethodPut {
+				body = bytes.NewReader(payload)
+			}
+			request, err := http.NewRequestWithContext(t.Context(), tc.method, "https://synaps3.system.test/"+bucket+tc.path, body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -637,14 +737,6 @@ func matrixHTTPClient(t *testing.T, socket string) *http.Client {
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 	return &http.Client{Transport: transport, Timeout: 10 * time.Second}
-}
-
-func matrixSignRequest(t *testing.T, request *http.Request, payloadHash string) {
-	t.Helper()
-	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	if err := v4.NewSigner().SignHTTP(request.Context(), aws.Credentials{AccessKeyID: systemtest.OwnerAccess, SecretAccessKey: systemtest.OwnerSecret}, request, payloadHash, "s3", "us-east-1", time.Now()); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func matrixReadResponse(t *testing.T, response *http.Response) []byte {

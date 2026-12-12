@@ -14,6 +14,8 @@ description: 查询用于覆盖配置字段、控制 CLI 和容器的 SYNAPS3_ �
 | `SYNAPS3_SERVER_PORT` | `server.port` |
 | `SYNAPS3_SERVER_MAX_CONNECTIONS` | `server.max_connections` |
 | `SYNAPS3_SERVER_MAX_REQUESTS` | `server.max_requests` |
+| `SYNAPS3_SERVER_READ_STALL_TIMEOUT` | `server.read_stall_timeout` |
+| `SYNAPS3_SERVER_WRITE_STALL_TIMEOUT` | `server.write_stall_timeout` |
 | `SYNAPS3_SERVER_TLS_ENABLED` | `server.tls.enabled` |
 | `SYNAPS3_SERVER_TLS_CERT_FILE` | `server.tls.cert_file` |
 | `SYNAPS3_SERVER_TLS_KEY_FILE` | `server.tls.key_file` |

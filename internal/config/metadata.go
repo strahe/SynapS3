@@ -35,6 +35,18 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 		Env:         "SYNAPS3_SERVER_MAX_REQUESTS",
 		Editable:    true,
 	},
+	"server.read_stall_timeout": {
+		Label:       "Read stall timeout",
+		Description: "Time an S3 connection may spend waiting for the client to send data. Receiving 8 KiB, or sending any response data, starts it over. Restart required.",
+		Env:         "SYNAPS3_SERVER_READ_STALL_TIMEOUT",
+		Editable:    true,
+	},
+	"server.write_stall_timeout": {
+		Label:       "Write stall timeout",
+		Description: "Time an S3 connection may spend waiting for the client to accept data. Sending 8 KiB starts it over. Restart required.",
+		Env:         "SYNAPS3_SERVER_WRITE_STALL_TIMEOUT",
+		Editable:    true,
+	},
 	"server.tls.enabled": {
 		Label:       "TLS enabled",
 		Description: "Enables TLS for the S3 API listener.",

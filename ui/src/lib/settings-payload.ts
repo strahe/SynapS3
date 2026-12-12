@@ -12,6 +12,8 @@ export function buildSettingsPayload(
   if (include('server.port')) payload.server.port = form.server.port
   if (include('server.max_connections')) payload.server.max_connections = form.server.max_connections
   if (include('server.max_requests')) payload.server.max_requests = form.server.max_requests
+  if (include('server.read_stall_timeout')) payload.server.read_stall_timeout = form.server.read_stall_timeout
+  if (include('server.write_stall_timeout')) payload.server.write_stall_timeout = form.server.write_stall_timeout
   payload.server.tls = {}
   if (include('server.tls.enabled')) payload.server.tls.enabled = form.server.tls.enabled
   if (include('server.tls.cert_file')) payload.server.tls.cert_file = form.server.tls.cert_file

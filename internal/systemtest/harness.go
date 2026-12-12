@@ -19,6 +19,7 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/admin"
 	"github.com/strahe/synaps3/internal/app"
+	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db"
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -63,6 +64,9 @@ type HarnessOptions struct {
 	CommitMaxPieces *int
 	Storage         synapse.StorageClient
 	ServerTLS       config.TLSConfig
+	// ServerReadStallTimeout and ServerWriteStallTimeout replace the defaults when set.
+	ServerReadStallTimeout  time.Duration
+	ServerWriteStallTimeout time.Duration
 }
 
 // NewHarness creates and starts an isolated production runtime.
@@ -108,6 +112,12 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	cfg.Server.MaxRequests = 32
 	if len(options) > 0 {
 		cfg.Server.TLS = options[0].ServerTLS
+		if options[0].ServerReadStallTimeout > 0 {
+			cfg.Server.ReadStallTimeout = options[0].ServerReadStallTimeout
+		}
+		if options[0].ServerWriteStallTimeout > 0 {
+			cfg.Server.WriteStallTimeout = options[0].ServerWriteStallTimeout
+		}
 	}
 	cfg.Admin.Addr = "127.0.0.1:0"
 	cfg.Cache.Dir = filepath.Join(tempDir, "cache")
@@ -298,6 +308,8 @@ func (h *Harness) Done() <-chan struct{} { return h.done }
 
 // Err returns the runtime result after Done is closed.
 func (h *Harness) Err() error { return h.runErr }
+
+func (h *Harness) CacheCapacity() cache.CapacitySnapshot { return h.runtime.CacheCapacity() }
 
 // S3SocketPath returns the runtime's Unix socket path for black-box S3 clients.
 func (h *Harness) S3SocketPath() string { return h.s3Socket }

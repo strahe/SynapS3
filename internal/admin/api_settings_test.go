@@ -351,6 +351,16 @@ func TestSettingsValidateReportsDraftValidationRules(t *testing.T) {
 			field:   "worker.tasks.poll_interval",
 		},
 		{
+			name:    "server read stall timeout must be positive",
+			payload: `{"server":{"read_stall_timeout":"0s"}}`,
+			field:   "server.read_stall_timeout",
+		},
+		{
+			name:    "server write stall timeout parse",
+			payload: `{"server":{"write_stall_timeout":"soon"}}`,
+			field:   "server.write_stall_timeout",
+		},
+		{
 			name:    "speed test scope",
 			payload: `{"filecoin":{"upload_speed_test":{"auto_scope":"none"}}}`,
 			field:   "filecoin.upload_speed_test.auto_scope",
@@ -768,6 +778,8 @@ func TestSettingsPUTRejectsEnvManagedFieldChanges(t *testing.T) {
 		{name: "server port", envName: "SYNAPS3_SERVER_PORT", payload: `{"server":{"port":":8088"}}`, field: "server.port"},
 		{name: "server max connections", envName: "SYNAPS3_SERVER_MAX_CONNECTIONS", payload: `{"server":{"max_connections":10}}`, field: "server.max_connections"},
 		{name: "server max requests", envName: "SYNAPS3_SERVER_MAX_REQUESTS", payload: `{"server":{"max_requests":10}}`, field: "server.max_requests"},
+		{name: "server read stall timeout", envName: "SYNAPS3_SERVER_READ_STALL_TIMEOUT", payload: `{"server":{"read_stall_timeout":"30s"}}`, field: "server.read_stall_timeout"},
+		{name: "server write stall timeout", envName: "SYNAPS3_SERVER_WRITE_STALL_TIMEOUT", payload: `{"server":{"write_stall_timeout":"30s"}}`, field: "server.write_stall_timeout"},
 		{name: "server tls enabled", envName: "SYNAPS3_SERVER_TLS_ENABLED", payload: `{"server":{"tls":{"enabled":true}}}`, field: "server.tls.enabled"},
 		{name: "server tls cert file", envName: "SYNAPS3_SERVER_TLS_CERT_FILE", payload: `{"server":{"tls":{"cert_file":"/tmp/cert.pem"}}}`, field: "server.tls.cert_file"},
 		{name: "server tls key file", envName: "SYNAPS3_SERVER_TLS_KEY_FILE", payload: `{"server":{"tls":{"key_file":"/tmp/key.pem"}}}`, field: "server.tls.key_file"},

@@ -53,9 +53,11 @@ func TestS3ServerTLSHealthAndShutdown(t *testing.T) {
 		t.Fatalf("Write private key: %v", err)
 	}
 	opts, err := s3ServerOptions(config.ServerConfig{
-		MaxConnections: 10,
-		MaxRequests:    10,
-		TLS:            config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile},
+		MaxConnections:    10,
+		MaxRequests:       10,
+		ReadStallTimeout:  time.Minute,
+		WriteStallTimeout: time.Minute,
+		TLS:               config.TLSConfig{Enabled: true, CertFile: certFile, KeyFile: keyFile},
 	})
 	if err != nil {
 		t.Fatalf("s3ServerOptions: %v", err)

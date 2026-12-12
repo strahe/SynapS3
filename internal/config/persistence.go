@@ -230,6 +230,8 @@ func renderTOMLConfig(cfg *Config, presence PersistedFieldPresence, saveMode boo
 				{Field: "server.port", Key: "port", Value: cfg.Server.Port, Enabled: saveMode},
 				{Field: "server.max_connections", Key: "max_connections", Value: cfg.Server.MaxConnections, Enabled: saveMode},
 				{Field: "server.max_requests", Key: "max_requests", Value: cfg.Server.MaxRequests, Enabled: saveMode},
+				{Field: "server.read_stall_timeout", Key: "read_stall_timeout", Value: cfg.Server.ReadStallTimeout.String(), Enabled: saveMode},
+				{Field: "server.write_stall_timeout", Key: "write_stall_timeout", Value: cfg.Server.WriteStallTimeout.String(), Enabled: saveMode},
 			},
 		},
 		{

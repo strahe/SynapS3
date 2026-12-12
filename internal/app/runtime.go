@@ -26,6 +26,7 @@ import (
 	"github.com/strahe/synaps3/internal/providerselect"
 	"github.com/strahe/synaps3/internal/s3access"
 	"github.com/strahe/synaps3/internal/s3iam"
+	"github.com/strahe/synaps3/internal/s3listener"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/systemtask"
@@ -99,6 +100,7 @@ type Runtime struct {
 	adminServer   *admin.Server
 	s3Server      *s3api.S3ApiServer
 	backend       *backend.SynapseBackend
+	cache         cache.Cache
 	cacheGate     *cacheaccess.Gate
 	accessTracker *cacheaccess.Tracker
 	monitoring    *observability.RuntimeMonitor
@@ -328,6 +330,7 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 		adminServer:   adminServer,
 		s3Server:      s3Server,
 		backend:       appBackend,
+		cache:         localCache,
 		cacheGate:     cacheGate,
 		accessTracker: accessTracker,
 		monitoring:    monitoring,
@@ -472,6 +475,10 @@ func (r *Runtime) AdminAddr() string {
 		return ""
 	}
 	return r.adminListener.Addr().String()
+}
+
+func (r *Runtime) CacheCapacity() cache.CapacitySnapshot {
+	return r.cache.CapacitySnapshot()
 }
 
 // Run serves all components and blocks until ctx is cancelled or a component
@@ -642,6 +649,7 @@ func s3ServerOptions(cfg config.ServerConfig) ([]s3api.Option, error) {
 		s3api.WithConcurrencyLimiter(cfg.MaxConnections, cfg.MaxRequests),
 		s3api.WithMpMaxParts(defaultS3MultipartMaxParts),
 		s3api.WithQuiet(),
+		s3api.WithWrapListener(s3listener.Wrap(cfg.ReadStallTimeout, cfg.WriteStallTimeout)),
 	}
 	if cfg.TLS.Enabled {
 		certificates := iamapi.NewCertStorage()
