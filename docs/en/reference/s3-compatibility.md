@@ -22,7 +22,7 @@ description: Look up which S3 operations SynapS3 supports, its object limits, an
 
 | Area | Operation | Status | Notes |
 | --- | --- | --- | --- |
-| Bucket | `CreateBucket` | Supported | |
+| Bucket | `CreateBucket` | Supported | Needs the `userplus` or `admin` role; see [Access Control](#access-control). |
 | Bucket | `HeadBucket` | Supported | |
 | Bucket | `ListBuckets` | Supported | |
 | Bucket | `DeleteBucket` | Not supported | Returns `501 NotImplemented`. |
@@ -61,6 +61,10 @@ Server-side encryption is not supported; requests with customer-provided keys (S
 ## Access Control
 
 Bucket ACL grants allow other S3 users to read, write, and list according to the granted permission. Even `FULL_CONTROL` does not allow `GetObjectAttributes`, deleting a specific version, `ListParts`, `AbortMultipartUpload`, or changing bucket configuration; these need the bucket owner or an S3 user with the `admin` role. A user with write permission can create and complete multipart uploads, but needs the owner or an admin to list parts or abort them.
+
+A `userplus` user may own up to `s3.max_buckets_per_user` buckets (default `10`); the next `CreateBucket` returns `400 TooManyBuckets`. Buckets created for the user in the dashboard count toward the limit but are not refused by it.
+
+The `public-read-write` ACL is refused with `403 AccessDenied` on `CreateBucket` and `PutBucketAcl`. `public-read` is allowed.
 
 ## Versioning and Deletion
 

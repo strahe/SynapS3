@@ -242,6 +242,7 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 		backend.WithCacheEvictionMessages(points.BackendCacheEviction),
 		backend.WithEvictionPolicy(evictionPolicy),
 		backend.WithDefaultCopies(cfg.Filecoin.DefaultCopies),
+		backend.WithMaxBucketsPerUser(cfg.S3.MaxBucketsPerUser),
 	)
 	iamService := s3iam.NewService(repos)
 	rootAccount, err := iamService.EnsureRootAccount(ctx)
@@ -504,7 +505,11 @@ func (r *Runtime) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	group, groupCtx := errgroup.WithContext(runCtx)
 	group.Go(func() error {
-		r.adminServer.RunDatabaseMetrics(groupCtx)
+		r.adminServer.RunMetrics(groupCtx)
+		return nil
+	})
+	group.Go(func() error {
+		r.adminServer.RunWalletMetrics(groupCtx)
 		return nil
 	})
 	group.Go(func() error {

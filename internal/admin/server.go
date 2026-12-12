@@ -7,12 +7,15 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -89,6 +92,11 @@ type Server struct {
 	// Track previously seen label sets to zero stale entries on refresh.
 	prevTaskLabels   map[[2]string]struct{}
 	prevObjectLabels map[string]struct{}
+
+	objects *objectSnapshot
+	// paymentRunway is the grade from the latest wallet sample that could read
+	// the runway. Nil until one has.
+	paymentRunway atomic.Pointer[synapse.ReadinessStatus]
 }
 
 func (s *Server) WithTaskService(service *taskengine.Service) *Server {
@@ -150,6 +158,9 @@ func New(
 		logger:                   logger,
 		startedAt:                time.Now(),
 	}
+	s.objects = newObjectSnapshot(func(ctx context.Context) (repository.ObjectOverviewSnapshot, error) {
+		return s.repos.Objects.OverviewSnapshot(ctx)
+	}, time.Now)
 	s.watchWalletOperationEvents()
 	return s
 }
@@ -436,8 +447,9 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 }
 
 type healthResponse struct {
-	Status string   `json:"status"`
-	Errors []string `json:"errors,omitempty"`
+	Status   string   `json:"status"`
+	Errors   []string `json:"errors,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -466,20 +478,36 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Update cache used bytes metric opportunistically.
-	CacheUsedBytes.Set(float64(s.cache.UsedBytes()))
-
 	w.Header().Set("Content-Type", "application/json")
 
-	resp := healthResponse{Status: "ok"}
+	resp := healthResponse{Status: "ok", Warnings: s.healthWarnings()}
 	status := http.StatusOK
 	if len(errs) > 0 {
 		resp.Status = "unhealthy"
 		resp.Errors = errs
 		status = http.StatusServiceUnavailable
+	} else if len(resp.Warnings) > 0 {
+		resp.Status = "warning"
 	}
 
 	writeJSON(w, status, resp)
+}
+
+// healthWarnings lists conditions that need attention while the node keeps
+// serving. /healthz is public, so a warning never carries an amount.
+func (s *Server) healthWarnings() []string {
+	runway := s.paymentRunway.Load()
+	if runway == nil {
+		return nil
+	}
+	switch *runway {
+	case synapse.ReadinessStatusBlocked:
+		return []string{"funds: payment runway has expired"}
+	case synapse.ReadinessStatusWarning:
+		return []string{"funds: payment runway is under 30 days"}
+	default:
+		return nil
+	}
 }
 
 func (s *Server) handleSetupHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -570,8 +598,9 @@ func (s *Server) handleAPITaskAcknowledge(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]string{"status": "acknowledged"})
 }
 
-// RunDatabaseMetrics samples read-only database statistics until cancellation.
-func (s *Server) RunDatabaseMetrics(ctx context.Context) {
+// RunMetrics refreshes the sampled cache, task, and object gauges until
+// cancellation.
+func (s *Server) RunMetrics(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
@@ -588,17 +617,36 @@ func (s *Server) RunDatabaseMetrics(ctx context.Context) {
 	}
 }
 
+// refreshMetrics samples tasks before objects. The two timeouts add up to less
+// than the refresh interval, so a slow object aggregate never delays the task
+// gauges.
 func (s *Server) refreshMetrics(ctx context.Context) {
+	s.refreshCacheMetrics()
+	s.refreshTaskMetrics(ctx)
+	s.refreshObjectMetrics(ctx)
+}
+
+func (s *Server) refreshCacheMetrics() {
+	CacheUsedBytes.Set(float64(s.cache.UsedBytes()))
+	paused := s.evictionPolicy == cache.EvictionPolicyLRU && !s.cacheAccessTracker.SafeForLRU()
+	if paused {
+		CacheLRUEvictionPaused.Set(1)
+	} else {
+		CacheLRUEvictionPaused.Set(0)
+	}
+}
+
+func (s *Server) refreshTaskMetrics(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	sample, err := s.repos.DatabaseMetrics(ctx)
+	counts, err := s.repos.Tasks.CountByScope(ctx, repository.TaskScopeWork)
 	if err != nil {
-		DatabaseMetricsCollectionSuccess.Set(0)
-		s.logger.Warn("failed to collect database metrics", "error", err)
+		DatabaseMetricsCollectionSuccess.WithLabelValues(metricsCollectionTasks).Set(0)
+		s.logger.Warn("failed to collect task metrics", "error", err)
 		return
 	}
-	currentTaskLabels := make(map[[2]string]struct{}, len(sample.Tasks))
-	for _, tc := range sample.Tasks {
+	currentTaskLabels := make(map[[2]string]struct{}, len(counts))
+	for _, tc := range counts {
 		if !isActiveTaskStatus(tc.Status) {
 			continue
 		}
@@ -612,8 +660,19 @@ func (s *Server) refreshMetrics(ctx context.Context) {
 		}
 	}
 	s.prevTaskLabels = currentTaskLabels
-	currentObjectLabels := make(map[string]struct{}, len(sample.Objects))
-	for _, oc := range sample.Objects {
+	DatabaseMetricsLastSuccess.WithLabelValues(metricsCollectionTasks).SetToCurrentTime()
+	DatabaseMetricsCollectionSuccess.WithLabelValues(metricsCollectionTasks).Set(1)
+}
+
+func (s *Server) refreshObjectMetrics(ctx context.Context) {
+	snapshot, err := s.objects.Refresh(ctx)
+	if err != nil {
+		DatabaseMetricsCollectionSuccess.WithLabelValues(metricsCollectionObjects).Set(0)
+		s.logger.Warn("failed to collect object metrics", "error", err)
+		return
+	}
+	currentObjectLabels := make(map[string]struct{}, len(snapshot.States))
+	for _, oc := range snapshot.States {
 		currentObjectLabels[oc.State] = struct{}{}
 		ObjectStateDistribution.WithLabelValues(oc.State).Set(float64(oc.Count))
 	}
@@ -623,8 +682,80 @@ func (s *Server) refreshMetrics(ctx context.Context) {
 		}
 	}
 	s.prevObjectLabels = currentObjectLabels
-	DatabaseMetricsLastSuccess.SetToCurrentTime()
-	DatabaseMetricsCollectionSuccess.Set(1)
+	DatabaseMetricsLastSuccess.WithLabelValues(metricsCollectionObjects).SetToCurrentTime()
+	DatabaseMetricsCollectionSuccess.WithLabelValues(metricsCollectionObjects).Set(1)
+}
+
+// RunWalletMetrics samples wallet and payment account funds until cancellation.
+func (s *Server) RunWalletMetrics(ctx context.Context) {
+	if s.wallet == nil {
+		return
+	}
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+
+	s.refreshWalletMetrics(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.refreshWalletMetrics(ctx)
+		}
+	}
+}
+
+// refreshWalletMetrics keeps the previous value of anything it could not read
+// and reports the sample as failed.
+func (s *Server) refreshWalletMetrics(ctx context.Context) {
+	info, err := s.wallet.GetWalletInfo(ctx)
+	if err != nil {
+		WalletMetricsCollectionSuccess.Set(0)
+		s.logger.Warn("failed to collect wallet metrics", "error", err)
+		return
+	}
+	complete := true
+	set := func(gauge prometheus.Gauge, baseUnits *big.Int) {
+		if baseUnits == nil {
+			complete = false
+			return
+		}
+		gauge.Set(tokenAmount(baseUnits))
+	}
+	set(WalletFILBalance, info.FILGasBalance)
+	set(WalletUSDFCBalance, info.USDFCWalletBalance)
+	if account := info.PaymentAccount; account == nil {
+		complete = false
+	} else {
+		set(PaymentAccountFunds, account.Funds)
+		set(PaymentAccountAvailableFunds, account.AvailableFunds)
+		set(PaymentAccountSpendPerDay, account.LockupRatePerDay)
+		switch {
+		case account.NoActiveSpend:
+			PaymentAccountRunwaySeconds.Set(math.Inf(1))
+		case account.RunwaySeconds != nil:
+			PaymentAccountRunwaySeconds.Set(float64(*account.RunwaySeconds))
+		default:
+			complete = false
+		}
+		if runway := synapse.PaymentRunwayStatus(account); runway != synapse.ReadinessStatusUnknown {
+			s.paymentRunway.Store(&runway)
+		}
+	}
+	if !complete {
+		WalletMetricsCollectionSuccess.Set(0)
+		s.logger.Warn("wallet metrics sample is incomplete", "errors", info.Errors)
+		return
+	}
+	WalletMetricsLastSuccess.SetToCurrentTime()
+	WalletMetricsCollectionSuccess.Set(1)
+}
+
+// tokenAmount converts FIL or USDFC base units, both 18-decimal, to tokens.
+func tokenAmount(baseUnits *big.Int) float64 {
+	amount, _ := new(big.Float).Quo(new(big.Float).SetInt(baseUnits), big.NewFloat(1e18)).Float64()
+	return amount
 }
 
 func isActiveTaskStatus(status string) bool {

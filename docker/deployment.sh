@@ -398,6 +398,7 @@ verify_deployment() {
 
   case "$local_body" in
     *'"status":"ok"'*) local_status=ok ;;
+    *'"status":"warning"'*) local_status=warning ;;
     *'"status":"setup"'*) local_status=setup ;;
     *'"status":"unhealthy"'*)
       echo "SynapS3 is unhealthy. Run: make docker-logs DOCKER_SERVICE=synaps3" >&2
@@ -412,11 +413,11 @@ verify_deployment() {
   case ":$compose_files:" in
     *:compose.admin-https.yaml:*) ;;
     *)
-      if [ "$local_status" = ok ]; then
-        echo "Local Admin is ready at http://127.0.0.1:9090/."
-      else
-        echo "Local Admin is reachable, but SynapS3 still requires setup."
-      fi
+      case "$local_status" in
+        ok) echo "Local Admin is ready at http://127.0.0.1:9090/." ;;
+        warning) echo "Local Admin is ready at http://127.0.0.1:9090/, with the warnings shown above." ;;
+        *) echo "Local Admin is reachable, but SynapS3 still requires setup." ;;
+      esac
       return
       ;;
   esac
@@ -461,6 +462,7 @@ verify_deployment() {
   echo "Public Admin HTTPS: $https_body"
   case "$https_body" in
     *'"status":"ok"'*) echo "SynapS3 Admin HTTPS is ready at https://$domain/." ;;
+    *'"status":"warning"'*) echo "SynapS3 Admin HTTPS is ready at https://$domain/, with the warnings shown above." ;;
     *'"status":"setup"'*) echo "Admin HTTPS is ready at https://$domain/, but SynapS3 still requires setup." ;;
     *'"status":"unhealthy"'*)
       echo "Admin HTTPS is ready, but SynapS3 is unhealthy. Run: make docker-logs DOCKER_SERVICE=synaps3" >&2

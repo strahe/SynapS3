@@ -19,7 +19,7 @@ If the status is not `ok`, go to the matching section below. Status meanings are
 
 `{"status":"setup"}` means required settings are missing or invalid. `synaps3 admin status` and the **Settings** page list them.
 
-The most common cause is a missing wallet private key. Set `SYNAPS3_FILECOIN_PRIVATE_KEY` or `filecoin.private_key` (generate one with `synaps3 wallet generate` if needed), restart SynapS3, and check that `/healthz` returns `ok`.
+The most common cause is a missing wallet private key. Set `SYNAPS3_FILECOIN_PRIVATE_KEY` or `filecoin.private_key` (generate one with `synaps3 wallet generate` if needed), restart SynapS3, and check that `/healthz` no longer returns `setup`.
 
 ## Startup Fails
 
@@ -102,6 +102,12 @@ Fix the cause first: RPC connectivity, storage provider reachability, wallet fun
 For a failed replica, use **Retry** on the **Tasks** page or in the object's **Provenance** dialog. The replica is complete when it shows **Stored**.
 
 After you review a failure, select **Acknowledge** or run `synaps3 admin task acknowledge <id>` to move it to **Closed**. Acknowledging does not change its result or whether it can be retried. To clear many failures, open **Open**, filter by **Failed** and optionally **Operation**, and select **Acknowledge all**; or run `synaps3 admin task acknowledge --type <type> --yes`. Failures recorded after you confirm stay open.
+
+## Low Funds
+
+A `warning` status with `funds: payment runway is under 30 days` means the payment account runs out within 30 days at the current spend; `funds: payment runway has expired` means it already has. SynapS3 keeps serving. After the runway expires, uploads stay in the cache without being registered on Filecoin, and new buckets stay in preparation, until the account is funded.
+
+Deposit USDFC on the **Wallet** page or with `synaps3 wallet deposit <amount>`. SynapS3 rechecks the runway every five minutes.
 
 ## Wallet Operations
 

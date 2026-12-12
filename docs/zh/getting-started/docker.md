@@ -81,9 +81,9 @@ make docker-up
 make docker-verify
 ```
 
-`docker-verify` 检查本机 `/healthz`。启用 Admin HTTPS 时，还会检查证书、公网 `/healthz` 和 HTTP 到 HTTPS 的重定向。状态为 `ok` 后再承接 S3 流量；其他状态见[健康检查与指标](../operations/health-metrics.md#健康检查)。
+`docker-verify` 检查本机 `/healthz`。启用 Admin HTTPS 时，还会检查证书、公网 `/healthz` 和 HTTP 到 HTTPS 的重定向。状态为 `ok` 或 `warning` 后再承接 S3 流量；其他状态见[健康检查与指标](../operations/health-metrics.md#健康检查)。
 
-启用 Admin HTTPS 后，`https://admin.example.com/healthz` 无需凭据即可访问，`unhealthy` 响应会列出失败的检查项。如果这些信息不能公开，改用 SSH 隧道访问本机 Admin。
+启用 Admin HTTPS 后，`https://admin.example.com/healthz` 无需凭据即可访问，`unhealthy` 和 `warning` 响应会列出问题所在。如果这些信息不能公开，改用 SSH 隧道访问本机 Admin。
 
 在私密终端中输出初始 Admin 密码，并保存到密码管理器。用户名是 `admin`。
 
@@ -97,7 +97,7 @@ make docker-password
 ssh -L 9090:127.0.0.1:9090 user@server
 ```
 
-在仪表盘打开 **Wallet**，用 **Fund** 存入 USDFC，再点击 **Approve FWSS**。两步都完成后才能上传。
+在仪表盘打开 **Wallet**，用 **Fund** 存入 USDFC，再点击 **Approve FWSS**。两步都完成后才能上传。这次批准允许 FWSS 从支付账户扣款，额度不设上限。
 
 在容器内运行 Admin CLI 命令：
 

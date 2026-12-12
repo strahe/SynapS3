@@ -14,7 +14,7 @@ Complete these checks before you serve production traffic.
 | S3 API (`server.port`, default `:8080`) | Serve it over TLS, natively or through your own proxy. Over plain HTTP, anyone on the network path can read uploaded data and may be able to replace it. Expose it only to the clients that need it. |
 | Dashboard and Admin API (`admin.addr`, default `127.0.0.1:9090`) | Keep it on loopback. For remote access, use an SSH tunnel, the Docker Admin HTTPS option, or an HTTPS reverse proxy with access control. Never bind it to a public interface. |
 | `/metrics` | Requires Admin authentication. Scrape it from the same host or a private network. |
-| `/healthz` | Requires no authentication. An `unhealthy` response names the failing check. |
+| `/healthz` | Requires no authentication. An `unhealthy` or `warning` response names what is wrong, without amounts. |
 
 The Admin API can change data, S3 credentials, and wallet funds. Keep `admin.auth.enabled = true`. Behind a reverse proxy, set `admin.trusted_proxies` to the proxy address only if the proxy strips forwarded headers sent by clients.
 
@@ -31,7 +31,7 @@ SynapS3 needs outbound access to `filecoin.rpc_url` and to the storage providers
 
 - Keep `SYNAPS3_FILECOIN_PRIVATE_KEY` in the host environment, `.env`, or a secret manager.
 - Keep the Admin password in a password manager. If it is lost or exposed, run `synaps3 admin-auth reset-password --config <path>` and restart SynapS3; this also signs out all browser sessions.
-- Fund the wallet before uploads: keep FIL for gas, deposit USDFC, and approve FWSS on the **Wallet** page or with the CLI:
+- Fund the wallet before uploads: keep FIL for gas, deposit USDFC, and approve FWSS (an unlimited allowance) on the **Wallet** page or with the CLI:
 
   ```bash
   synaps3 wallet deposit 2 # 2 USDFC
@@ -60,6 +60,7 @@ Monitor at least:
 
 - the `status` field of `/healthz`, not only the HTTP status;
 - `synaps3_cache_used_bytes` against `cache.max_size_gb`;
+- `synaps3_payment_account_runway_seconds` and `synaps3_wallet_fil_balance`;
 - `synaps3_task_queue_depth` and the failed task count from `synaps3 admin task stats`;
 - storage provider and data set health on the dashboard.
 

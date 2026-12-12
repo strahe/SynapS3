@@ -31,6 +31,7 @@ type SynapseBackend struct {
 	cacheEvictionMessages *taskengine.Messenger
 	evictionPolicy        cache.EvictionPolicy
 	defaultCopies         int
+	maxBucketsPerUser     int
 	logger                *slog.Logger
 }
 
@@ -61,6 +62,14 @@ func WithCacheEvictionMessages(messages *taskengine.Messenger) Option {
 func WithDefaultCopies(copies int) Option {
 	return func(b *SynapseBackend) {
 		b.defaultCopies = copies
+	}
+}
+
+// WithMaxBucketsPerUser sets the OwnerBucketLimit that CreateBucket passes to
+// bucketlifecycle.
+func WithMaxBucketsPerUser(limit int) Option {
+	return func(b *SynapseBackend) {
+		b.maxBucketsPerUser = limit
 	}
 }
 

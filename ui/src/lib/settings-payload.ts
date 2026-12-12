@@ -21,6 +21,7 @@ export function buildSettingsPayload(
 
   payload.s3 = {}
   if (include('s3.region')) payload.s3.region = form.s3.region
+  if (include('s3.max_buckets_per_user')) payload.s3.max_buckets_per_user = form.s3.max_buckets_per_user
 
   payload.filecoin = {}
   if (include('filecoin.network')) payload.filecoin.network = form.filecoin.network

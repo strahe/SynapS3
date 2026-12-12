@@ -1006,6 +1006,7 @@ export interface TaskStatusCount {
 export interface PaymentAccountData {
   funds: string | null
   available_funds: string | null
+  withdrawable_funds: string | null
   lockup_current: string | null
   lockup_rate: string | null
   lockup_last_settled_at: string | null
@@ -1155,6 +1156,7 @@ export interface SettingsTLSConfig {
 
 export interface SettingsS3Config {
   region: string
+  max_buckets_per_user: number
 }
 
 export interface SettingsFilecoinConfig {

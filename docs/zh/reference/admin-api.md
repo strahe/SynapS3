@@ -240,12 +240,14 @@ curl -s -u admin "http://127.0.0.1:9090/api/v1/tasks/acknowledge/preview?type=st
 | `GET` | `/api/v1/wallet` | 钱包地址、余额、支付账户和 FWSS 批准状态。 |
 | `POST` | `/api/v1/wallet/fund` | 向支付账户存入 USDFC。请求体：`client_request_id`、`amount`。 |
 | `POST` | `/api/v1/wallet/withdraw` | 从支付账户取出 USDFC。请求体：`client_request_id`、`amount`。 |
-| `POST` | `/api/v1/wallet/approve` | 批准 FWSS。请求体只有 `client_request_id`。 |
+| `POST` | `/api/v1/wallet/approve` | 批准 FWSS 从支付账户扣款，额度不设上限。请求体只有 `client_request_id`。 |
 | `GET` | `/api/v1/wallet/operations` | 最近的钱包操作。 |
 | `GET` | `/api/v1/filecoin/readiness` | Filecoin 就绪检查。 |
 | `POST` | `/api/v1/filecoin/readiness/preflight` | 保存前检查 Filecoin 设置。 |
 
 `amount` 是以 USDFC 最小单位表示的十进制字符串。这些端点会发送链上交易，动用钱包资金。
+
+钱包响应里的 `payment_account.withdrawable_funds` 是取出后仍保留 30 天余量的最大金额，未知时为 `null`。仪表盘的 **Max** 按它填写。超过它的提现仍会被接受。
 
 ### 设置与 S3 用户
 
@@ -262,7 +264,7 @@ curl -s -u admin "http://127.0.0.1:9090/api/v1/tasks/acknowledge/preview?type=st
 
 `GET /api/v1/settings` 还返回 `runtime_filecoin_default_copies`，即当前进程使用的默认目标副本数；`config.filecoin.default_copies` 是下次重启后生效的已保存值。
 
-`POST /api/v1/s3-users` 接受 `role`（`user`、`userplus`、`admin`；默认 `userplus`）和可选的 `name`。`PUT` 接受其中任一字段；`"name": ""` 清除名称。名称最多 128 个字符，不能包含控制字符，且不能重复（区分大小写）；重复时返回 `409`。创建和轮换的响应中包含 secret key，之后不再显示。
+`POST /api/v1/s3-users` 接受 `role`（`user`、`userplus`、`admin`；默认 `user`）和可选的 `name`。`PUT` 接受其中任一字段；`"name": ""` 清除名称。名称最多 128 个字符，不能包含控制字符，且不能重复（区分大小写）；重复时返回 `409`。创建和轮换的响应中包含 secret key，之后不再显示。
 
 ```bash
 curl -X POST http://127.0.0.1:9090/api/v1/s3-users \

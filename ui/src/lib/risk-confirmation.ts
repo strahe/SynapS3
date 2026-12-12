@@ -83,6 +83,15 @@ export function collectSettingsRiskChanges(
     )
   }
   addChanged('s3.region', initial.s3.region, next.s3.region, 'medium', 'Changes the S3 region reported to clients.')
+  if (next.s3.max_buckets_per_user > initial.s3.max_buckets_per_user) {
+    addChanged(
+      's3.max_buckets_per_user',
+      initial.s3.max_buckets_per_user,
+      next.s3.max_buckets_per_user,
+      'medium',
+      'Lets each User+ S3 user create more buckets, which spend wallet funds.'
+    )
+  }
 
   addChanged(
     'filecoin.network',

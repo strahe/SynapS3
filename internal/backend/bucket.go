@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/bucketlifecycle"
@@ -21,18 +22,23 @@ func (b *SynapseBackend) CreateBucket(ctx context.Context, input *s3.CreateBucke
 	}
 	name := *input.Bucket
 
-	owner, err := ownerFromACL(defaultACL)
+	acl, err := parseBucketACL(defaultACL)
 	if err != nil {
 		return invalidArgument("ACL")
 	}
-	if owner != "" {
-		err = b.createBucketWithOwner(ctx, name, owner, defaultACL)
-	} else {
-		err = b.createBucketWithOwner(ctx, name, "", defaultACL)
+	if acl.IsPublic(auth.PermissionWrite) {
+		return s3err.GetAPIError(s3err.ErrAccessDenied)
 	}
-	if err != nil {
+	if err := b.createBucketWithOwner(ctx, name, acl.Owner, defaultACL); err != nil {
 		if errors.Is(err, repository.ErrAlreadyExists) {
 			return s3err.GetAPIError(s3err.ErrBucketAlreadyExists)
+		}
+		if errors.Is(err, bucketlifecycle.ErrBucketLimitReached) {
+			return s3err.APIError{
+				Code:           "TooManyBuckets",
+				Description:    "You have attempted to create more buckets than allowed.",
+				HTTPStatusCode: http.StatusBadRequest,
+			}
 		}
 		if errors.Is(err, auth.ErrNoSuchUser) {
 			return s3err.GetAPIError(s3err.ErrAccessDenied)
@@ -48,9 +54,10 @@ func (b *SynapseBackend) createBucketWithOwner(ctx context.Context, name, owner 
 		ownerPtr = &owner
 	}
 	bucket, err := b.bucketLifecycle.CreateWithOptions(ctx, bucketlifecycle.CreateOptions{
-		Name:           name,
-		ACL:            acl,
-		OwnerAccessKey: ownerPtr,
+		Name:             name,
+		ACL:              acl,
+		OwnerAccessKey:   ownerPtr,
+		OwnerBucketLimit: b.maxBucketsPerUser,
 	})
 	if errors.Is(err, bucketlifecycle.ErrOwnerNotFound) {
 		return auth.ErrNoSuchUser
@@ -62,15 +69,11 @@ func (b *SynapseBackend) createBucketWithOwner(ctx context.Context, name, owner 
 	return nil
 }
 
-func ownerFromACL(data []byte) (string, error) {
+func parseBucketACL(data []byte) (auth.ACL, error) {
 	if len(data) == 0 {
-		return "", nil
+		return auth.ACL{}, nil
 	}
-	acl, err := auth.ParseACL(data)
-	if err != nil {
-		return "", err
-	}
-	return acl.Owner, nil
+	return auth.ParseACL(data)
 }
 
 func (b *SynapseBackend) HeadBucket(ctx context.Context, input *s3.HeadBucketInput) (*s3.HeadBucketOutput, error) {

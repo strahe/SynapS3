@@ -630,6 +630,7 @@ func TestFieldMetadataDefinesEnvMappings(t *testing.T) {
 	}{
 		{env: "SYNAPS3_SERVER_PORT", field: "server.port"},
 		{env: "SYNAPS3_S3_REGION", field: "s3.region"},
+		{env: "SYNAPS3_S3_MAX_BUCKETS_PER_USER", field: "s3.max_buckets_per_user"},
 		{env: "SYNAPS3_FILECOIN_PRIVATE_KEY", field: "filecoin.private_key"},
 		{env: "SYNAPS3_FILECOIN_UPLOAD_SPEED_TEST_AUTO_SCOPE", field: "filecoin.upload_speed_test.auto_scope"},
 		{env: "SYNAPS3_FILECOIN_UPLOAD_SPEED_TEST_RETEST_INTERVAL", field: "filecoin.upload_speed_test.retest_interval"},

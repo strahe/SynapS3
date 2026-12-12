@@ -83,7 +83,7 @@ func (s *Server) handleAPICreateS3User(w http.ResponseWriter, r *http.Request) {
 	if !s.decodeS3UserWriteJSON(w, r, &req) {
 		return
 	}
-	role, ok := parseS3UserRole(req.Role, auth.RoleUserPlus)
+	role, ok := parseS3UserRole(req.Role, auth.RoleUser)
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, settingsErrorResponse{Error: "invalid S3 user role"})
 		return

@@ -33,8 +33,9 @@ func WithAdminTimeout(timeout time.Duration) AdminClientOption {
 }
 
 type HealthResponse struct {
-	Status string   `json:"status"`
-	Errors []string `json:"errors,omitempty"`
+	Status   string   `json:"status"`
+	Errors   []string `json:"errors,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type SettingsResponse struct {

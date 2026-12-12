@@ -9,10 +9,10 @@ SynapS3 requires path-style addressing. The examples use `http://localhost:8080`
 
 ## Create Credentials
 
-Create an S3 user on the dashboard's **S3 users** page, or with the CLI:
+Create an S3 user with the **User+** role on the dashboard's **S3 users** page, or with the CLI:
 
 ```bash
-synaps3 admin s3-user create
+synaps3 admin s3-user create --role userplus
 synaps3 admin s3-user list
 ```
 
@@ -20,8 +20,8 @@ The CLI needs the Admin password; see [Admin Commands](../reference/cli.md#admin
 
 | Role | Dashboard label | Permissions |
 | --- | --- | --- |
-| `userplus` (default) | **User+** | Creates buckets and accesses the buckets it owns. |
-| `user` | **User** | Accesses the buckets it owns; cannot create buckets. |
+| `user` (default) | **User** | Accesses the buckets it owns; cannot create buckets. |
+| `userplus` | **User+** | Creates buckets, which spend wallet funds and cannot be deleted, until it owns `s3.max_buckets_per_user`; accesses the buckets it owns. |
 | `admin` | **Admin** | Accesses all buckets and administers S3 API operations. |
 
 Bucket names are written to Filecoin data set metadata, which is public on-chain. Do not put sensitive information in bucket names.
@@ -94,7 +94,8 @@ mc cat synaps3/demo/hello.txt
 
 | Symptom | Fix |
 | --- | --- |
-| `AccessDenied` | Check the access key and secret key. Creating a bucket needs the `userplus` or `admin` role. |
+| `AccessDenied` | Check the access key and secret key. Creating a bucket needs the `userplus` or `admin` role. A bucket cannot be made `public-read-write`. |
+| `TooManyBuckets` | The user owns as many buckets as `s3.max_buckets_per_user` allows. Raise the limit, or create the bucket for the user in the dashboard. |
 | The client uses virtual-hosted bucket URLs | Enable path-style addressing. |
 | `503 SlowDown` | Read the error message and see [S3 Requests Return SlowDown](../operations/troubleshooting.md#s3-requests-return-slowdown). |
 | Object size is rejected | Keep the object at or below 1,065,353,216 bytes. |
