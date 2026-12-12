@@ -903,10 +903,12 @@ type adminSettingsConfig struct {
 }
 
 type adminSettingsServerConfig struct {
-	Port           string                 `json:"port"`
-	TLS            adminSettingsTLSConfig `json:"tls"`
-	MaxConnections int                    `json:"max_connections"`
-	MaxRequests    int                    `json:"max_requests"`
+	Port              string                 `json:"port"`
+	TLS               adminSettingsTLSConfig `json:"tls"`
+	MaxConnections    int                    `json:"max_connections"`
+	MaxRequests       int                    `json:"max_requests"`
+	ReadStallTimeout  string                 `json:"read_stall_timeout"`
+	WriteStallTimeout string                 `json:"write_stall_timeout"`
 }
 
 type adminSettingsTLSConfig struct {
@@ -1048,6 +1050,8 @@ var adminEditableSettings = map[string]adminSettingSpec{
 	"server.port":                                {path: []string{"server", "port"}, kind: adminSettingString},
 	"server.max_connections":                     {path: []string{"server", "max_connections"}, kind: adminSettingInt},
 	"server.max_requests":                        {path: []string{"server", "max_requests"}, kind: adminSettingInt},
+	"server.read_stall_timeout":                  {path: []string{"server", "read_stall_timeout"}, kind: adminSettingString},
+	"server.write_stall_timeout":                 {path: []string{"server", "write_stall_timeout"}, kind: adminSettingString},
 	"server.tls.enabled":                         {path: []string{"server", "tls", "enabled"}, kind: adminSettingBool},
 	"server.tls.cert_file":                       {path: []string{"server", "tls", "cert_file"}, kind: adminSettingString},
 	"server.tls.key_file":                        {path: []string{"server", "tls", "key_file"}, kind: adminSettingString},
@@ -1424,6 +1428,8 @@ func writeAdminSettingsSummary(w io.Writer, settings adminSettingsResponse) erro
 				{Name: "server.port", Value: settings.Config.Server.Port},
 				{Name: "server.max_connections", Value: strconv.Itoa(settings.Config.Server.MaxConnections)},
 				{Name: "server.max_requests", Value: strconv.Itoa(settings.Config.Server.MaxRequests)},
+				{Name: "server.read_stall_timeout", Value: settings.Config.Server.ReadStallTimeout},
+				{Name: "server.write_stall_timeout", Value: settings.Config.Server.WriteStallTimeout},
 				{Name: "server.tls.enabled", Value: formatAdminYesNo(settings.Config.Server.TLS.Enabled)},
 			},
 		},

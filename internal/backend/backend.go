@@ -120,3 +120,7 @@ func (b *SynapseBackend) String() string {
 func (b *SynapseBackend) Shutdown() {
 	b.logger.Info("shutting down SynapS3 backend")
 }
+
+func (b *SynapseBackend) StoresDotSegmentKeys() bool {
+	return true
+}

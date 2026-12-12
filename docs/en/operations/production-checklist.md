@@ -11,7 +11,7 @@ Complete these checks before you serve production traffic.
 
 | Surface | Exposure |
 | --- | --- |
-| S3 API (`server.port`, default `:8080`) | Serve it over TLS, natively or through your own proxy. Expose it only to the clients that need it. |
+| S3 API (`server.port`, default `:8080`) | Serve it over TLS, natively or through your own proxy. Over plain HTTP, anyone on the network path can read uploaded data and may be able to replace it. Expose it only to the clients that need it. |
 | Dashboard and Admin API (`admin.addr`, default `127.0.0.1:9090`) | Keep it on loopback. For remote access, use an SSH tunnel, the Docker Admin HTTPS option, or an HTTPS reverse proxy with access control. Never bind it to a public interface. |
 | `/metrics` | Requires Admin authentication. Scrape it from the same host or a private network. |
 | `/healthz` | Requires no authentication. An `unhealthy` response names the failing check. |

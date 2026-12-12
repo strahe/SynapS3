@@ -17,7 +17,8 @@ DOCKER_DEPLOYMENT ?= sh docker/deployment.sh
 # cannot observe.
 RACE_PACKAGES := ./internal/admin ./internal/app ./internal/backend ./internal/cache ./internal/cacheaccess \
                  ./internal/objectreader ./internal/observability ./internal/provider ./internal/s3access \
-                 ./internal/storagecommit ./internal/synapse ./internal/task ./internal/task/transfer ./internal/worker
+                 ./internal/s3listener ./internal/storagecommit ./internal/synapse ./internal/task \
+                 ./internal/task/transfer ./internal/worker
 
 VERSION  := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -65,7 +66,7 @@ test-race:
 # Keep PR race checks focused on shared-memory contracts; run test-race for
 # the complete package suites when investigating concurrency changes.
 test-race-ci:
-	$(CGO) go test $(GOFLAGS) $(GO_TEST_P) -race -tags dev -count=1 ./internal/cache ./internal/cacheaccess ./internal/objectreader ./internal/s3access ./internal/task/transfer
+	$(CGO) go test $(GOFLAGS) $(GO_TEST_P) -race -tags dev -count=1 ./internal/cache ./internal/cacheaccess ./internal/objectreader ./internal/s3access ./internal/s3listener ./internal/task/transfer
 	$(CGO) go test $(GOFLAGS) -race -tags dev -count=1 -run '^Test(AdminEventHub.*|CachedWalletQuerier_(CoalescesConcurrentMisses|WaiterContextCanCancel))$$' ./internal/admin
 	$(CGO) go test $(GOFLAGS) -race -tags dev -count=1 -run '^Test((PutObject|CopyObject|CompleteMultipart)HoldsContentGateThroughVersionTransaction|RequestContext.*)$$' ./internal/backend
 	$(CGO) go test $(GOFLAGS) -race -tags dev -count=1 -run '^Test(CacheCapacity(CompletionPreservesDemandUntilArchiveCommits|MergesRefusalBeforeCompletingAfterUpload|TaskEvictsLRUItemsOnlyToCleanupTarget)|LRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess)$$' ./internal/task

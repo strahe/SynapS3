@@ -1105,6 +1105,27 @@ func TestValidate_MaxRequests_ExceedsMaxConnections(t *testing.T) {
 	}
 }
 
+func TestValidate_ServerStallTimeouts_MustBePositive(t *testing.T) {
+	tests := []struct {
+		field string
+		set   func(*Config, time.Duration)
+	}{
+		{"server.read_stall_timeout", func(cfg *Config, d time.Duration) { cfg.Server.ReadStallTimeout = d }},
+		{"server.write_stall_timeout", func(cfg *Config, d time.Duration) { cfg.Server.WriteStallTimeout = d }},
+	}
+	for _, tt := range tests {
+		for _, value := range []time.Duration{0, -time.Second} {
+			t.Run(tt.field+"="+value.String(), func(t *testing.T) {
+				cfg := validConfig()
+				tt.set(cfg, value)
+				if errs := cfg.FieldValidationErrors(); !hasConfigFieldError(errs, tt.field) {
+					t.Fatalf("FieldValidationErrors() = %v, want an error for %s", errs, tt.field)
+				}
+			})
+		}
+	}
+}
+
 func TestRemovedTaskConfigurationIsRejected(t *testing.T) {
 	for _, field := range []string{"max_retries", "retention"} {
 		t.Run(field, func(t *testing.T) {

@@ -38,6 +38,7 @@ description: 查询 SynapS3 支持哪些 S3 操作、对象限制，以及版本
 | Ownership controls | `PutBucketOwnershipControls` | 部分支持 | 只接受 `BucketOwnerPreferred`。 |
 | Ownership controls | `DeleteBucketOwnershipControls` | 部分支持 | 存储桶保持 `BucketOwnerPreferred`。 |
 | Object | `PutObject` | 支持 | |
+| Object | `PostObject` | 支持 | |
 | Object | `GetObject` | 支持 | 支持单个字节范围。对存在 Filecoin 上且未缓存的对象做 Range 读取时，会从存储提供方下载整个对象。 |
 | Object | `HeadObject` | 支持 | 返回所请求版本的自定义元数据。 |
 | Object | `DeleteObject` | 支持 | 见[版本控制与删除](#版本控制与删除)。 |
@@ -68,7 +69,6 @@ Bucket ACL 授权允许其他 S3 用户按所授权限读取、写入和列出�
 - 不带 `versionId` 的 `DeleteObject` 会添加删除标记。
 - 带 `versionId` 的 `DeleteObject` 立即删除该版本或删除标记，否则直接失败；不会排队稍后执行。
 - 数据版本的存储工作仍在进行，或已提交的 Filecoin 交易等待确认时，删除该版本会失败并返回 `400 InvalidRequest`。从未提交过交易的失败存储工作不会阻止删除；存储工作也从不阻止删除删除标记。在 `DeleteObjects` 中，该错误只影响对应的键。
-- 在 `DeleteObjects` 中，如果某个键解析到存储桶之外（例如 `../file.txt`），整个请求会在删除任何对象前被拒绝。
 
 数据版本删除后，SynapS3 会移除不再被其他版本使用的远端副本，并请求各存储提供方删除其副本。不支持删除的存储提供方会保留其副本。移除完成前（通常几分钟内），向该存储桶上传相同字节会返回 `503 SlowDown`；之后再上传，会作为新数据保存。
 

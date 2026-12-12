@@ -38,6 +38,7 @@ description: Look up which S3 operations SynapS3 supports, its object limits, an
 | Ownership controls | `PutBucketOwnershipControls` | Partial | Accepts only `BucketOwnerPreferred`. |
 | Ownership controls | `DeleteBucketOwnershipControls` | Partial | The bucket keeps `BucketOwnerPreferred`. |
 | Object | `PutObject` | Supported | |
+| Object | `PostObject` | Supported | |
 | Object | `GetObject` | Supported | Supports a single byte range. A range read of an object on Filecoin that is not cached downloads the whole object from the storage provider. |
 | Object | `HeadObject` | Supported | Returns custom metadata of the requested version. |
 | Object | `DeleteObject` | Supported | See [Versioning and Deletion](#versioning-and-deletion). |
@@ -68,7 +69,6 @@ Buckets always keep versions.
 - `DeleteObject` without `versionId` adds a delete marker.
 - `DeleteObject` with `versionId` deletes that version or delete marker immediately, or fails; it is never queued.
 - Deleting a data version fails with `400 InvalidRequest` while its storage work is active or a submitted Filecoin transaction awaits confirmation. Failed storage work that never submitted a transaction does not block it, and storage work never blocks deleting a delete marker. In `DeleteObjects`, the error applies only to that key.
-- In `DeleteObjects`, a key that resolves outside the bucket, such as `../file.txt`, rejects the whole request before anything is deleted.
 
 After a data version is deleted, SynapS3 removes the remote replicas that no other version uses, and asks each storage provider to delete its copy. A storage provider that does not support deletion keeps its copy. Until the removal finishes, usually within minutes, uploading the same bytes to that bucket returns `503 SlowDown`; a later upload stores them as new data.
 

@@ -1173,9 +1173,11 @@ func adminTestSettings(network string, allowPrivate bool) map[string]any {
 		"env_managed":      map[string]string{},
 		"config": map[string]any{
 			"server": map[string]any{
-				"port":            ":8080",
-				"max_connections": 4096,
-				"max_requests":    512,
+				"port":                ":8080",
+				"max_connections":     4096,
+				"max_requests":        512,
+				"read_stall_timeout":  "1m0s",
+				"write_stall_timeout": "1m0s",
 				"tls": map[string]any{
 					"enabled":   false,
 					"cert_file": "",

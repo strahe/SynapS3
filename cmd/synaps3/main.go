@@ -450,6 +450,8 @@ func setupModeAllowedField(field string) bool {
 	case "server.port",
 		"server.max_connections",
 		"server.max_requests",
+		"server.read_stall_timeout",
+		"server.write_stall_timeout",
 		"server.tls.cert_file",
 		"server.tls.key_file",
 		"s3.region",

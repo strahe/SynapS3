@@ -53,6 +53,8 @@ Keep the configuration file, `.env`, and other credential files at mode `0600`, 
 | `server.port` | `:8080` |
 | `server.max_connections` | `4096` |
 | `server.max_requests` | `512` |
+| `server.read_stall_timeout` | `1m` |
+| `server.write_stall_timeout` | `1m` |
 | `s3.region` | `us-east-1` |
 | `filecoin.network` | `calibration` |
 | `filecoin.rpc_url` | `https://api.calibration.node.glif.io/rpc/v1` |
@@ -99,6 +101,7 @@ Keep the configuration file, `.env`, and other credential files at mode `0600`, 
 - `worker.tasks.commit_max_pieces`: `1` through `200`. `commit_max_wait`: `0s` through `30m`. `commit_max_backlog`: at least `commit_max_pieces`.
 - `worker.tasks.removal_max_pieces`: `1` through `200`. `removal_max_wait`: `0s` through `30m`.
 - `server.max_requests`: at most `server.max_connections`. `database.max_idle_conns`: at most `database.max_open_conns`.
+- `server.read_stall_timeout` and `server.write_stall_timeout`: more than `0s`.
 - `logging.level`: `debug`, `info`, `warn`, `error`. `logging.format`: `json`, `text`.
 - `admin.trusted_proxies`: IP addresses or CIDR ranges.
 
@@ -116,6 +119,8 @@ key_file = "/path/to/tls.key"
 The SynapS3 process must be able to read both files. Without native TLS, put the S3 API behind your own TLS proxy for production traffic.
 
 When more than `server.max_requests` S3 requests are in flight, extra requests receive `503 SlowDown`.
+
+SynapS3 closes an S3 connection that stops making progress. A connection may spend `server.read_stall_timeout` in total waiting for the client to send data, and `server.write_stall_timeout` in total waiting for the client to accept data. Moving 8 KiB in a direction starts that direction's time over, and sending response data also starts the read time over. A connection that sends nothing therefore closes after `server.read_stall_timeout`, and a transfer slower than 8 KiB per timeout is cut off.
 
 ## Cache
 

@@ -53,6 +53,8 @@ synaps3 admin settings get
 | `server.port` | `:8080` |
 | `server.max_connections` | `4096` |
 | `server.max_requests` | `512` |
+| `server.read_stall_timeout` | `1m` |
+| `server.write_stall_timeout` | `1m` |
 | `s3.region` | `us-east-1` |
 | `filecoin.network` | `calibration` |
 | `filecoin.rpc_url` | `https://api.calibration.node.glif.io/rpc/v1` |
@@ -99,6 +101,7 @@ synaps3 admin settings get
 - `worker.tasks.commit_max_pieces`：`1` 到 `200`。`commit_max_wait`：`0s` 到 `30m`。`commit_max_backlog`：不小于 `commit_max_pieces`。
 - `worker.tasks.removal_max_pieces`：`1` 到 `200`。`removal_max_wait`：`0s` 到 `30m`。
 - `server.max_requests` 不大于 `server.max_connections`；`database.max_idle_conns` 不大于 `database.max_open_conns`。
+- `server.read_stall_timeout` 和 `server.write_stall_timeout`：大于 `0s`。
 - `logging.level`：`debug`、`info`、`warn`、`error`。`logging.format`：`json`、`text`。
 - `admin.trusted_proxies`：IP 地址或 CIDR 网段。
 
@@ -116,6 +119,8 @@ key_file = "/path/to/tls.key"
 SynapS3 进程必须能读取这两个文件。不启用原生 TLS 时，生产 S3 流量要经过你自己的 TLS 代理。
 
 同时处理的 S3 请求超过 `server.max_requests` 时，多出的请求收到 `503 SlowDown`。
+
+SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发送数据的累计时间不能超过 `server.read_stall_timeout`，等待客户端接收数据的累计时间不能超过 `server.write_stall_timeout`。某个方向每传输 8 KiB，该方向重新计时；发出响应数据也会让读方向重新计时。因此连上以后不发数据的连接在 `server.read_stall_timeout` 后关闭，慢于每个超时 8 KiB 的传输会被断开。
 
 ## 缓存
 

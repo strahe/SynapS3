@@ -46,6 +46,8 @@ function baseConfig(): SettingsEditableConfig {
       port: ':8080',
       max_connections: 4096,
       max_requests: 512,
+      read_stall_timeout: '1m0s',
+      write_stall_timeout: '1m0s',
       tls: {
         enabled: true,
         cert_file: '/certs/current.pem',

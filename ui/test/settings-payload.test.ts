@@ -10,6 +10,8 @@ function baseConfig(): SettingsEditableConfig {
       port: ':8080',
       max_connections: 4096,
       max_requests: 512,
+      read_stall_timeout: '1m0s',
+      write_stall_timeout: '1m0s',
       tls: { enabled: false, cert_file: '', key_file: '' },
     },
     s3: { region: 'us-east-1' },
@@ -75,6 +77,24 @@ test('settings payload omits env-managed s3 access logging fields', () => {
   })
 
   assert.deepEqual(payload.logging?.s3_access, {})
+})
+
+test('settings payload includes S3 stall timeouts unless they are env-managed', () => {
+  const initial = baseConfig()
+  const form = baseConfig()
+  form.server.read_stall_timeout = '30s'
+  form.server.write_stall_timeout = '2m0s'
+
+  const editable = buildSettingsPayload(form, initial, {})
+  assert.equal(editable.server?.read_stall_timeout, '30s')
+  assert.equal(editable.server?.write_stall_timeout, '2m0s')
+
+  const managed = buildSettingsPayload(form, initial, {
+    'server.read_stall_timeout': 'SYNAPS3_SERVER_READ_STALL_TIMEOUT',
+    'server.write_stall_timeout': 'SYNAPS3_SERVER_WRITE_STALL_TIMEOUT',
+  })
+  assert.equal(managed.server?.read_stall_timeout, undefined)
+  assert.equal(managed.server?.write_stall_timeout, undefined)
 })
 
 test('settings payload includes editable filecoin observability fields', () => {

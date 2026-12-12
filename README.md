@@ -52,6 +52,7 @@ Clients must use path-style addressing. Objects can be at most 1,065,353,216 byt
 | Ownership controls | `PutBucketOwnershipControls` | ⚠️ | Accepts only `BucketOwnerPreferred`. |
 | Ownership controls | `DeleteBucketOwnershipControls` | ⚠️ | The bucket keeps `BucketOwnerPreferred`. |
 | Object | `PutObject` | ✅ | |
+| Object | `PostObject` | ✅ | |
 | Object | `GetObject` | ✅ | Supports a single byte range. A range read of an object on Filecoin that is not cached downloads the whole object from the storage provider. |
 | Object | `HeadObject` | ✅ | Returns custom metadata of the requested version. |
 | Object | `DeleteObject` | ✅ | See [Versioning and Deletion](https://synaps3.strahe.com/en/reference/s3-compatibility.html#versioning-and-deletion). |

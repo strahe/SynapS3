@@ -41,3 +41,37 @@ test('worker concurrency settings are saved and read back', async ({ page }) => 
     expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
   }
 })
+
+test('S3 stall timeout settings are saved and read back', async ({ page }) => {
+  const settingsServer = await startServer('1s')
+  try {
+    await page.goto(settingsServer.adminURL)
+    await page.getByLabel('Username').fill('admin')
+    await page.getByLabel('Password').fill('system-test-admin-password')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.getByRole('link', { name: 'Settings', exact: true }).click()
+    const readTimeout = page
+      .getByRole('group')
+      .filter({ has: page.getByText('Read stall timeout', { exact: true }) })
+      .getByRole('textbox')
+    const writeTimeout = page
+      .getByRole('group')
+      .filter({ has: page.getByText('Write stall timeout', { exact: true }) })
+      .getByRole('textbox')
+    await expect(readTimeout).toHaveValue('1m0s')
+    await expect(writeTimeout).toHaveValue('1m0s')
+    await readTimeout.fill('30s')
+    await writeTimeout.fill('2m0s')
+    const savedSettings = page.waitForResponse(
+      (response) => response.url().endsWith('/api/v1/settings') && response.request().method() === 'PUT'
+    )
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    expect((await savedSettings).status()).toBe(200)
+    await expect(page.getByText('Settings were saved. Restart SynapS3 to apply runtime changes.')).toBeVisible()
+    await page.reload()
+    await expect(readTimeout).toHaveValue('30s')
+    await expect(writeTimeout).toHaveValue('2m0s')
+  } finally {
+    expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
+  }
+})

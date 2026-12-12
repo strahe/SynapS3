@@ -54,10 +54,12 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	Port           string    `koanf:"port"`
-	TLS            TLSConfig `koanf:"tls"`
-	MaxConnections int       `koanf:"max_connections"`
-	MaxRequests    int       `koanf:"max_requests"`
+	Port              string        `koanf:"port"`
+	TLS               TLSConfig     `koanf:"tls"`
+	MaxConnections    int           `koanf:"max_connections"`
+	MaxRequests       int           `koanf:"max_requests"`
+	ReadStallTimeout  time.Duration `koanf:"read_stall_timeout"`
+	WriteStallTimeout time.Duration `koanf:"write_stall_timeout"`
 }
 
 type TLSConfig struct {
@@ -183,9 +185,11 @@ func DefaultConfig() (*Config, error) {
 func defaultConfig() *Config {
 	return &Config{
 		Server: ServerConfig{
-			Port:           ":8080",
-			MaxConnections: 4096,
-			MaxRequests:    512,
+			Port:              ":8080",
+			MaxConnections:    4096,
+			MaxRequests:       512,
+			ReadStallTimeout:  time.Minute,
+			WriteStallTimeout: time.Minute,
 		},
 		S3: S3Config{
 			Region: "us-east-1",
@@ -410,6 +414,12 @@ func (c *Config) FieldValidationErrors() []FieldError {
 	}
 	if c.Server.MaxRequests > c.Server.MaxConnections {
 		add("server.max_requests", fmt.Sprintf("(%d) must not exceed server.max_connections (%d)", c.Server.MaxRequests, c.Server.MaxConnections))
+	}
+	if c.Server.ReadStallTimeout <= 0 {
+		add("server.read_stall_timeout", fmt.Sprintf("must be positive, got %s", c.Server.ReadStallTimeout))
+	}
+	if c.Server.WriteStallTimeout <= 0 {
+		add("server.write_stall_timeout", fmt.Sprintf("must be positive, got %s", c.Server.WriteStallTimeout))
 	}
 
 	// TLS: cert and key required when enabled.

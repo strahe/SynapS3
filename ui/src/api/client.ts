@@ -1143,6 +1143,8 @@ export interface SettingsServerConfig {
   tls: SettingsTLSConfig
   max_connections: number
   max_requests: number
+  read_stall_timeout: string
+  write_stall_timeout: string
 }
 
 export interface SettingsTLSConfig {
@@ -1264,6 +1266,8 @@ export type SettingsUpdatePayload = Partial<{
     tls: Partial<SettingsTLSConfig>
     max_connections: number
     max_requests: number
+    read_stall_timeout: string
+    write_stall_timeout: string
   }>
   s3: Partial<SettingsS3Config>
   filecoin: Partial<Omit<SettingsFilecoinConfig, 'observability' | 'upload_speed_test'>> & {
