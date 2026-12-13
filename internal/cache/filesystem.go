@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const privateDirMode os.FileMode = 0o700
@@ -137,40 +138,81 @@ func NewFilesystem(dir string, maxBytes int64) (*Filesystem, error) {
 
 	f := &Filesystem{root: absRoot, maxBytes: maxBytes}
 
-	var totalBytes int64
-	var fileCount int
-	var tmpRemoved int
-
-	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			return nil
-		}
-		// Remove stale temp files from interrupted writes.
-		if strings.HasPrefix(d.Name(), ".synaps3-") && strings.HasSuffix(d.Name(), ".tmp") {
-			if rmErr := os.Remove(path); rmErr == nil {
-				tmpRemoved++
-			}
-			return nil
-		}
-		info, infoErr := d.Info()
-		if infoErr != nil {
-			return nil // skip unreadable files
-		}
-		totalBytes += info.Size()
-		fileCount++
-		return nil
-	})
-	if err != nil {
+	scan := startupScan{root: absRoot, lastProgress: time.Now()}
+	if err := scan.walkDir(absRoot); err != nil {
 		return nil, fmt.Errorf("walking cache dir: %w", err)
 	}
 
-	f.usedBytes.Store(totalBytes)
-	slog.Info("cache initialized", "root", absRoot, "files", fileCount, "bytes", totalBytes, "stale_tmp_removed", tmpRemoved)
+	f.usedBytes.Store(scan.bytes)
+	slog.Info("cache initialized", "root", absRoot, "files", scan.files, "bytes", scan.bytes, "stale_tmp_removed", scan.tmpRemoved)
 
 	return f, nil
+}
+
+const (
+	startupWalkBatch        = 256
+	startupProgressInterval = 10 * time.Second
+)
+
+type startupScan struct {
+	root         string
+	files        int
+	bytes        int64
+	tmpRemoved   int
+	lastProgress time.Time
+}
+
+// walkDir reads dir in batches of startupWalkBatch entries and removes the
+// directory's stale temp files once it has been read to the end.
+func (s *startupScan) walkDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+
+	var stale []string
+	for {
+		entries, readErr := d.ReadDir(startupWalkBatch)
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			switch {
+			case entry.IsDir():
+				if err := s.walkDir(path); err != nil {
+					return err
+				}
+			case strings.HasPrefix(entry.Name(), ".synaps3-") && strings.HasSuffix(entry.Name(), ".tmp"):
+				stale = append(stale, path)
+			default:
+				if info, infoErr := entry.Info(); infoErr == nil {
+					s.bytes += info.Size()
+					s.files++
+				}
+			}
+			s.logProgress()
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	for _, path := range stale {
+		if os.Remove(path) == nil {
+			s.tmpRemoved++
+		}
+	}
+	return nil
+}
+
+func (s *startupScan) logProgress() {
+	now := time.Now()
+	if now.Sub(s.lastProgress) < startupProgressInterval {
+		return
+	}
+	s.lastProgress = now
+	slog.Info("scanning cache directory", "root", s.root, "files", s.files, "bytes", s.bytes)
 }
 
 func ensurePrivateDir(path string) error {

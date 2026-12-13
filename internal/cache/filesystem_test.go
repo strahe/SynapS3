@@ -379,6 +379,59 @@ func TestStartupWalk(t *testing.T) {
 	}
 }
 
+func TestStartupWalkReadsLargeDirectoriesCompletely(t *testing.T) {
+	root := t.TempDir()
+	var want int64
+	var kept, stale []string
+	write := func(rel string, size int) {
+		t.Helper()
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, bytes.Repeat([]byte("x"), size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(filepath.Base(rel), ".synaps3-") && strings.HasSuffix(rel, ".tmp") {
+			stale = append(stale, path)
+			return
+		}
+		kept = append(kept, path)
+		want += int64(size)
+	}
+	for i := range 2*startupWalkBatch + 7 {
+		write(filepath.Join("bucket", ".contents", fmt.Sprintf("%d", i)), i%13+1)
+		if i%50 == 0 {
+			write(filepath.Join("bucket", ".contents", fmt.Sprintf(".synaps3-%d.tmp", i)), 5)
+		}
+	}
+	write(filepath.Join("bucket", ".quarantine", "3"), 11)
+	write(filepath.Join("bucket", ".quarantine", ".synaps3-q.tmp"), 5)
+	write(filepath.Join("bucket", "a", "b", "key"), 17)
+	write(filepath.Join("other", "key.tmp"), 19)
+	write(filepath.Join("other", ".synaps3-notes"), 23)
+	write(filepath.Join(".multipart", "upload", "1"), 29)
+	write(filepath.Join(".multipart", "upload", ".synaps3-p.tmp"), 5)
+
+	fs, err := NewFilesystem(root, 0)
+	if err != nil {
+		t.Fatalf("NewFilesystem: %v", err)
+	}
+	if got := fs.UsedBytes(); got != want {
+		t.Fatalf("UsedBytes = %d, want %d", got, want)
+	}
+	for _, path := range stale {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stale temp file %s remains: %v", path, err)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("file %s was not kept: %v", path, err)
+		}
+	}
+}
+
 func TestCapacityEnforcement(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()

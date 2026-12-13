@@ -64,7 +64,7 @@ VOLUME ["/var/lib/synaps3"]
 
 EXPOSE 8080 9090
 
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10m --retries=3 \
     CMD wget -q --spider http://localhost:9090/healthz || exit 1
 
 ENTRYPOINT ["docker-entrypoint.sh"]
