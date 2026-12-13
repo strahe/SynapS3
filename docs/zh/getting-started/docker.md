@@ -249,7 +249,7 @@ docker compose up -d --wait postgres &&
 
 ## 重建缓存标识文件
 
-按[缓存标识](../configuration/runtime-data.md#缓存标识)操作，使用下面的命令：
+使用托管数据库时，按[缓存标识](../configuration/runtime-data.md#缓存标识)操作，使用下面的命令：
 
 1. 停止 SynapS3，保持 PostgreSQL 运行：
 

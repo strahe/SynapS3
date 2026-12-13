@@ -42,6 +42,15 @@ func TestTakeOverCacheChangesNothingUntilConfirmed(t *testing.T) {
 			confirm: true,
 			wantErr: ErrCacheTakeoverDirNotEmpty,
 		},
+		{
+			name:  "directory with another database's identity file",
+			bound: true,
+			files: func(string) map[string]string {
+				return map[string]string{".synaps3-cache-id": "22222222-2222-4222-8222-222222222222\n"}
+			},
+			confirm: true,
+			wantErr: ErrCacheTakeoverDirNotEmpty,
+		},
 		{name: "database that never used a cache", confirm: true, wantErr: repository.ErrNoCacheToTakeOver},
 		{
 			name:         "declined, only the identity file left",
@@ -137,7 +146,8 @@ func TestTakeOverCacheCompletesAfterACrash(t *testing.T) {
 	}{
 		{name: "takeover again", finish: takeOverAgain},
 		{name: "start", finish: start},
-		{name: "old identity file left, start refused, takeover again", oldIdentityFile: true, finish: takeOverAgain},
+		{name: "old identity file left and removed, takeover again", oldIdentityFile: true, finish: takeOverAgain},
+		{name: "old identity file left and removed, start", oldIdentityFile: true, finish: start},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -153,6 +163,12 @@ func TestTakeOverCacheCompletesAfterACrash(t *testing.T) {
 				}
 				if err := start(t.Context(), database, dir); !errors.Is(err, repository.ErrCacheClaimed) {
 					t.Fatalf("start = %v, want %v", err, repository.ErrCacheClaimed)
+				}
+				if err := takeOverAgain(t.Context(), database, dir); !errors.Is(err, ErrCacheTakeoverDirNotEmpty) {
+					t.Fatalf("takeover = %v, want %v", err, ErrCacheTakeoverDirNotEmpty)
+				}
+				if err := os.Remove(filepath.Join(dir, ".synaps3-cache-id")); err != nil {
+					t.Fatal(err)
 				}
 			}
 

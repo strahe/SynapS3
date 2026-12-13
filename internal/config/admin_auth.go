@@ -46,10 +46,20 @@ func WriteAdminInitialPasswordFile(appDir, password string) (string, error) {
 		return "", fmt.Errorf("admin initial password is empty")
 	}
 	path := AdminInitialPasswordFilePath(appDir)
-	if err := replaceFile(path, adminInitialPasswordFileName+".*.tmp", []byte(password+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("replacing admin initial password file %s: %w", path, err)
+	if err := ReplaceAdminInitialPasswordFile(appDir, []byte(password+"\n"), 0o600); err != nil {
+		return "", err
 	}
 	return path, nil
+}
+
+// ReplaceAdminInitialPasswordFile durably replaces the admin initial password
+// file in appDir with data.
+func ReplaceAdminInitialPasswordFile(appDir string, data []byte, mode os.FileMode) error {
+	path := AdminInitialPasswordFilePath(appDir)
+	if err := replaceFile(path, adminInitialPasswordFileName+".*.tmp", data, mode); err != nil {
+		return fmt.Errorf("replacing admin initial password file %s: %w", path, err)
+	}
+	return nil
 }
 
 // AdminInitialPasswordFilePath returns the generated Admin password file path.

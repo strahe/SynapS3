@@ -157,6 +157,13 @@ func TestCacheTakeoverReportsLossAndRebinds(t *testing.T) {
 	if again := readTakeoverState(t, database); !again.equal(after) {
 		t.Fatalf("state after a second rebind = %+v, want %+v", again, after)
 	}
+	again, err := repos.CacheTakeover.LossReport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Versions) != 0 || len(again.Uploads) != 0 {
+		t.Fatalf("loss report after the takeover = %+v, want nothing left to lose", again)
+	}
 
 	if err := repos.DeploymentIdentity.ConfirmCacheBinding(ctx, cacheID); err != nil {
 		t.Fatal(err)

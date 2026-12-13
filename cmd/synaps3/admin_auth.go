@@ -113,8 +113,5 @@ func restoreAdminInitialPasswordFile(path string, backup adminInitialPasswordBac
 		}
 		return nil
 	}
-	if _, err := config.WriteAdminInitialPasswordFile(filepath.Dir(path), string(backup.Data)); err != nil {
-		return err
-	}
-	return os.Chmod(path, backup.Mode)
+	return config.ReplaceAdminInitialPasswordFile(filepath.Dir(path), backup.Data, backup.Mode)
 }

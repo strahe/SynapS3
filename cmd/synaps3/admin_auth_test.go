@@ -130,7 +130,7 @@ func TestAdminAuthResetPasswordRestoresPasswordFileWhenConfigSaveFails(t *testin
 	}
 	beforeConfig := string(mustReadConfigFile(t, cfgPath))
 	passwordPath := filepath.Join(dir, "admin-initial-password")
-	oldPassword := []byte("old-password\n")
+	oldPassword := []byte(" old-password \n\n")
 	if err := os.WriteFile(passwordPath, oldPassword, 0o640); err != nil {
 		t.Fatalf("WriteFile old password: %v", err)
 	}

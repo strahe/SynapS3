@@ -15,7 +15,7 @@ DOCKER_DEPLOYMENT ?= sh docker/deployment.sh
 # Packages whose production code shares memory across goroutines. Database
 # concurrency is covered by the PostgreSQL tests, which the race detector
 # cannot observe.
-RACE_PACKAGES := ./internal/admin ./internal/app ./internal/backend ./internal/cache ./internal/cacheaccess \
+RACE_PACKAGES := ./internal/admin ./internal/app ./internal/backend ./internal/cache ./internal/cacheaccess ./internal/db \
                  ./internal/objectreader ./internal/observability ./internal/provider ./internal/s3access \
                  ./internal/s3listener ./internal/storagecommit ./internal/synapse ./internal/task \
                  ./internal/task/transfer ./internal/worker

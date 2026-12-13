@@ -31,7 +31,7 @@ synaps3 admin task stats
 | `another SynapS3 process is using this database` | 停止另一个进程，包括正在运行的 `synaps3 migrate` 或 `synaps3 cache takeover`，然后重新启动。主机或网络故障后，直连时数据库在约一分钟内释放另一个进程的占用；通过连接池时，在连接池关闭该连接时释放。 |
 | `another SynapS3 process started using this database` | 第二个 SynapS3 进程接管了数据库，SynapS3 因此停止。每个数据库只运行一个进程：先停止另一个进程，再重新启动这个。 |
 | `the database is new but the cache directory already holds data` | `database.dsn` 指向一个空数据库。改为指向这个缓存所属的数据库，或把 `cache.dir` 指向空目录。 |
-| `the cache directory is empty but has the identity file of another database` | 确认没有其他 SynapS3 部署在使用该目录；正在运行的部署，其缓存也可能为空。然后从该目录删除 `.synaps3-cache-id` 并重新启动，或把 `cache.dir` 指向另一个空目录。`synaps3 cache takeover --yes` 中途中断时，改为重新运行接管。 |
+| `the cache directory is empty but has the identity file of another database` | 确认没有其他 SynapS3 部署在使用该目录；正在运行的部署，其缓存也可能为空。然后从该目录删除 `.synaps3-cache-id` 并重新启动，或把 `cache.dir` 指向另一个空目录。 |
 | `the cache directory belongs to another database` | 使用同一个部署或同一个恢复点的数据库和缓存目录。见[缓存标识](../configuration/runtime-data.md#缓存标识)。 |
 | `the cache directory does not hold this database's cache` | 确认 `cache.dir` 指向已挂载的缓存卷。缓存数据还在但缺少标识文件时，见[缓存标识](../configuration/runtime-data.md#缓存标识)。缓存丢失时，见[缓存磁盘丢失时](./backup-recovery.md#缓存磁盘丢失时)。 |
 | `the cache directory's identity file is damaged` | 缓存数据完好时，按[缓存标识](../configuration/runtime-data.md#缓存标识)替换该文件。缓存丢失时，见[缓存磁盘丢失时](./backup-recovery.md#缓存磁盘丢失时)。 |

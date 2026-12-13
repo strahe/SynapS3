@@ -94,7 +94,7 @@ private_key = "0x..."
 curl http://127.0.0.1:9090/healthz
 ```
 
-健康检查状态为 `ok` 或 `warning`。SynapS3 运行期间，在仪表盘存款和批准：以 `admin` 登录，打开 **Wallet**，用 **Fund** 存入 USDFC，再点击 **Approve FWSS**。上传需要这两步。这次批准允许 FWSS 从支付账户扣款，额度不设上限。
+健康检查状态为 `ok` 或 `warning`。在仪表盘存款和批准：以 `admin` 登录，打开 **Wallet**，用 **Fund** 存入 USDFC，再点击 **Approve FWSS**。上传需要这两步。这次批准允许 FWSS 从支付账户扣款，额度不设上限。
 
 明文 HTTP 只用于本地评估。生产环境见[网络暴露](../operations/production-checklist.md#网络暴露)。
 

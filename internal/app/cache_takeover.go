@@ -47,6 +47,10 @@ func TakeOverCache(ctx context.Context, opts CacheTakeoverOptions) (applied bool
 	if err != nil {
 		return false, err
 	}
+	if dir.ID != "" && dir.ID != report.CacheID {
+		return false, fmt.Errorf("%w: %s has the identity file of another database; if no other SynapS3 deployment uses this directory, remove everything in it, including hidden files, or point cache.dir at an empty directory",
+			ErrCacheTakeoverDirNotEmpty, opts.CacheDir)
+	}
 	if confirmed, err := opts.Confirm(report); err != nil || !confirmed {
 		return false, err
 	}

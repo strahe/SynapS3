@@ -129,9 +129,12 @@ func (l *instanceLock) hold(ctx context.Context) {
 		case <-ticker.C:
 		}
 		if l.conn != nil {
-			err := l.ping()
+			err := l.ping(ctx)
 			if err == nil {
 				continue
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			l.closeSession(false)
 			slog.Warn("lost the database session that keeps other SynapS3 processes out; reconnecting", "error", err)
@@ -160,8 +163,8 @@ func (l *instanceLock) hold(ctx context.Context) {
 	}
 }
 
-func (l *instanceLock) ping() error {
-	ctx, cancel := context.WithTimeout(context.Background(), instanceLockCheckTimeout)
+func (l *instanceLock) ping(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, instanceLockCheckTimeout)
 	defer cancel()
 	return l.conn.Ping(ctx)
 }

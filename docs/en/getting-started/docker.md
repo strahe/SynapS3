@@ -249,7 +249,7 @@ Follow [If the Cache Disk Is Lost](../operations/backup-recovery.md#if-the-cache
 
 ## Recreate the Cache Identity File
 
-Follow [Cache Identity](../configuration/runtime-data.md#cache-identity) with these commands:
+With the managed database, follow [Cache Identity](../configuration/runtime-data.md#cache-identity) with these commands:
 
 1. Stop SynapS3 and leave PostgreSQL running:
 

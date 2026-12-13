@@ -39,7 +39,7 @@ When the cache directory is lost and the database is intact, startup reports `th
 
 Docker commands are in [Replace a Lost Cache](../getting-started/docker.md#replace-a-lost-cache).
 
-The takeover loses the data of objects that existed only in the cache, and cancels multipart uploads in progress; clients must start those uploads again. The listed objects stay listed and show as unavailable. Uploading the same content to the same bucket again restores one, and a normal delete hides one. They cannot be permanently deleted until their pending upload work ends. A listed object marked as awaiting provider confirmation has a copy at a storage provider and becomes readable if the provider confirms it.
+The takeover loses the data of objects that existed only in the cache, and cancels multipart uploads in progress; clients must start those uploads again. The listed objects stay listed and show as unavailable. Uploading the same content to the same bucket again restores one, and a normal delete hides one. They cannot be permanently deleted while their upload work is pending. A listed object marked as awaiting provider confirmation has a copy at a storage provider and becomes readable if the provider confirms it.
 
 ## If the Database Is Lost
 

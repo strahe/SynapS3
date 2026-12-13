@@ -20,12 +20,13 @@ var multipartInProgressStatuses = []model.MultipartStatus{model.MultipartStatusI
 type CacheLossReport struct {
 	Payer    string
 	ChainID  int64
+	CacheID  string
 	Versions []LostObjectVersion
 	Uploads  []LostMultipartUpload
 }
 
-// LostObjectVersion is a version whose content has no readable committed
-// copy. AtProvider reports that a storage provider holds a copy of the content
+// LostObjectVersion is a version whose content is recorded as cached and has
+// no readable committed copy. AtProvider reports that a storage provider holds a copy of the content
 // that is not confirmed yet.
 type LostObjectVersion struct {
 	Bucket     string    `bun:"bucket"`
@@ -47,9 +48,9 @@ type LostMultipartUpload struct {
 }
 
 type CacheTakeoverRepository interface {
-	// LossReport lists the object versions without a readable committed copy,
-	// other than versions held in the database and delete markers, and the
-	// multipart uploads in progress.
+	// LossReport lists the object versions whose content is recorded as cached
+	// and has no readable committed copy, and the multipart uploads in
+	// progress.
 	LossReport(context.Context) (*CacheLossReport, error)
 	// Rebind gives the database cacheID as an unconfirmed cache identifier,
 	// records that no content is cached, and aborts the multipart uploads in
@@ -69,7 +70,7 @@ func (r *BunCacheTakeoverRepo) LossReport(ctx context.Context) (*CacheLossReport
 		}
 		return nil, fmt.Errorf("reading deployment identity: %w", err)
 	}
-	report := &CacheLossReport{Payer: identity.Payer, ChainID: identity.ChainID}
+	report := &CacheLossReport{Payer: identity.Payer, ChainID: identity.ChainID, CacheID: identity.CacheID}
 	err := r.db.NewRaw(`SELECT lost_bucket.name AS bucket, lost_version.key, lost_version.version_id,
 			lost_version.size, lost_version.created_at,
 			EXISTS (
@@ -78,7 +79,10 @@ func (r *BunCacheTakeoverRepo) LossReport(ctx context.Context) (*CacheLossReport
 			) AS at_provider
 		FROM object_versions AS lost_version
 		JOIN buckets AS lost_bucket ON lost_bucket.id = lost_version.bucket_id
-		WHERE lost_version.content_id IS NOT NULL
+		WHERE EXISTS (
+			SELECT 1 FROM object_cache AS lost_cache
+			WHERE lost_cache.content_id = lost_version.content_id AND lost_cache.in_cache
+		  )
 		  AND NOT EXISTS (
 			SELECT 1 FROM storage_copies AS readable_copy
 			JOIN storage_data_sets AS readable_data_set ON readable_data_set.id = readable_copy.storage_data_set_id

@@ -94,7 +94,7 @@ In another terminal, check health:
 curl http://127.0.0.1:9090/healthz
 ```
 
-Health status is `ok` or `warning`. While SynapS3 runs, make deposits and approvals in the dashboard: sign in as `admin`, open **Wallet**, deposit USDFC with **Fund**, then select **Approve FWSS**. Uploads need both. The approval gives FWSS an unlimited allowance to spend from the payment account.
+Health status is `ok` or `warning`. Make deposits and approvals in the dashboard: sign in as `admin`, open **Wallet**, deposit USDFC with **Fund**, then select **Approve FWSS**. Uploads need both. The approval gives FWSS an unlimited allowance to spend from the payment account.
 
 Plain HTTP is for local evaluation. For production, see [Network Exposure](../operations/production-checklist.md#network-exposure).
 
