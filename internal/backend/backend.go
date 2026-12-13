@@ -65,8 +65,6 @@ func WithDefaultCopies(copies int) Option {
 	}
 }
 
-// WithMaxBucketsPerUser sets the OwnerBucketLimit that CreateBucket passes to
-// bucketlifecycle.
 func WithMaxBucketsPerUser(limit int) Option {
 	return func(b *SynapseBackend) {
 		b.maxBucketsPerUser = limit

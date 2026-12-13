@@ -45,7 +45,7 @@ test('wallet withdraw confirmation warns only above the withdrawable amount', ()
   const confirmation = (amountBaseUnits: string, withdrawableBaseUnits?: string | null) =>
     createWalletOperationDraft({ type: 'withdraw', amountBaseUnits, decimals: 18, withdrawableBaseUnits }).confirmation
 
-  assert.match(confirmation('101', '100').warning ?? '', /less than 30 days/)
+  assert.match(confirmation('101', '100').warning ?? '', /more than the withdrawable amount/)
   assert.equal(confirmation('100', '100').warning, undefined)
   assert.equal(confirmation('101', null).warning, undefined)
   assert.equal(

@@ -105,7 +105,7 @@ After you review a failure, select **Acknowledge** or run `synaps3 admin task ac
 
 ## Low Funds
 
-A `warning` status with `funds: payment runway is under 30 days` means the payment account runs out within 30 days at the current spend; `funds: payment runway has expired` means it already has. SynapS3 keeps serving. After the runway expires, uploads stay in the cache without being registered on Filecoin, and new buckets stay in preparation, until the account is funded.
+A `warning` status with `funds: payment runway is under 30 days` means the payment account runs out within 30 days at the current spend; `funds: payment runway has expired` means it already has. SynapS3 keeps serving. After the runway expires, new uploads wait in the cache and new buckets wait in preparation until the account is funded.
 
 Deposit USDFC on the **Wallet** page or with `synaps3 wallet deposit <amount>`. SynapS3 rechecks the runway every five minutes.
 

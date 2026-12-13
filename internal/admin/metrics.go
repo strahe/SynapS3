@@ -20,15 +20,25 @@ func newUnreadGauge(opts prometheus.GaugeOpts) prometheus.Gauge {
 	return gauge
 }
 
+// newCollectionGauge registers a gauge with a series for each collection, so a
+// collection that has never succeeded reports 0 instead of no series.
+func newCollectionGauge(opts prometheus.GaugeOpts) *prometheus.GaugeVec {
+	gauge := promauto.NewGaugeVec(opts, []string{"collection"})
+	for _, collection := range []string{metricsCollectionTasks, metricsCollectionObjects} {
+		gauge.WithLabelValues(collection)
+	}
+	return gauge
+}
+
 var (
-	DatabaseMetricsCollectionSuccess = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	DatabaseMetricsCollectionSuccess = newCollectionGauge(prometheus.GaugeOpts{
 		Namespace: "synaps3", Subsystem: "database_metrics", Name: "collection_success",
 		Help: "Whether the most recent collection of task or object metrics succeeded",
-	}, []string{"collection"})
-	DatabaseMetricsLastSuccess = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	})
+	DatabaseMetricsLastSuccess = newCollectionGauge(prometheus.GaugeOpts{
 		Namespace: "synaps3", Subsystem: "database_metrics", Name: "last_success_timestamp_seconds",
 		Help: "Unix timestamp of the last successful collection of task or object metrics",
-	}, []string{"collection"})
+	})
 	// ObjectOperationsTotal counts S3 object operations by type and status.
 	ObjectOperationsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "synaps3",

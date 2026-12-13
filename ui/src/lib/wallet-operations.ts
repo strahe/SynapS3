@@ -166,7 +166,7 @@ export function buildWalletOperationConfirmation({
     ...(withdrawable != null && amount != null && amount > withdrawable
       ? {
           warning:
-            'This leaves less than 30 days of runway. When it runs out, uploads are no longer registered on Filecoin and providers are no longer paid.',
+            'This is more than the withdrawable amount. When the runway runs out, new uploads are no longer registered on Filecoin.',
         }
       : {}),
   }

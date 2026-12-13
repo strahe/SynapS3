@@ -62,9 +62,9 @@ Server-side encryption is not supported; requests with customer-provided keys (S
 
 Bucket ACL grants allow other S3 users to read, write, and list according to the granted permission. Even `FULL_CONTROL` does not allow `GetObjectAttributes`, deleting a specific version, `ListParts`, `AbortMultipartUpload`, or changing bucket configuration; these need the bucket owner or an S3 user with the `admin` role. A user with write permission can create and complete multipart uploads, but needs the owner or an admin to list parts or abort them.
 
-A `userplus` user may own up to `s3.max_buckets_per_user` buckets (default `10`); the next `CreateBucket` returns `400 TooManyBuckets`. Buckets created for the user in the dashboard count toward the limit but are not refused by it.
+Once a `userplus` user owns `s3.max_buckets_per_user` buckets (default `10`), its `CreateBucket` returns `400 TooManyBuckets`; see [S3 Listener](../configuration/model.md#s3-listener).
 
-The `public-read-write` ACL is refused with `403 AccessDenied` on `CreateBucket` and `PutBucketAcl`. `public-read` is allowed.
+`PutBucketAcl`, and `CreateBucket` sent with `x-amz-object-ownership: BucketOwnerPreferred`, refuse the `public-read-write` ACL with `403 AccessDenied`. `public-read` is allowed.
 
 ## Versioning and Deletion
 

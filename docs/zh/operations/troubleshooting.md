@@ -105,7 +105,7 @@ synaps3 admin task retry 42
 
 ## 资金不足
 
-状态为 `warning` 且带有 `funds: payment runway is under 30 days`，表示按当前费率，支付账户会在 30 天内用完；`funds: payment runway has expired` 表示已经用完。SynapS3 继续提供服务。余量用完后，上传的数据留在缓存里，不会登记到 Filecoin，新建的存储桶也一直停在准备中，直到账户补足资金。
+状态为 `warning` 且带有 `funds: payment runway is under 30 days`，表示按当前费率，支付账户会在 30 天内用完；`funds: payment runway has expired` 表示已经用完。SynapS3 继续提供服务。余量用完后，新上传的数据留在缓存里等待，新建的存储桶停在准备中，直到账户补足资金。
 
 在 **Wallet** 页面或用 `synaps3 wallet deposit <amount>` 存入 USDFC。SynapS3 每五分钟重新检查一次余量。
 

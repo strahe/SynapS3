@@ -327,6 +327,34 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+func collectedSeries(collector prometheus.Collector) int {
+	metrics := make(chan prometheus.Metric)
+	go func() {
+		collector.Collect(metrics)
+		close(metrics)
+	}()
+	count := 0
+	for range metrics {
+		count++
+	}
+	return count
+}
+
+// databaseMetricSeriesAtStart is how many series the collection gauges report
+// before anything sets them.
+var databaseMetricSeriesAtStart = map[string]int{
+	"collection success": collectedSeries(DatabaseMetricsCollectionSuccess),
+	"last success":       collectedSeries(DatabaseMetricsLastSuccess),
+}
+
+func TestDatabaseMetricsReportEveryCollectionBeforeTheFirstSample(t *testing.T) {
+	for name, series := range databaseMetricSeriesAtStart {
+		if series != 2 {
+			t.Errorf("%s gauge reports %d series before the first collection, want one each for tasks and objects", name, series)
+		}
+	}
+}
+
 func TestRefreshMetrics(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	cacheDir := t.TempDir()
