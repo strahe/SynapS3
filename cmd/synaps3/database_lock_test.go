@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
@@ -77,6 +78,21 @@ func TestDatabaseCommandsRefuseADatabaseInUse(t *testing.T) {
 		}
 		if locks := migrationLocks(t, database); locks != 0 {
 			t.Fatalf("migration locks after force-unlock = %d, want 0", locks)
+		}
+	})
+
+	t.Run("cache takeover", func(t *testing.T) {
+		dsn, database := newCommandSchema(t)
+		seedCacheTakeoverDatabase(t, database)
+		before := readCacheTakeoverState(t, database)
+		src := writeDatabaseCommandConfig(t, dsn, "")
+		holdInstanceLock(t, dsn)
+
+		if err := runCacheTakeover(t.Context(), src, io.Discard, true, false); !errors.Is(err, db.ErrInstanceLocked) {
+			t.Fatalf("runCacheTakeover() error = %v, want %v", err, db.ErrInstanceLocked)
+		}
+		if after := readCacheTakeoverState(t, database); after != before {
+			t.Fatalf("cache takeover changed a database in use: %+v, want %+v", after, before)
 		}
 	})
 }

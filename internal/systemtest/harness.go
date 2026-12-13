@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -23,6 +24,7 @@ import (
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db"
 	"github.com/strahe/synaps3/internal/db/repository"
+	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/s3iam"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testpg"
@@ -43,18 +45,28 @@ const (
 )
 
 // Harness owns one complete application runtime and its external resources.
+// The database, its instance lock, the cache directory and the in-memory
+// Filecoin outlive Stop and Start.
 type Harness struct {
 	AdminURL string
 	s3Socket string
 
-	runtime     *app.Runtime
-	db          *bun.DB
-	releaseLock func()
-	dropSchema  func(context.Context) error
-	tempDir     string
-	cancel      context.CancelFunc
-	done        chan struct{}
-	runErr      error
+	cfg                *config.Config
+	settings           *admin.SettingsService
+	filecoin           *MemoryFilecoin
+	storage            synapse.StorageClient
+	logger             *slog.Logger
+	uploadPlanningHeld atomic.Bool
+	db                 *bun.DB
+	lockCtx            context.Context
+	releaseLock        func()
+	dropSchema         func(context.Context) error
+	tempDir            string
+
+	runtime *app.Runtime
+	cancel  context.CancelFunc
+	done    chan struct{}
+	runErr  error
 
 	cleanupOnce sync.Once
 	cleanupErr  error
@@ -210,53 +222,24 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	}
 
 	filecoin := NewMemoryFilecoin()
-	market := memoryWarmStorageMarket{filecoin: filecoin}
 	var storageClient synapse.StorageClient = filecoin
 	if len(options) > 0 && options[0].Storage != nil {
 		storageClient = options[0].Storage
 	}
-	runtime, err := app.NewRuntime(lockCtx, app.RuntimeOptions{
-		Config: cfg, Database: database, Settings: settings, Logger: logger,
-		DecorateTaskHandler: func(handler taskengine.Handler) taskengine.Handler {
-			definition := handler.Definition()
-			definition.Policy.ObservationInterval = testutil.TaskPollInterval
-			return taskengine.NewFuncHandler(definition, handler.Execute, handler.Recover)
-		},
-		UploadSpeedProbe: filecoin,
-		Filecoin: app.FilecoinServices{
-			Market: market, ApprovedProviders: market, Endorsements: market, ChainID: 314159, USDFCAddress: memoryUSDFCAddress.Hex(),
-			Storage: storageClient, WalletQuery: filecoin, Wallet: filecoin, Receipts: filecoin,
-			Readiness: filecoin, Observability: filecoin,
-			Terminator: filecoin, Epochs: filecoin, CommitNonces: filecoin, ParkedPieces: filecoin, RemovalChain: filecoin,
-		},
-		S3Addresses: []string{socketPath}, ShutdownTimeout: 5 * time.Second,
-	})
+	harness := &Harness{
+		s3Socket: socketPath, cfg: cfg, settings: settings, filecoin: filecoin, storage: storageClient, logger: logger,
+		db: database, lockCtx: lockCtx, releaseLock: release, dropSchema: dropSchema, tempDir: tempDir,
+	}
+	runtime, err := harness.newRuntime()
 	if err != nil {
-		return nil, fmt.Errorf("creating systemtest runtime: %w", err)
+		return nil, err
 	}
 
 	iam := s3iam.NewService(repository.NewRepositories(database))
 	if err := iam.CreateAccount(auth.Account{Access: OwnerAccess, Secret: OwnerSecret, Role: auth.RoleUserPlus}); err != nil {
 		return nil, fmt.Errorf("creating systemtest S3 owner: %w", err)
 	}
-
-	runCtx, cancel := context.WithCancel(lockCtx)
-	harness := &Harness{
-		AdminURL: "http://" + runtime.AdminAddr(), s3Socket: socketPath,
-		runtime: runtime, db: database, releaseLock: release, dropSchema: dropSchema, tempDir: tempDir, cancel: cancel, done: make(chan struct{}),
-	}
-	go func() {
-		harness.runErr = runtime.Run(runCtx)
-		close(harness.done)
-	}()
-	if err := harness.waitReady(ctx, 5*time.Second); err != nil {
-		cancel()
-		select {
-		case <-harness.done:
-			err = errors.Join(err, harness.runErr)
-		case <-time.After(5 * time.Second):
-			err = errors.Join(err, errors.New("systemtest runtime did not stop after startup failure"))
-		}
+	if err := harness.run(ctx, runtime); err != nil {
 		return nil, err
 	}
 
@@ -265,6 +248,69 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	cleanupDir = false
 	cleanupSocket = false
 	return harness, nil
+}
+
+func (h *Harness) newRuntime() (*app.Runtime, error) {
+	market := memoryWarmStorageMarket{filecoin: h.filecoin}
+	runtime, err := app.NewRuntime(h.lockCtx, app.RuntimeOptions{
+		Config: h.cfg, Database: h.db, Settings: h.settings, Logger: h.logger,
+		DecorateTaskHandler: h.decorateTaskHandler,
+		UploadSpeedProbe:    h.filecoin,
+		Filecoin: app.FilecoinServices{
+			Market: market, ApprovedProviders: market, Endorsements: market, ChainID: 314159, USDFCAddress: memoryUSDFCAddress.Hex(),
+			Storage: h.storage, WalletQuery: h.filecoin, Wallet: h.filecoin, Receipts: h.filecoin,
+			Readiness: h.filecoin, Observability: h.filecoin,
+			Terminator: h.filecoin, Epochs: h.filecoin, CommitNonces: h.filecoin, ParkedPieces: h.filecoin, RemovalChain: h.filecoin,
+		},
+		S3Addresses: []string{h.s3Socket}, ShutdownTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating systemtest runtime: %w", err)
+	}
+	return runtime, nil
+}
+
+func (h *Harness) decorateTaskHandler(handler taskengine.Handler) taskengine.Handler {
+	definition := handler.Definition()
+	definition.Policy.ObservationInterval = testutil.TaskPollInterval
+	execute, recoverTask := handler.Execute, handler.Recover
+	if definition.Type == model.TaskTypeUploadPlan {
+		execute, recoverTask = h.holdableUploadPlanning(execute), h.holdableUploadPlanning(recoverTask)
+	}
+	return taskengine.NewFuncHandler(definition, execute, recoverTask)
+}
+
+func (h *Harness) holdableUploadPlanning(run func(context.Context, taskengine.Execution) taskengine.Result) func(context.Context, taskengine.Execution) taskengine.Result {
+	return func(ctx context.Context, execution taskengine.Execution) taskengine.Result {
+		if h.uploadPlanningHeld.Load() {
+			return taskengine.Wait(execution.Mode(), "held_by_test", "Upload planning is held by the system test", nil)
+		}
+		return run(ctx, execution)
+	}
+}
+
+// run serves runtime until Stop or Close and returns once its listeners are up.
+func (h *Harness) run(ctx context.Context, runtime *app.Runtime) error {
+	runCtx, cancel := context.WithCancel(h.lockCtx)
+	done := make(chan struct{})
+	h.AdminURL = "http://" + runtime.AdminAddr()
+	h.runtime, h.cancel, h.done, h.runErr = runtime, cancel, done, nil
+	go func() {
+		h.runErr = runtime.Run(runCtx)
+		close(done)
+	}()
+	if err := h.waitReady(ctx, 5*time.Second); err != nil {
+		cancel()
+		select {
+		case <-done:
+			err = errors.Join(err, h.runErr)
+			h.runtime, h.cancel, h.done, h.runErr = nil, nil, nil, nil
+		case <-time.After(5 * time.Second):
+			err = errors.Join(err, errors.New("systemtest runtime did not stop after startup failure"))
+		}
+		return err
+	}
+	return nil
 }
 
 func shortSocketPath() (string, error) {
@@ -339,9 +385,17 @@ func (h *Harness) S3Client(accessKey, secretKey string) *awss3.Client {
 	})
 }
 
-// Close stops the runtime, closes its database, and removes temporary state.
-func (h *Harness) Close(ctx context.Context) error {
-	if h == nil {
+// CacheDir returns the runtime's cache directory.
+func (h *Harness) CacheDir() string { return h.cfg.Cache.Dir }
+
+// HoldUploadPlanning makes upload planning wait while hold is true, so new
+// objects stay unstored.
+func (h *Harness) HoldUploadPlanning(hold bool) { h.uploadPlanningHeld.Store(hold) }
+
+// Stop stops the runtime and returns its result. A stopped harness can Start
+// again.
+func (h *Harness) Stop(ctx context.Context) error {
+	if h.runtime == nil {
 		return nil
 	}
 	h.cancel()
@@ -349,6 +403,45 @@ func (h *Harness) Close(ctx context.Context) error {
 	case <-h.done:
 	case <-ctx.Done():
 		return fmt.Errorf("waiting for systemtest runtime shutdown: %w", ctx.Err())
+	}
+	err := h.runErr
+	h.runtime, h.cancel, h.done, h.runErr = nil, nil, nil, nil
+	if socketErr := os.Remove(h.s3Socket); socketErr != nil && !errors.Is(socketErr, os.ErrNotExist) {
+		err = errors.Join(err, socketErr)
+	}
+	return err
+}
+
+// Start starts a stopped harness on the same database, cache directory and
+// in-memory Filecoin, and returns the error that kept the runtime from
+// starting. AdminURL changes.
+func (h *Harness) Start(ctx context.Context) error {
+	if h.runtime != nil {
+		return errors.New("systemtest runtime is already running")
+	}
+	runtime, err := h.newRuntime()
+	if err != nil {
+		return err
+	}
+	return h.run(ctx, runtime)
+}
+
+// TakeOverCache runs the cache takeover of a stopped harness.
+func (h *Harness) TakeOverCache(ctx context.Context, confirm func(*repository.CacheLossReport) (bool, error)) (bool, error) {
+	if h.runtime != nil {
+		return false, errors.New("stop the systemtest runtime before taking over its cache")
+	}
+	return app.TakeOverCache(ctx, app.CacheTakeoverOptions{Database: h.db, CacheDir: h.cfg.Cache.Dir, Confirm: confirm})
+}
+
+// Close stops the runtime, closes its database, and removes temporary state.
+func (h *Harness) Close(ctx context.Context) error {
+	if h == nil {
+		return nil
+	}
+	runErr := h.Stop(ctx)
+	if h.runtime != nil {
+		return runErr
 	}
 	h.cleanupOnce.Do(func() {
 		socketErr := os.Remove(h.s3Socket)
@@ -359,5 +452,5 @@ func (h *Harness) Close(ctx context.Context) error {
 		h.releaseLock()
 		h.cleanupErr = errors.Join(dbErr, h.dropSchema(ctx), socketErr, os.RemoveAll(h.tempDir))
 	})
-	return errors.Join(h.runErr, h.cleanupErr)
+	return errors.Join(runErr, h.cleanupErr)
 }
