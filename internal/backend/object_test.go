@@ -25,9 +25,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/strahe/synaps3/internal/backend"
 	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectdeletion"
 	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
@@ -2850,6 +2852,57 @@ func TestDeleteObject_DataVersionPermanentDeleteRemovesCurrentVisibleVersion(t *
 	}
 	if want := s3err.GetAPIError(s3err.ErrNoSuchKey); apiErr.Code != want.Code {
 		t.Fatalf("HeadObject after deleting only current version code = %q, want %q", apiErr.Code, want.Code)
+	}
+}
+
+func TestDeleteObject_DataVersionLeavesCacheInUseForStorageCleanup(t *testing.T) {
+	tb := newTestBackend(t)
+	ctx := context.Background()
+	bucketName := "delete-data-version-in-use-bucket"
+	seedActiveBucket(t, tb, bucketName)
+	putOut := putTestObjectOutput(t, tb, bucketName, "file.txt", "data")
+	version, err := tb.repos.Objects.GetVersionByID(ctx, putOut.VersionID)
+	if err != nil || version == nil || version.ContentID == nil {
+		t.Fatalf("GetVersionByID = %#v, err=%v", version, err)
+	}
+	cacheKey := version.CacheKey()
+	releaseReader, err := tb.gate.HoldRead(ctx, cacheKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReader()
+
+	if _, err := tb.backend.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket:    aws.String(bucketName),
+		Key:       aws.String("file.txt"),
+		VersionId: aws.String(putOut.VersionID),
+	}); err != nil {
+		t.Fatalf("DeleteObject(data version in use): %v", err)
+	}
+	if deleted, err := tb.repos.Objects.GetVersionByID(ctx, putOut.VersionID); err != nil || deleted != nil {
+		t.Fatalf("deleted data version = %#v, err=%v", deleted, err)
+	}
+	if !tb.cache.Exists(ctx, bucketName, cacheKey) {
+		t.Fatal("cache file in use was removed")
+	}
+	content, err := tb.repos.Contents.GetByID(ctx, *version.ContentID)
+	if err != nil || content == nil || content.CleanupTaskID == nil {
+		t.Fatalf("content after delete = %#v, err=%v, want a bound storage cleanup", content, err)
+	}
+	cleanup, err := tb.repos.Tasks.GetByID(ctx, *content.CleanupTaskID)
+	if err != nil || cleanup == nil || cleanup.Type != model.TaskTypeStorageCleanup || cleanup.Status != model.TaskStatusPending {
+		t.Fatalf("storage cleanup task = %#v, err=%v", cleanup, err)
+	}
+
+	releaseReader()
+	outcome, err := objectdeletion.ReleaseContentCache(
+		ctx, tb.cache, tb.gate, cacheaccess.NewTracker(0, tb.repos.Objects), tb.repos.Objects, bucketName, *version.ContentID, nil,
+	)
+	if err != nil || outcome != objectdeletion.CacheReleaseReleased {
+		t.Fatalf("ReleaseContentCache after reader closed = %q, %v, want released", outcome, err)
+	}
+	if tb.cache.Exists(ctx, bucketName, cacheKey) {
+		t.Fatal("cache file still exists after the reader closed and the release ran")
 	}
 }
 

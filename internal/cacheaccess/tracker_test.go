@@ -170,27 +170,17 @@ func TestTrackerSweepDoesNotPersistForgottenCommitAfterDeletion(t *testing.T) {
 	}
 	store.setFail(false)
 
-	deleteStarted := make(chan struct{})
-	releaseDelete := make(chan struct{})
-	deleteDone := make(chan struct{})
-	go func() {
-		if err := gate.GuardDeletion(t.Context(), model.ContentCacheKey(3), func() {
-			close(deleteStarted)
-			<-releaseDelete
-			tracker.Forget(3)
-		}); err != nil {
-			t.Errorf("GuardDeletion: %v", err)
-		}
-		close(deleteDone)
-	}()
-	waitForGateSignal(t, deleteStarted, "deletion start")
+	releaseDeletion, held := gate.TryHoldDeletion(model.ContentCacheKey(3))
+	if !held {
+		t.Fatal("deletion permit unavailable")
+	}
 
 	if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
 		t.Fatalf("sweep of busy content: failed=%d err=%v", failed, err)
 	}
 
-	close(releaseDelete)
-	waitForGateSignal(t, deleteDone, "deletion completion")
+	tracker.Forget(3)
+	releaseDeletion()
 	if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
 		t.Fatalf("sweep after deletion: failed=%d err=%v", failed, err)
 	}
@@ -198,45 +188,6 @@ func TestTrackerSweepDoesNotPersistForgottenCommitAfterDeletion(t *testing.T) {
 	if accessCalls != 0 || commitCalls != 1 {
 		t.Fatalf("store calls = access %d commit %d, want only the initial failed commit", accessCalls, commitCalls)
 	}
-}
-
-func TestTrackerSweepSkipsQueuedDeletionAndRetainsPendingCommit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		store := newRecordingAccessStore()
-		store.setFail(true)
-		tracker := NewTracker(0, store)
-		gate := NewGate()
-		if err := tracker.RecordCommit(t.Context(), 3, nil); err == nil {
-			t.Fatal("expected initial commit persistence failure")
-		}
-		store.setFail(false)
-		release, err := gate.HoldRead(t.Context(), model.ContentCacheKey(3))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer release()
-		deleteDone := make(chan error, 1)
-		go func() {
-			deleteDone <- gate.GuardDeletion(t.Context(), model.ContentCacheKey(3), func() {})
-		}()
-		synctest.Wait()
-		if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
-			t.Fatalf("sweep of queued deletion: failed=%d err=%v", failed, err)
-		}
-		if _, commits := store.callCounts(3); commits != 1 {
-			t.Fatalf("busy content was persisted: commits=%d", commits)
-		}
-		release()
-		if err := <-deleteDone; err != nil {
-			t.Fatal(err)
-		}
-		if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
-			t.Fatalf("sweep after deletion: failed=%d err=%v", failed, err)
-		}
-		if _, commits := store.callCounts(3); commits != 2 {
-			t.Fatalf("skipped commit was not retried: commits=%d", commits)
-		}
-	})
 }
 
 func TestTrackerPausesLRUUntilOverflowAccessPersists(t *testing.T) {

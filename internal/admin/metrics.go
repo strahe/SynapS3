@@ -80,6 +80,13 @@ var (
 		Help:      "Whether LRU cache eviction is paused because recent cache access has not been saved",
 	})
 
+	CacheDeletionDeferredTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "synaps3",
+		Subsystem: "cache",
+		Name:      "deletion_deferred_total",
+		Help:      "Task runs that postponed removing cached data because it was in use, by task type",
+	}, []string{"type"})
+
 	// TaskQueueDepth tracks active task count by type and status.
 	TaskQueueDepth = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "synaps3",

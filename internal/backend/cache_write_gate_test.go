@@ -73,20 +73,11 @@ func assertWriteHoldsContentGateThroughVersionInsert(
 	case <-time.After(testwait.Timeout):
 		t.Fatal("write did not reach the object version transaction")
 	}
-	deletionStarted := make(chan struct{})
-	deletionEntered := make(chan struct{})
-	go func() {
-		close(deletionStarted)
-		if err := tb.gate.GuardDeletion(t.Context(), model.ContentCacheKey(contentID), func() { close(deletionEntered) }); err != nil {
-			t.Errorf("deletion gate: %v", err)
-		}
-	}()
-	<-deletionStarted
-	select {
-	case <-deletionEntered:
+	key := model.ContentCacheKey(contentID)
+	if releaseDeletion, held := tb.gate.TryHoldDeletion(key); held {
+		releaseDeletion()
 		close(hook.release)
 		t.Fatal("deletion entered while the cache write transaction was still blocked")
-	case <-time.After(50 * time.Millisecond):
 	}
 	close(hook.release)
 	select {
@@ -97,11 +88,11 @@ func assertWriteHoldsContentGateThroughVersionInsert(
 	case <-time.After(testwait.Timeout):
 		t.Fatal("cache write did not finish after releasing the transaction hook")
 	}
-	select {
-	case <-deletionEntered:
-	case <-time.After(testwait.Timeout):
-		t.Fatal("deletion did not enter after the cache write transaction finished")
+	releaseDeletion, held := tb.gate.TryHoldDeletion(key)
+	if !held {
+		t.Fatal("deletion refused after the cache write transaction finished")
 	}
+	releaseDeletion()
 }
 
 func TestPutObjectHoldsContentGateThroughVersionTransaction(t *testing.T) {

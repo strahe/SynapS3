@@ -16,6 +16,7 @@ import (
 	"github.com/strahe/synaps3/internal/backend"
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/cacheaccess"
+	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/errtext"
@@ -229,9 +230,7 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 		Concurrency:   cfg.Worker.Tasks.Concurrency,
 		PollInterval:  cfg.Worker.Tasks.PollInterval,
 		LeaseDuration: cfg.Worker.Tasks.LeaseDuration,
-		OnTaskSettled: func(taskRow *model.Task, transition repository.TaskTransition) {
-			publishUploadTaskSettlement(events, taskRow, transition)
-		},
+		OnTaskSettled: taskSettlementHook(events),
 	}, repos, registry, logger)
 	if err != nil {
 		return nil, fmt.Errorf("initializing task engine: %w", err)
@@ -372,6 +371,18 @@ func (r *Runtime) releaseInterruptedMultipartCompletions(ctx context.Context) {
 	}
 	if released > 0 {
 		r.logger.Info("released multipart uploads left completing by a stopped process", "uploads", released)
+	}
+}
+
+// taskSettlementHook publishes upload pipeline settlements and counts task runs
+// that left cached data in place because it was in use.
+func taskSettlementHook(events admin.EventPublisher) func(*model.Task, repository.TaskTransition) {
+	return func(taskRow *model.Task, transition repository.TaskTransition) {
+		publishUploadTaskSettlement(events, taskRow, transition)
+		if taskRow != nil && transition.Status == model.TaskStatusPending &&
+			transition.WaitReason != nil && *transition.WaitReason == cacheeviction.BusyWaitReason {
+			admin.CacheDeletionDeferredTotal.WithLabelValues(string(taskRow.Type)).Inc()
+		}
 	}
 }
 

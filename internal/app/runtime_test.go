@@ -9,8 +9,13 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/strahe/synaps3/internal/admin"
 	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/config"
+	"github.com/strahe/synaps3/internal/db/repository"
+	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/strahe/synaps3/internal/walletoperation"
@@ -123,5 +128,53 @@ func TestRuntimeConfigurationHelpers(t *testing.T) {
 	accessConfig.Enabled = false
 	if got := s3AccessLogger(logger, accessConfig); got != nil {
 		t.Fatalf("s3AccessLogger(disabled) = %#v, want nil", got)
+	}
+}
+
+type recordingEvents struct{ topics []string }
+
+func (r *recordingEvents) Publish(topic string, _ map[string]any) {
+	r.topics = append(r.topics, topic)
+}
+
+func TestTaskSettlementHookCountsDeferredCacheDeletion(t *testing.T) {
+	deferred := func(taskType model.TaskType) float64 {
+		t.Helper()
+		var metric dto.Metric
+		if err := admin.CacheDeletionDeferredTotal.WithLabelValues(string(taskType)).Write(&metric); err != nil {
+			t.Fatal(err)
+		}
+		return metric.GetCounter().GetValue()
+	}
+	taskTypes := []model.TaskType{model.TaskTypeCacheEvict, model.TaskTypeStorageCleanup, model.TaskTypeStorageStore}
+	before := make(map[model.TaskType]float64)
+	for _, taskType := range taskTypes {
+		before[taskType] = deferred(taskType)
+	}
+	events := &recordingEvents{}
+	hook := taskSettlementHook(events)
+	busy, other := cacheeviction.BusyWaitReason, "durability"
+	for _, settled := range []struct {
+		taskType   model.TaskType
+		transition repository.TaskTransition
+	}{
+		{model.TaskTypeCacheEvict, repository.TaskTransition{Status: model.TaskStatusPending, WaitReason: &busy}},
+		{model.TaskTypeStorageCleanup, repository.TaskTransition{Status: model.TaskStatusPending, WaitReason: &busy}},
+		{model.TaskTypeStorageCleanup, repository.TaskTransition{Status: model.TaskStatusPending, WaitReason: &busy}},
+		{model.TaskTypeCacheEvict, repository.TaskTransition{Status: model.TaskStatusPending, WaitReason: &other}},
+		{model.TaskTypeCacheEvict, repository.TaskTransition{Status: model.TaskStatusPending}},
+		{model.TaskTypeCacheEvict, repository.TaskTransition{Status: model.TaskStatusCancelled, WaitReason: &busy}},
+		{model.TaskTypeStorageStore, repository.TaskTransition{Status: model.TaskStatusCompleted}},
+	} {
+		hook(&model.Task{ID: 1, Type: settled.taskType}, settled.transition)
+	}
+	want := map[model.TaskType]float64{model.TaskTypeCacheEvict: 1, model.TaskTypeStorageCleanup: 2, model.TaskTypeStorageStore: 0}
+	for _, taskType := range taskTypes {
+		if got := deferred(taskType) - before[taskType]; got != want[taskType] {
+			t.Errorf("deferred cache deletions for %s = %v, want %v", taskType, got, want[taskType])
+		}
+	}
+	if len(events.topics) != 1 || events.topics[0] != "upload_state_changed" {
+		t.Fatalf("published events = %v, want one upload_state_changed", events.topics)
 	}
 }

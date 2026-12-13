@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 
 	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
@@ -18,6 +18,7 @@ import (
 type cleanupGateWaitHandler struct {
 	taskengine.Handler
 	t           *testing.T
+	gate        *cacheaccess.Gate
 	reader      io.Closer
 	repos       *repository.Repositories
 	contentID   int64
@@ -33,17 +34,8 @@ func (h *cleanupGateWaitHandler) Recover(ctx context.Context, execution taskengi
 }
 
 func (h *cleanupGateWaitHandler) run(ctx context.Context, execution taskengine.Execution, invoke func(context.Context, taskengine.Execution) taskengine.Result) taskengine.Result {
-	// The engine cancels this context outside the fake clock bubble.
-	_ = ctx.Done()
 	count := h.invocations.Add(1)
-	var result taskengine.Result
-	if count <= 11 {
-		synctest.Test(h.t, func(t *testing.T) {
-			result = invoke(ctx, execution)
-		})
-	} else {
-		result = invoke(ctx, execution)
-	}
+	result := invoke(ctx, execution)
 	if execution.RetryCount() != 0 {
 		h.t.Errorf("invocation %d retry count = %d, want 0", count, execution.RetryCount())
 	}
@@ -54,6 +46,11 @@ func (h *cleanupGateWaitHandler) run(ctx context.Context, execution taskengine.E
 		content, err := h.repos.Contents.GetByID(ctx, h.contentID)
 		if err != nil || content == nil || content.CleanupTaskID == nil || *content.CleanupTaskID != execution.ID() {
 			h.t.Errorf("cleanup owner while waiting = %#v, err=%v", content, err)
+		}
+		if release, ok := h.gate.TryHoldRead(model.ContentCacheKey(h.contentID)); ok {
+			release()
+		} else {
+			h.t.Errorf("invocation %d: a new reader could not enter while the cleanup waited", count)
 		}
 	}
 	if count == 11 {
@@ -85,7 +82,7 @@ func TestStorageCleanupWaitsForReadersWithoutConsumingRetryBudget(t *testing.T) 
 		}
 	})
 	handler, _ := handlerExecutionRegistry(t, runtime).Handler(model.TaskTypeStorageCleanup)
-	wrapped := &cleanupGateWaitHandler{Handler: handler, t: t, reader: opened.Body, repos: runtime.repos, contentID: content.ID}
+	wrapped := &cleanupGateWaitHandler{Handler: handler, t: t, gate: runtime.gate, reader: opened.Body, repos: runtime.repos, contentID: content.ID}
 	registry := taskengine.NewRegistry()
 	if err := registry.Register(wrapped); err != nil {
 		t.Fatalf("register cleanup: %v", err)
@@ -99,6 +96,7 @@ func TestStorageCleanupWaitsForReadersWithoutConsumingRetryBudget(t *testing.T) 
 	if wrapped.invocations.Load() != 12 || deleteCalls.Load() != 1 {
 		t.Fatalf("invocations = %d, deletions = %d, want 12 and 1", wrapped.invocations.Load(), deleteCalls.Load())
 	}
+	assertBusyWaitSettlements(t, runtime, row.ID, 11, model.TaskResumeModeRecover)
 	if remaining, err := runtime.repos.Contents.GetByID(t.Context(), content.ID); err != nil || remaining != nil {
 		t.Fatalf("content after cleanup = %#v, err=%v", remaining, err)
 	}

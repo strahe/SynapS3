@@ -2,11 +2,9 @@ package cacheaccess
 
 import (
 	"context"
-	"errors"
 	"hash/fnv"
 	"io"
 	"sync"
-	"time"
 
 	"github.com/strahe/synaps3/internal/cache"
 	"golang.org/x/sync/semaphore"
@@ -15,12 +13,7 @@ import (
 const (
 	gateShardCount       = 256
 	gateCapacity   int64 = 1<<63 - 1
-	// DeletionWaitLimit bounds how long GuardDeletion waits for its permit.
-	DeletionWaitLimit = 30 * time.Second
 )
-
-// ErrDeletionBusy reports that the deletion permit wait limit expired.
-var ErrDeletionBusy = errors.New("cache deletion permit wait limit exceeded")
 
 // OpenedCacheEntry keeps a cache entry protected from deletion until Body is
 // closed.
@@ -40,8 +33,9 @@ type gateShard struct {
 }
 
 // Gate serializes cache opens and commits with physical deletion for the same
-// content cache key. Idle entries are removed as soon as their last user exits.
-// A caller holding both takes the upload permit before the content permit.
+// content cache key. Deletion takes a key only when nothing holds it and never
+// waits. Idle entries are removed as soon as their last user exits. A caller
+// holding both takes the upload permit before the content permit.
 type Gate struct {
 	shards [gateShardCount]gateShard
 }
@@ -100,7 +94,8 @@ func (g *Gate) TryHoldUpload(uploadID string) (func(), bool) {
 	return g.tryHold("multipart:"+uploadID, gateCapacity)
 }
 
-// TryHoldDeletion acquires exclusive access without delaying active readers.
+// TryHoldDeletion takes exclusive access only when nothing holds the key and
+// never queues.
 func (g *Gate) TryHoldDeletion(cacheKey string) (func(), bool) {
 	return g.tryHold(cacheKey, gateCapacity)
 }
@@ -138,23 +133,6 @@ func (g *Gate) hold(ctx context.Context, cacheKey string, weight int64) (func(),
 // Commit serializes a local cache commit with deletion for the same cache key.
 func (g *Gate) Commit(ctx context.Context, cacheKey string, commit func() error) error {
 	return g.guardAccess(ctx, cacheKey, commit)
-}
-
-// GuardDeletion waits for open bodies and serializes final checks and physical
-// deletion for one cache key.
-func (g *Gate) GuardDeletion(ctx context.Context, cacheKey string, remove func()) error {
-	waitCtx, cancel := context.WithTimeout(ctx, DeletionWaitLimit)
-	defer cancel()
-	release, err := g.hold(waitCtx, cacheKey, gateCapacity)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return errors.Join(ErrDeletionBusy, err)
-		}
-		return err
-	}
-	defer release()
-	remove()
-	return nil
 }
 
 func (g *Gate) guardAccess(ctx context.Context, cacheKey string, access func() error) error {

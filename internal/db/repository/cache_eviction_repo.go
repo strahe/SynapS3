@@ -26,6 +26,8 @@ type CacheEvictionRepository interface {
 	BindEvictionTask(ctx context.Context, contentID, generation, taskID int64) error
 	TransferEvictionTaskOwner(ctx context.Context, contentID, generation, oldTaskID, newTaskID int64) error
 	ListLRUCandidates(ctx context.Context, limit int, after ...CacheLRUCursor) ([]cacheeviction.Candidate, error)
+	// ActiveEvictionBytes does not count an eviction waiting for its content to
+	// stop being used.
 	ActiveEvictionBytes(ctx context.Context) (int64, error)
 	ReclaimableLRUBytes(ctx context.Context) (int64, error)
 	// AuthorizeDeletion requires the caller to hold the content deletion gate
@@ -244,6 +246,7 @@ func (r *BunCacheEvictionRepo) ActiveEvictionBytes(ctx context.Context) (int64, 
 		Where("eviction_task.subject_type = ? AND eviction_task.subject_key = CAST(storage_content.id AS TEXT)", model.TaskSubjectStorageContent).
 		Where("eviction_task.generation = object_cache.cache_operation_generation").
 		Where("eviction_task.status IN (?)", bun.List([]model.TaskStatus{model.TaskStatusPending, model.TaskStatusRunning})).
+		Where("eviction_task.wait_reason IS DISTINCT FROM ?", cacheeviction.BusyWaitReason).
 		Scan(ctx, &rows)
 	if err != nil {
 		return 0, fmt.Errorf("summing active cache eviction bytes: %w", err)

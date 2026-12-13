@@ -17,6 +17,7 @@ type CacheReleaseOutcome string
 const (
 	CacheReleaseRetained CacheReleaseOutcome = "retained"
 	CacheReleaseReleased CacheReleaseOutcome = "released"
+	CacheReleaseInUse    CacheReleaseOutcome = "in_use"
 )
 
 // ReleaseContentCache removes the cached bytes of one content payload after the
@@ -28,7 +29,9 @@ const (
 // the content row and deletion gate are both held.
 //
 // The deletion gate is held on the content key for the same reason: two
-// versions of identical bytes contend for one file, not one file each.
+// versions of identical bytes contend for one file, not one file each. When
+// the key is in use it returns CacheReleaseInUse at once and leaves the file
+// and the repository untouched.
 //
 // beforeDelete runs inside the authorized release transaction and must not
 // perform repository writes or wait for locks.
@@ -49,24 +52,25 @@ func ReleaseContentCache(
 		panic("cache release requires a cache access tracker")
 	}
 	cacheKey := model.ContentCacheKey(contentID)
-	outcome := CacheReleaseRetained
-	var releaseErr error
-	if err := gate.GuardDeletion(ctx, cacheKey, func() {
-		var released bool
-		released, releaseErr = repository.ReleaseContentCacheIfUnreferenced(ctx, contentID, func() error {
-			if beforeDelete != nil {
-				beforeDelete()
-			}
-			return c.Delete(ctx, bucketName, cacheKey)
-		})
-		if releaseErr == nil && released {
-			tracker.Forget(contentID)
-			outcome = CacheReleaseReleased
-		}
-	}); err != nil {
-		return outcome, err
+	release, held := gate.TryHoldDeletion(cacheKey)
+	if !held {
+		return CacheReleaseInUse, nil
 	}
-	return outcome, releaseErr
+	defer release()
+	released, err := repository.ReleaseContentCacheIfUnreferenced(ctx, contentID, func() error {
+		if beforeDelete != nil {
+			beforeDelete()
+		}
+		return c.Delete(ctx, bucketName, cacheKey)
+	})
+	if err != nil {
+		return CacheReleaseRetained, err
+	}
+	if !released {
+		return CacheReleaseRetained, nil
+	}
+	tracker.Forget(contentID)
+	return CacheReleaseReleased, nil
 }
 
 type orphanDiscardRepository interface {
@@ -76,8 +80,8 @@ type orphanDiscardRepository interface {
 // DiscardOrphanedContent deletes content no object version has ever named,
 // together with any file cached under its key. It holds the deletion gate on
 // the content key, so it cannot interleave with a write that is committing
-// those bytes and naming the content. It reports whether the content was
-// deleted.
+// those bytes and naming the content; when the key is in use it leaves the
+// content alone. It reports whether the content was deleted.
 func DiscardOrphanedContent(
 	ctx context.Context,
 	c cache.Cache,
@@ -94,17 +98,16 @@ func DiscardOrphanedContent(
 		panic("orphaned content discard requires a cache access tracker")
 	}
 	cacheKey := model.ContentCacheKey(contentID)
-	var discarded bool
-	var discardErr error
-	if err := gate.GuardDeletion(ctx, cacheKey, func() {
-		discarded, discardErr = repository.DiscardOrphanedContent(ctx, contentID, func() error {
-			return c.Delete(ctx, bucketName, cacheKey)
-		})
-		if discardErr == nil && discarded {
-			tracker.Forget(contentID)
-		}
-	}); err != nil {
-		return false, err
+	release, held := gate.TryHoldDeletion(cacheKey)
+	if !held {
+		return false, nil
 	}
-	return discarded, discardErr
+	defer release()
+	discarded, err := repository.DiscardOrphanedContent(ctx, contentID, func() error {
+		return c.Delete(ctx, bucketName, cacheKey)
+	})
+	if err == nil && discarded {
+		tracker.Forget(contentID)
+	}
+	return discarded, err
 }
