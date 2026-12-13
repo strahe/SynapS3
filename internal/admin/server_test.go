@@ -3,10 +3,12 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -320,6 +322,55 @@ func TestHealthz_WorkerHealthy(t *testing.T) {
 	}
 	if hr.Status != "ok" {
 		t.Fatalf("expected status ok, got %q", hr.Status)
+	}
+}
+
+type failingAccessStore struct{}
+
+func (failingAccessStore) RecordContentCacheAccess(context.Context, int64, time.Time) error {
+	return errors.New("database unavailable")
+}
+
+func (failingAccessStore) RecordContentCacheCommit(context.Context, int64, time.Time) error {
+	return errors.New("database unavailable")
+}
+
+func TestHealthzWarnsWhileLRUEvictionIsPaused(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	tracker := cacheaccess.NewTracker(cacheaccess.DefaultPersistenceInterval, failingAccessStore{})
+	const recordLimit = 1 << 16
+	for contentID := int64(1); tracker.SafeForLRU(); contentID++ {
+		if contentID > recordLimit {
+			t.Fatalf("tracker still safe for LRU after %d failed accesses", recordLimit)
+		}
+		_ = tracker.RecordAccess(t.Context(), contentID, nil)
+	}
+	t.Cleanup(func() { CacheLRUEvictionPaused.Set(0) })
+	srv := New(":0", db, &stubCache{rootDir: t.TempDir()}, cacheaccess.NewGate(), tracker, 1<<30,
+		repository.NewRepositories(db), nil, nil, config.DefaultFilecoinCopies, testLogger())
+
+	srv.WithEvictionPolicy(cache.EvictionPolicyLRU)
+	runway := synapse.ReadinessStatusWarning
+	srv.paymentRunway.Store(&runway)
+	code, health := walletTestHealth(t, srv)
+	wantWarnings := []string{"funds: payment runway is under 30 days", "cache: LRU eviction is paused"}
+	if code != http.StatusOK || health.Status != "warning" || !slices.Equal(health.Warnings, wantWarnings) {
+		t.Fatalf("health while LRU eviction is paused = %d %#v, want 200 warning with %q", code, health, wantWarnings)
+	}
+	srv.refreshCacheMetrics()
+	if got := walletTestGauge(t, CacheLRUEvictionPaused); got != 1 {
+		t.Fatalf("LRU eviction paused gauge = %v, want 1", got)
+	}
+
+	srv.paymentRunway.Store(nil)
+	srv.WithEvictionPolicy(cache.EvictionPolicyAfterUpload)
+	code, health = walletTestHealth(t, srv)
+	if code != http.StatusOK || health.Status != "ok" || len(health.Warnings) != 0 {
+		t.Fatalf("health under the after_upload policy = %d %#v, want 200 ok", code, health)
+	}
+	srv.refreshCacheMetrics()
+	if got := walletTestGauge(t, CacheLRUEvictionPaused); got != 0 {
+		t.Fatalf("LRU eviction paused gauge under the after_upload policy = %v, want 0", got)
 	}
 }
 

@@ -72,12 +72,12 @@ var (
 	})
 
 	// CacheLRUEvictionPaused reports whether LRU eviction is paused because
-	// recent cache access could not be retained safely.
+	// recent cache access has not been saved.
 	CacheLRUEvictionPaused = promauto.NewGauge(prometheus.GaugeOpts{
 		Namespace: "synaps3",
 		Subsystem: "cache",
 		Name:      "lru_eviction_paused",
-		Help:      "Whether LRU cache eviction is paused because recent cache access could not be retained safely",
+		Help:      "Whether LRU cache eviction is paused because recent cache access has not been saved",
 	})
 
 	// TaskQueueDepth tracks active task count by type and status.

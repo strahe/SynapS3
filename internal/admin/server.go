@@ -496,18 +496,23 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // healthWarnings lists conditions that need attention while the node keeps
 // serving. /healthz is public, so a warning never carries an amount.
 func (s *Server) healthWarnings() []string {
-	runway := s.paymentRunway.Load()
-	if runway == nil {
-		return nil
+	var warnings []string
+	if runway := s.paymentRunway.Load(); runway != nil {
+		switch *runway {
+		case synapse.ReadinessStatusBlocked:
+			warnings = append(warnings, "funds: payment runway has expired")
+		case synapse.ReadinessStatusWarning:
+			warnings = append(warnings, "funds: payment runway is under 30 days")
+		}
 	}
-	switch *runway {
-	case synapse.ReadinessStatusBlocked:
-		return []string{"funds: payment runway has expired"}
-	case synapse.ReadinessStatusWarning:
-		return []string{"funds: payment runway is under 30 days"}
-	default:
-		return nil
+	if s.lruEvictionPaused() {
+		warnings = append(warnings, "cache: LRU eviction is paused")
 	}
+	return warnings
+}
+
+func (s *Server) lruEvictionPaused() bool {
+	return s.evictionPolicy == cache.EvictionPolicyLRU && !s.cacheAccessTracker.SafeForLRU()
 }
 
 func (s *Server) handleSetupHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -628,8 +633,7 @@ func (s *Server) refreshMetrics(ctx context.Context) {
 
 func (s *Server) refreshCacheMetrics() {
 	CacheUsedBytes.Set(float64(s.cache.UsedBytes()))
-	paused := s.evictionPolicy == cache.EvictionPolicyLRU && !s.cacheAccessTracker.SafeForLRU()
-	if paused {
+	if s.lruEvictionPaused() {
 		CacheLRUEvictionPaused.Set(1)
 	} else {
 		CacheLRUEvictionPaused.Set(0)

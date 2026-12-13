@@ -8,47 +8,69 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/model"
 )
 
 type recordingAccessStore struct {
 	mu          sync.Mutex
 	fail        bool
+	blocked     chan struct{}
 	accessCalls map[int64][]time.Time
 	commitCalls map[int64][]time.Time
+	stored      map[int64]time.Time
 }
 
 func newRecordingAccessStore() *recordingAccessStore {
 	return &recordingAccessStore{
 		accessCalls: make(map[int64][]time.Time),
 		commitCalls: make(map[int64][]time.Time),
+		stored:      make(map[int64]time.Time),
 	}
 }
 
 func (s *recordingAccessStore) RecordContentCacheAccess(
-	_ context.Context,
+	ctx context.Context,
 	contentID int64,
 	accessedAt time.Time,
 ) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.accessCalls[contentID] = append(s.accessCalls[contentID], accessedAt)
-	if s.fail {
-		return errors.New("database unavailable")
-	}
-	return nil
+	return s.record(ctx, s.accessCalls, contentID, accessedAt)
 }
 
 func (s *recordingAccessStore) RecordContentCacheCommit(
-	_ context.Context,
+	ctx context.Context,
+	contentID int64,
+	accessedAt time.Time,
+) error {
+	return s.record(ctx, s.commitCalls, contentID, accessedAt)
+}
+
+func (s *recordingAccessStore) record(
+	ctx context.Context,
+	calls map[int64][]time.Time,
 	contentID int64,
 	accessedAt time.Time,
 ) error {
 	s.mu.Lock()
+	blocked := s.blocked
+	s.mu.Unlock()
+	if blocked != nil {
+		select {
+		case <-blocked:
+		case <-ctx.Done():
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.commitCalls[contentID] = append(s.commitCalls[contentID], accessedAt)
+	calls[contentID] = append(calls[contentID], accessedAt)
 	if s.fail {
 		return errors.New("database unavailable")
+	}
+	if accessedAt.After(s.stored[contentID]) {
+		s.stored[contentID] = accessedAt
 	}
 	return nil
 }
@@ -59,10 +81,29 @@ func (s *recordingAccessStore) setFail(fail bool) {
 	s.mu.Unlock()
 }
 
+func (s *recordingAccessStore) blockWrites() func() {
+	blocked := make(chan struct{})
+	s.mu.Lock()
+	s.blocked = blocked
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		s.blocked = nil
+		s.mu.Unlock()
+		close(blocked)
+	}
+}
+
 func (s *recordingAccessStore) callCounts(contentID int64) (int, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.accessCalls[contentID]), len(s.commitCalls[contentID])
+}
+
+func (s *recordingAccessStore) storedAccess(contentID int64) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stored[contentID]
 }
 
 func TestTrackerCoalescesAccessWritesAndKeepsLatestTimestamp(t *testing.T) {
@@ -198,40 +239,277 @@ func TestTrackerSweepSkipsQueuedDeletionAndRetainsPendingCommit(t *testing.T) {
 	})
 }
 
-func TestTrackerStaysBoundedAndPausesLRUWhenDirtyAccessCannotPersist(t *testing.T) {
+func TestTrackerPausesLRUUntilOverflowAccessPersists(t *testing.T) {
 	store := newRecordingAccessStore()
 	store.setFail(true)
 	tracker := NewTracker(time.Minute, store)
 	tracker.maxEntriesPerShard = 1
+	tracker.idleRetention = time.Hour
+	gate := NewGate()
 	now := time.Date(2026, time.July, 28, 3, 0, 0, 0, time.UTC)
 	tracker.now = func() time.Time { return now }
+	contentIDs := sameTrackerShardContentIDs(tracker, 2)
 
-	contentIDs := sameTrackerShardContentIDs(tracker, 3)
 	if err := tracker.RecordAccess(context.Background(), contentIDs[0], nil); err == nil {
-		t.Fatal("first RecordAccess error = nil, want persistence failure")
+		t.Fatal("tracked RecordAccess error = nil, want persistence failure")
 	}
-	err := tracker.RecordAccess(context.Background(), contentIDs[1], nil)
-	if !errors.Is(err, ErrLRUAccessUncertain) {
-		t.Fatalf("overflow error = %v, want ErrLRUAccessUncertain", err)
+	if !tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = false after a tracked access failed to persist")
+	}
+
+	now = now.Add(time.Second)
+	overflowAccess := now
+	if err := tracker.RecordAccess(context.Background(), contentIDs[1], nil); err == nil {
+		t.Fatal("overflow RecordAccess error = nil, want persistence failure")
 	}
 	if tracker.SafeForLRU() {
-		t.Fatal("SafeForLRU = true after an access could not be retained")
+		t.Fatal("SafeForLRU = true while an access beyond shard capacity is unsaved")
+	}
+	if got := tracker.Latest(contentIDs[1]); !got.Equal(overflowAccess) {
+		t.Fatalf("Latest of overflow content = %s, want %s", got, overflowAccess)
 	}
 
-	shard := tracker.shard(contentIDs[0])
-	shard.mu.Lock()
-	entryCount := len(shard.entries)
-	shard.mu.Unlock()
-	if entryCount != 1 {
-		t.Fatalf("tracked entries = %d, want hard cap 1", entryCount)
+	now = now.Add(time.Minute)
+	if failed, err := tracker.sweep(context.Background(), gate); err == nil || failed == 0 {
+		t.Fatalf("sweep with a failing store: failed=%d err=%v, want failures", failed, err)
+	}
+	if tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = true after a failed retry")
+	}
+	if got := tracker.Latest(contentIDs[1]); !got.Equal(overflowAccess) {
+		t.Fatalf("Latest of overflow content after a failed retry = %s, want %s", got, overflowAccess)
 	}
 
-	_ = tracker.RecordAccess(context.Background(), contentIDs[2], nil)
-	shard.mu.Lock()
-	entryCount = len(shard.entries)
-	shard.mu.Unlock()
-	if entryCount != 1 {
-		t.Fatalf("tracked entries after another failure = %d, want hard cap 1", entryCount)
+	store.setFail(false)
+	now = now.Add(time.Minute)
+	if failed, err := tracker.sweep(context.Background(), gate); err != nil || failed != 0 {
+		t.Fatalf("sweep after recovery: failed=%d err=%v", failed, err)
+	}
+	if !tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = false after the overflow access was saved")
+	}
+	if got := store.storedAccess(contentIDs[1]); !got.Equal(overflowAccess) {
+		t.Fatalf("saved access of overflow content = %s, want %s", got, overflowAccess)
+	}
+	if got := tracker.Latest(contentIDs[1]); !got.Equal(overflowAccess) {
+		t.Fatalf("Latest of overflow content after recovery = %s, want %s", got, overflowAccess)
+	}
+}
+
+func TestTrackerForgetOfOverflowAccessResumesLRU(t *testing.T) {
+	store := newRecordingAccessStore()
+	store.setFail(true)
+	tracker := NewTracker(time.Minute, store)
+	tracker.maxEntriesPerShard = 1
+	contentIDs := sameTrackerShardContentIDs(tracker, 2)
+	_ = tracker.RecordAccess(context.Background(), contentIDs[0], nil)
+	_ = tracker.RecordAccess(context.Background(), contentIDs[1], nil)
+	if tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = true while an access beyond shard capacity is unsaved")
+	}
+
+	tracker.Forget(contentIDs[0])
+	if tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = true after forgetting a content within shard capacity")
+	}
+	tracker.Forget(contentIDs[1])
+	if !tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = false after forgetting the overflow content")
+	}
+}
+
+func TestTrackerOverflowWriteIgnoresRequestCancellation(t *testing.T) {
+	store := newRecordingAccessStore()
+	store.setFail(true)
+	tracker := NewTracker(time.Minute, store)
+	tracker.maxEntriesPerShard = 1
+	contentIDs := sameTrackerShardContentIDs(tracker, 2)
+	if err := tracker.RecordAccess(context.Background(), contentIDs[0], nil); err == nil {
+		t.Fatal("tracked RecordAccess error = nil, want persistence failure")
+	}
+	store.setFail(false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := tracker.RecordAccess(ctx, contentIDs[1], nil); err != nil {
+		t.Fatalf("overflow RecordAccess with a cancelled request: %v", err)
+	}
+	if got := store.storedAccess(contentIDs[1]); got.IsZero() {
+		t.Fatal("overflow access was not saved")
+	}
+	if !tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = false after a cancelled request's access was saved")
+	}
+}
+
+func TestTrackerOverflowWriteStopsWaitingForStalledStore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newRecordingAccessStore()
+		store.setFail(true)
+		tracker := NewTracker(time.Minute, store)
+		tracker.maxEntriesPerShard = 1
+		contentIDs := sameTrackerShardContentIDs(tracker, 2)
+		if err := tracker.RecordAccess(t.Context(), contentIDs[0], nil); err == nil {
+			t.Fatal("tracked RecordAccess error = nil, want persistence failure")
+		}
+		store.blockWrites()
+
+		started := time.Now()
+		err := tracker.RecordAccess(t.Context(), contentIDs[1], nil)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("overflow RecordAccess on a stalled store = %v, want deadline exceeded", err)
+		}
+		if waited := time.Since(started); waited != overflowWriteTimeout {
+			t.Fatalf("overflow write waited %s, want %s", waited, overflowWriteTimeout)
+		}
+		if got, want := tracker.Latest(contentIDs[1]), cacheeviction.NormalizeAccessTime(started); !got.Equal(want) {
+			t.Fatalf("Latest of overflow content = %s, want %s", got, want)
+		}
+		if tracker.SafeForLRU() {
+			t.Fatal("SafeForLRU = true after the overflow write timed out")
+		}
+	})
+}
+
+func TestTrackerCountsRepeatedOverflowFailuresOfOneContentOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newRecordingAccessStore()
+		store.setFail(true)
+		tracker := NewTracker(0, store)
+		tracker.maxEntriesPerShard = 1
+		gate := NewGate()
+		contentIDs := sameTrackerShardContentIDs(tracker, 2)
+		if err := tracker.RecordAccess(t.Context(), contentIDs[0], nil); err == nil {
+			t.Fatal("tracked RecordAccess error = nil, want persistence failure")
+		}
+		release := store.blockWrites()
+
+		var readers sync.WaitGroup
+		for range 2 {
+			readers.Go(func() {
+				err := tracker.RecordAccess(t.Context(), contentIDs[1], nil)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("overflow RecordAccess on a stalled store = %v, want deadline exceeded", err)
+				}
+			})
+		}
+		readers.Wait()
+		if got := tracker.overflowEntries.Load(); got != 1 {
+			t.Fatalf("overflow counter after two failed writes for one content = %d, want 1", got)
+		}
+
+		release()
+		store.setFail(false)
+		if failed, err := tracker.sweep(t.Context(), gate); err != nil || failed != 0 {
+			t.Fatalf("sweep after recovery: failed=%d err=%v", failed, err)
+		}
+		if !tracker.SafeForLRU() {
+			t.Fatal("SafeForLRU = false after the overflow access was saved")
+		}
+	})
+}
+
+func TestTrackerForgetDuringOverflowRetryResumesLRU(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newRecordingAccessStore()
+		store.setFail(true)
+		tracker := NewTracker(0, store)
+		tracker.maxEntriesPerShard = 1
+		gate := NewGate()
+		contentIDs := sameTrackerShardContentIDs(tracker, 2)
+		_ = tracker.RecordAccess(t.Context(), contentIDs[0], nil)
+		_ = tracker.RecordAccess(t.Context(), contentIDs[1], nil)
+		tracker.Forget(contentIDs[0])
+		if tracker.SafeForLRU() {
+			t.Fatal("SafeForLRU = true while an access beyond shard capacity is unsaved")
+		}
+
+		store.setFail(false)
+		release := store.blockWrites()
+		swept := make(chan error, 1)
+		go func() {
+			_, err := tracker.sweep(t.Context(), gate)
+			swept <- err
+		}()
+		synctest.Wait()
+		tracker.Forget(contentIDs[1])
+		release()
+		if err := <-swept; err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+
+		if got := tracker.overflowEntries.Load(); got != 0 {
+			t.Fatalf("overflow counter = %d, want 0", got)
+		}
+		if !tracker.SafeForLRU() {
+			t.Fatal("SafeForLRU = false after the overflow content was forgotten during its retry")
+		}
+	})
+}
+
+func TestTrackerOverflowCountSettlesUnderConcurrentAccessAndForget(t *testing.T) {
+	store := newRecordingAccessStore()
+	store.setFail(true)
+	tracker := NewTracker(0, store)
+	tracker.maxEntriesPerShard = 1
+	gate := NewGate()
+	contentIDs := sameTrackerShardContentIDs(tracker, 32)
+
+	const recordersPerContent = 2
+	start := make(chan struct{})
+	secondRound := make(chan struct{})
+	stopSweeping := make(chan struct{})
+	var firstRound, recorders, sweeper sync.WaitGroup
+	firstRound.Add(recordersPerContent * len(contentIDs))
+	for index, contentID := range contentIDs {
+		for range recordersPerContent {
+			recorders.Go(func() {
+				<-start
+				_ = tracker.RecordAccess(context.Background(), contentID, nil)
+				firstRound.Done()
+				<-secondRound
+				if index%2 == 0 {
+					tracker.Forget(contentID)
+					return
+				}
+				_ = tracker.RecordAccess(context.Background(), contentID, nil)
+			})
+		}
+	}
+	sweeper.Go(func() {
+		<-start
+		for {
+			select {
+			case <-stopSweeping:
+				return
+			default:
+				_, _ = tracker.sweep(context.Background(), gate)
+			}
+		}
+	})
+
+	close(start)
+	firstRound.Wait()
+	if tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = true while accesses beyond shard capacity are unsaved")
+	}
+	store.setFail(false)
+	close(secondRound)
+	recorders.Wait()
+	close(stopSweeping)
+	sweeper.Wait()
+
+	if flagged, counted := overflowEntryCount(tracker), tracker.overflowEntries.Load(); flagged != counted {
+		t.Fatalf("overflow entries = %d, counter = %d", flagged, counted)
+	}
+	if failed, err := tracker.sweep(context.Background(), gate); err != nil || failed != 0 {
+		t.Fatalf("final sweep: failed=%d err=%v", failed, err)
+	}
+	if flagged, counted := overflowEntryCount(tracker), tracker.overflowEntries.Load(); flagged != 0 || counted != 0 {
+		t.Fatalf("after final sweep: overflow entries = %d, counter = %d, want 0 and 0", flagged, counted)
+	}
+	if !tracker.SafeForLRU() {
+		t.Fatal("SafeForLRU = false after every access was saved or forgotten")
 	}
 }
 
@@ -286,6 +564,21 @@ func TestTrackerAdvancesPastEqualDurableTimestamp(t *testing.T) {
 	if got := tracker.Latest(5); !got.Equal(want) {
 		t.Fatalf("Latest = %s, want %s", got, want)
 	}
+}
+
+func overflowEntryCount(tracker *Tracker) int64 {
+	var count int64
+	for index := range tracker.shards {
+		shard := &tracker.shards[index]
+		shard.mu.Lock()
+		for _, entry := range shard.entries {
+			if entry.overflow {
+				count++
+			}
+		}
+		shard.mu.Unlock()
+	}
+	return count
 }
 
 func sameTrackerShardContentIDs(tracker *Tracker, count int) []int64 {
