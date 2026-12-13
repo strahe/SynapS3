@@ -88,15 +88,13 @@ A successful claim prints `CalibnetUSDFC: <hash>` and `CalibnetFIL: <hash>`.
 | Dashboard and Admin API | `http://127.0.0.1:9090` |
 | Runtime data | `~/.synaps3/` |
 
-In another terminal, check health, deposit USDFC, and approve FWSS:
+In another terminal, check health:
 
 ```bash
 curl http://127.0.0.1:9090/healthz
-./bin/synaps3 wallet deposit 2 # 2 USDFC
-./bin/synaps3 wallet approve
 ```
 
-Health status is `ok` or `warning`. Each transaction prints `Transaction: <hash>` and `Status: confirmed`; if FWSS is already approved, `approve` prints `FWSS approval: already approved`. The approval gives FWSS an unlimited allowance to spend from the payment account.
+Health status is `ok` or `warning`. While SynapS3 runs, make deposits and approvals in the dashboard: sign in as `admin`, open **Wallet**, deposit USDFC with **Fund**, then select **Approve FWSS**. Uploads need both. The approval gives FWSS an unlimited allowance to spend from the payment account.
 
 Plain HTTP is for local evaluation. For production, see [Network Exposure](../operations/production-checklist.md#network-exposure).
 

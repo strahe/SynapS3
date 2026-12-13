@@ -20,7 +20,7 @@ SynapS3 是可自托管的 S3 兼容网关，把对象存到 Filecoin。S3 客�
 <img class="architecture-overview architecture-overview--light" src="/architecture-overview-light.svg" alt="SynapS3 架构图">
 <img class="architecture-overview architecture-overview--dark" src="/architecture-overview.svg" alt="SynapS3 架构图">
 
-SynapS3 以单个进程运行。每个数据库只能运行一个 SynapS3 实例；不支持多个实例共用同一个数据库或钱包。
+SynapS3 以单个进程运行。每个数据库只能运行一个 SynapS3 实例；不支持多个实例共用同一个数据库或钱包。另一个 SynapS3 进程正在使用同一个数据库时，SynapS3 拒绝启动。PostgreSQL 重启或故障切换不会让它停止。
 
 | 组成部分 | 地址或位置 | 作用 |
 | --- | --- | --- |

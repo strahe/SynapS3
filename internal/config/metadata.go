@@ -173,7 +173,7 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 	},
 	"cache.dir": {
 		Label:       "Directory",
-		Description: "Filesystem directory used for cached object data.",
+		Description: "Filesystem directory used for cached object data. To move the cache, stop SynapS3 and move the directory with everything in it, including hidden files.",
 		Env:         "SYNAPS3_CACHE_DIR",
 		Editable:    true,
 	},

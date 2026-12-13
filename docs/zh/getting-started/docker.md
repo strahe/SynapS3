@@ -83,6 +83,8 @@ make docker-verify
 
 `docker-verify` 检查本机 `/healthz`。启用 Admin HTTPS 时，还会检查证书、公网 `/healthz` 和 HTTP 到 HTTPS 的重定向。状态为 `ok` 或 `warning` 后再承接 S3 流量；其他状态见[健康检查与指标](../operations/health-metrics.md#健康检查)。
 
+启动时会读取整个缓存目录，缓存很大时启动更慢。镜像的健康检查允许 10 分钟启动，`make docker-up` 等待服务变为 healthy 的时间是 `DOCKER_WAIT_TIMEOUT` 秒（默认 `120`）。缓存特别大时调高它，例如 `make docker-up DOCKER_WAIT_TIMEOUT=600`。
+
 启用 Admin HTTPS 后，`https://admin.example.com/healthz` 无需凭据即可访问，`unhealthy` 和 `warning` 响应会列出问题所在。如果这些信息不能公开，改用 SSH 隧道访问本机 Admin。
 
 在私密终端中输出初始 Admin 密码，并保存到密码管理器。用户名是 `admin`。
@@ -134,7 +136,7 @@ make docker-down
 
 密码不会自动轮换。要修改应用密码，先在 PostgreSQL 中修改 `synaps3` 角色的密码，再更新 `.env` 中的 `POSTGRES_APP_PASSWORD`，然后运行 `make docker-up`。要修改 PostgreSQL 端口，编辑 `.env` 中的 `POSTGRES_PORT` 并运行 `make docker-up`。
 
-PostgreSQL 只在数据卷为空时创建数据库和 `synaps3` 角色。如果首次启动失败，查看 `make docker-logs DOCKER_SERVICE=postgres`，修复原因后删除 `synaps3-postgres-data` 卷，再运行 `make docker-up`。
+PostgreSQL 只在数据卷为空时创建数据库和 `synaps3` 角色。如果首次启动失败，查看 `make docker-logs DOCKER_SERVICE=postgres`，修复原因后删除 `synaps3-postgres-data` 卷，再运行 `make docker-up`。只有首次启动在写入任何数据之前就失败时才能删除该卷：`synaps3-data` 中有缓存数据时，SynapS3 拒绝在空数据库上启动。
 
 ## HTTPS 故障排查
 
@@ -183,23 +185,63 @@ make docker-logs DOCKER_SERVICE=caddy
    make docker-verify
    ```
 
-使用 `DATABASE_SOURCE=external` 时，用该数据库服务器自己的工具备份；上面的 `pg_dump` 命令只适用于托管数据库。Caddy 卷不属于恢复点，但应保留，以免重新签发证书。
+上面的 `pg_dump` 命令只适用于托管数据库，也可以在 SynapS3 运行时执行。时间点恢复需要外部 PostgreSQL 服务器；使用 `DATABASE_SOURCE=external` 时，用该数据库服务器自己的工具备份。Caddy 卷不属于恢复点，但应保留，以免重新签发证书。
 
 恢复时，从备份的 `.env`、`.postgres-admin-password` 和空卷开始；其中的 `SYNAPS3_IMAGE_TAG` 是发布标签时，先检出该发布版本。先恢复数据库，再恢复运行数据：
 
 ```bash
-docker compose up -d --wait postgres
-docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump
-docker run --rm \
-  -v synaps3-data:/data \
-  -v "$PWD":/backup \
-  alpine:3 \
-  tar xzf /backup/synaps3-data.tgz -C /data
-make docker-up
-make docker-verify
+docker compose up -d --wait postgres &&
+  docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump &&
+  docker run --rm \
+    -v synaps3-data:/data \
+    -v "$PWD":/backup \
+    alpine:3 \
+    tar xzf /backup/synaps3-data.tgz -C /data &&
+  make docker-up &&
+  make docker-verify
 ```
 
-一致性要求见[运行数据](../configuration/runtime-data.md)。
+`pg_restore` 失败时，后面的命令不会执行。修复原因后，重新恢复到空卷中。一致性要求见[运行数据](../configuration/runtime-data.md)。
+
+## 替换丢失的缓存
+
+按[缓存磁盘丢失时](../operations/backup-recovery.md#缓存磁盘丢失时)操作，使用下面的命令：
+
+1. 停止 `synaps3` 服务：
+
+   ```bash
+   docker compose stop synaps3
+   ```
+
+2. 删除缓存目录中的全部内容，包括隐藏文件：
+
+   ```bash
+   docker run --rm -v synaps3-data:/data alpine:3 sh -c 'mkdir -p /data/cache && find /data/cache -mindepth 1 -delete'
+   ```
+
+   如果 `synaps3-data` 卷本身也丢失了，改为只从[备份 Docker 数据](#备份-docker-数据)的数据归档中恢复 `config.toml`：
+
+   ```bash
+   docker run --rm \
+     -v synaps3-data:/data \
+     -v "$PWD":/backup \
+     alpine:3 \
+     tar xzf /backup/synaps3-data.tgz -C /data ./config.toml
+   ```
+
+3. 在一次性容器中运行接管，读完列表后，加上 `--yes` 再运行一次：
+
+   ```bash
+   docker compose run --rm synaps3 synaps3 cache takeover
+   docker compose run --rm synaps3 synaps3 cache takeover --yes
+   ```
+
+4. 启动并验证：
+
+   ```bash
+   make docker-up
+   make docker-verify
+   ```
 
 ## 升级
 
@@ -218,4 +260,4 @@ make docker-up
 make docker-verify
 ```
 
-从当前代码构建镜像的部署把 `SYNAPS3_IMAGE_TAG` 设为 `local`，跳过 `docker compose pull`，`make docker-up` 会重新构建镜像。升级没有自动回滚。恢复正常流量前，完成[生产环境检查清单](../operations/production-checklist.md)。
+从当前代码构建镜像的部署把 `SYNAPS3_IMAGE_TAG` 设为 `local`，跳过 `docker compose pull`，`make docker-up` 会重新构建镜像。升级没有自动回滚。升级后再备份一次数据库，见[缓存标识](../configuration/runtime-data.md#缓存标识)。恢复正常流量前，完成[生产环境检查清单](../operations/production-checklist.md)。

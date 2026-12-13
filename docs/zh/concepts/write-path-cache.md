@@ -28,6 +28,8 @@ description: 了解 SynapS3 何时报告写入成功、读取如何使用缓存�
 - 该版本已达到所在存储桶的[最小持久副本数](./filecoin-storage-flow.md#目标副本数与最小持久副本数)，这些副本已提交且可读。
 - 没有进行中的上传或批次提交还需要这份缓存数据。
 
-淘汰不会删除分段上传的分段，并会等待该版本正在进行的读取结束。符合条件的版本何时被删除，由 `cache.eviction_policy` 决定，见[缓存](../configuration/model.md#缓存)。删除在后台进行。清理跟不上，或没有可删除的版本时，写入失败并返回 `503 SlowDown`，见[缓存已满](../operations/troubleshooting.md#缓存已满)。
+淘汰不会删除分段上传的分段，并会等待该版本正在进行的读取结束。使用 `lru` 时，SynapS3 在等待期间会删除其他版本。符合条件的版本何时被删除，由 `cache.eviction_policy` 决定，见[缓存](../configuration/model.md#缓存)。删除在后台进行。清理跟不上，或没有可删除的版本时，写入失败并返回 `503 SlowDown`，见[缓存已满](../operations/troubleshooting.md#缓存已满)。
 
 删除后，该版本的读取改从存储提供方获取。
+
+永久删除正在被读取的版本时，它的缓存数据会保留，直到后台清理将其删除。

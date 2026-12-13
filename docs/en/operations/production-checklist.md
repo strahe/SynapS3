@@ -24,14 +24,15 @@ SynapS3 needs outbound access to `filecoin.rpc_url` and to the storage providers
 
 - Put the SynapS3 data directory (`~/.synaps3` or `/var/lib/synaps3`) and PostgreSQL on durable storage, and monitor free space on both.
 - The database and its backups contain S3 secret keys in plaintext. Restrict access to them as you would to S3 credentials.
-- Back up and test a restore as described in [Runtime Data](../configuration/runtime-data.md).
+- Choose how to back up the database and the cache, and test a restore, as described in [Back Up](../configuration/runtime-data.md#back-up).
+- Know the procedures for [a lost cache disk](./backup-recovery.md#if-the-cache-disk-is-lost) and [a lost database](./backup-recovery.md#if-the-database-is-lost).
 - Keep `config.toml`, `.env`, `.postgres-admin-password`, database dumps, cache data, and wallet keys out of git, with mode `0600` for credential files.
 
 ## Secrets and Wallet
 
 - Keep `SYNAPS3_FILECOIN_PRIVATE_KEY` in the host environment, `.env`, or a secret manager.
 - Keep the Admin password in a password manager. If it is lost or exposed, run `synaps3 admin-auth reset-password --config <path>` and restart SynapS3; this also signs out all browser sessions.
-- Fund the wallet before uploads: keep FIL for gas, deposit USDFC, and approve FWSS (an unlimited allowance) on the **Wallet** page or with the CLI:
+- Fund the wallet before uploads: keep FIL for gas, deposit USDFC, and approve FWSS (an unlimited allowance). While SynapS3 runs, use the **Wallet** page; otherwise use the CLI:
 
   ```bash
   synaps3 wallet deposit 2 # 2 USDFC

@@ -17,8 +17,11 @@ description: 查询 synaps3 用于初始化、钱包、存储提供方和管理�
 | `synaps3 serve` | 执行数据库迁移，然后启动 S3 API、仪表盘和 Admin API，以及后台任务。 |
 | `synaps3 migrate` | 执行数据库迁移后退出。 |
 | `synaps3 migrate --force-unlock` | 释放被强行终止的迁移留下的锁。只在没有迁移运行时使用。 |
+| `synaps3 cache takeover [--yes] [--json]` | 用空的 `cache.dir` 替代丢失的缓存目录。先执行数据库迁移，然后列出数据只存在于丢失缓存中的对象版本，以及因此被取消的分段上传。不加 `--yes` 时不修改任何数据；加 `--yes` 时接管该目录，且不能撤销。`--json` 以 JSON 输出列表和结果。见[缓存磁盘丢失时](../operations/backup-recovery.md#缓存磁盘丢失时)。 |
 | `synaps3 admin-auth reset-password` | 设置新的 Admin 密码，轮换会话密钥，并把密码写入配置文件旁的 `admin-initial-password`。需要 `--config` 或 `SYNAPS3_CONFIG`。重启 SynapS3 后生效。 |
 | `synaps3 version` | 输出版本信息。 |
+
+另一个 SynapS3 进程正在使用数据库时，`serve`、`migrate`、`migrate --force-unlock` 和 `cache takeover` 会失败，并报告 `another SynapS3 process is using this database`。
 
 ## Wallet 命令
 

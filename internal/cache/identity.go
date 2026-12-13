@@ -16,7 +16,7 @@ const identityFileName = ".synaps3-cache-id"
 
 // ErrInvalidIdentity reports an identity file that is not a regular file
 // holding one canonical identifier.
-var ErrInvalidIdentity = errors.New("the cache directory's identity file is damaged; restore the cache directory from its backup")
+var ErrInvalidIdentity = errors.New("the cache directory's identity file is damaged; replace it with a copy from the original directory or a cache archive, or take over the cache if it is lost")
 
 // DirState describes a cache directory without changing it. ID is empty when
 // the directory has no identity file. HasContent reports any entry other than

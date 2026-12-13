@@ -20,7 +20,7 @@ Coming soon: replica repair for storage provider outages. See [Planned Replica R
 <img class="architecture-overview architecture-overview--light" src="/architecture-overview-light.svg" alt="SynapS3 architecture">
 <img class="architecture-overview architecture-overview--dark" src="/architecture-overview.svg" alt="SynapS3 architecture">
 
-SynapS3 runs as a single process. Run exactly one SynapS3 instance per database; several instances sharing a database or wallet are not supported.
+SynapS3 runs as a single process. Run exactly one SynapS3 instance per database; several instances sharing a database or wallet are not supported. SynapS3 refuses to start while another SynapS3 process is using the same database. A PostgreSQL restart or failover does not stop it.
 
 | Component | Address or location | Role |
 | --- | --- | --- |

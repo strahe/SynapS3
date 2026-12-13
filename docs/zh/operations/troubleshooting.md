@@ -28,6 +28,12 @@ synaps3 admin task stats
 | `database.dsn is not set` | 设置 `database.dsn` 或 `SYNAPS3_DATABASE_DSN`。 |
 | `database belongs to another Filecoin wallet or network` | 私钥或 `filecoin.network` 与创建该数据库时不同。改回创建数据库时的私钥和网络，或改用单独的数据库。 |
 | `database contains an incompatible SynapS3 schema` | 见[数据库不兼容时](./backup-recovery.md#数据库不兼容时)。 |
+| `another SynapS3 process is using this database` | 停止另一个进程，包括正在运行的 `synaps3 migrate` 或 `synaps3 cache takeover`，然后重新启动。主机或网络故障后，直连时数据库在约一分钟内释放另一个进程的占用；通过连接池时，在连接池关闭该连接时释放。 |
+| `another SynapS3 process started using this database` | 第二个 SynapS3 进程接管了数据库，SynapS3 因此停止。每个数据库只运行一个进程：先停止另一个进程，再重新启动这个。 |
+| `the database is new but the cache directory already holds data` | `database.dsn` 指向一个空数据库。改为指向这个缓存所属的数据库，或把 `cache.dir` 指向空目录。 |
+| `the cache directory belongs to another database` | 使用同一个部署或同一个恢复点的数据库和缓存目录。见[缓存标识](../configuration/runtime-data.md#缓存标识)。 |
+| `the cache directory does not hold this database's cache` | 确认 `cache.dir` 指向已挂载的缓存卷。缓存数据还在但缺少标识文件时，见[缓存标识](../configuration/runtime-data.md#缓存标识)。缓存丢失时，见[缓存磁盘丢失时](./backup-recovery.md#缓存磁盘丢失时)。 |
+| `the cache directory's identity file is damaged` | 缓存数据完好时，按[缓存标识](../configuration/runtime-data.md#缓存标识)替换该文件。缓存丢失时，见[缓存磁盘丢失时](./backup-recovery.md#缓存磁盘丢失时)。 |
 | `locking migrator` | 上一次迁移被强行终止。确认没有其他 SynapS3 进程在运行后，执行 `synaps3 migrate --force-unlock`，再重新启动。 |
 | `admin.auth.*` 校验失败 | 运行 `synaps3 admin-auth reset-password --config <path>`。 |
 
@@ -76,7 +82,7 @@ synaps3 admin settings get cache.eviction_policy
 - 使用 `lru` 时，调低 `cache.lru_high_watermark_percent`，让清理更早开始。
 - 调低存储桶的 **Release cache after**，让缓存更早释放。
 
-如果 **Manage cache capacity** 任务处于等待状态，并显示 `Waiting for reliable cache access records`，说明 LRU 清理已暂停，直到重启。先根据日志修复数据库错误，再重启 SynapS3。
+如果 `/healthz` 报告 `cache: LRU eviction is paused`，或 **Manage cache capacity** 任务处于等待状态并显示 `Waiting for reliable cache access records`，说明 SynapS3 无法保存缓存访问时间，LRU 清理已暂停。根据日志修复数据库错误；清理会在几分钟内自动恢复。
 
 失败的 **Release cache** 任务会留在失败列表中。修复报告的文件系统或数据库问题后，重试该任务。
 

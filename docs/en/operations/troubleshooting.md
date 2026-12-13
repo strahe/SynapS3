@@ -28,6 +28,12 @@ The most common cause is a missing wallet private key. Set `SYNAPS3_FILECOIN_PRI
 | `database.dsn is not set` | Set `database.dsn` or `SYNAPS3_DATABASE_DSN`. |
 | `database belongs to another Filecoin wallet or network` | The private key or `filecoin.network` differs from the one the database was created with. Use the original private key and network, or a separate database. |
 | `database contains an incompatible SynapS3 schema` | See [If the Database Is Incompatible](./backup-recovery.md#if-the-database-is-incompatible). |
+| `another SynapS3 process is using this database` | Stop the other process, including a running `synaps3 migrate` or `synaps3 cache takeover`, then start again. After a host or network failure, the database frees the other process's claim within about a minute on a direct connection; through a connection pooler, when the pooler closes that connection. |
+| `another SynapS3 process started using this database` | SynapS3 stopped because a second SynapS3 process took over the database. Keep one process per database: stop the other one before you start this one again. |
+| `the database is new but the cache directory already holds data` | `database.dsn` points at an empty database. Point it at the database this cache belongs to, or point `cache.dir` at an empty directory. |
+| `the cache directory belongs to another database` | Use the database and cache directory of the same deployment or recovery point. See [Cache Identity](../configuration/runtime-data.md#cache-identity). |
+| `the cache directory does not hold this database's cache` | Check that `cache.dir` points at the mounted cache volume. If the cached data is there but its identity file is missing, see [Cache Identity](../configuration/runtime-data.md#cache-identity). If the cache is lost, see [If the Cache Disk Is Lost](./backup-recovery.md#if-the-cache-disk-is-lost). |
+| `the cache directory's identity file is damaged` | If the cached data is intact, replace the file as described in [Cache Identity](../configuration/runtime-data.md#cache-identity). If the cache is lost, see [If the Cache Disk Is Lost](./backup-recovery.md#if-the-cache-disk-is-lost). |
 | `locking migrator` | A previous migration was killed. If no other SynapS3 process is running, run `synaps3 migrate --force-unlock`, then start again. |
 | A validation error for `admin.auth.*` | Run `synaps3 admin-auth reset-password --config <path>`. |
 
@@ -76,7 +82,7 @@ The cache frees space only after versions reach their bucket's minimum durable r
 - With `lru`, lower `cache.lru_high_watermark_percent` to start cleanup earlier.
 - Lower the bucket's **Release cache after** to release cache sooner.
 
-If the **Manage cache capacity** task waits with `Waiting for reliable cache access records`, LRU cleanup is paused until restart. Fix the database errors in the logs, then restart SynapS3.
+If `/healthz` reports `cache: LRU eviction is paused`, or the **Manage cache capacity** task waits with `Waiting for reliable cache access records`, SynapS3 could not save cache access times and LRU cleanup is paused. Fix the database errors in the logs; cleanup resumes by itself within a few minutes.
 
 A failed **Release cache** task stays in the failed list. Fix the reported filesystem or database problem, then retry it.
 

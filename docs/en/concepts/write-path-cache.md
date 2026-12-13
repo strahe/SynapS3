@@ -28,6 +28,8 @@ SynapS3 removes a version from the cache only when all of these hold:
 - The version has reached its bucket's [minimum durable replicas](./filecoin-storage-flow.md#target-and-minimum-replicas), and those replicas are committed and readable.
 - No upload or batch submission in progress still needs the cached data.
 
-Eviction never removes multipart parts, and it waits for open reads of the version to finish. Which eligible versions are removed, and when, depends on `cache.eviction_policy`; see [Cache](../configuration/model.md#cache). Removal runs in the background. When it cannot keep up or no version is eligible, writes fail with `503 SlowDown`; see [Cache Full](../operations/troubleshooting.md#cache-full).
+Eviction never removes multipart parts, and it waits for open reads of the version to finish. With `lru`, SynapS3 removes other versions while it waits. Which eligible versions are removed, and when, depends on `cache.eviction_policy`; see [Cache](../configuration/model.md#cache). Removal runs in the background. When it cannot keep up or no version is eligible, writes fail with `503 SlowDown`; see [Cache Full](../operations/troubleshooting.md#cache-full).
 
 After removal, reads of that version come from a storage provider.
+
+Permanently deleting a version that is being read leaves its cached data in place until background cleanup removes it.

@@ -16,7 +16,7 @@ curl http://127.0.0.1:9090/healthz
 | Response | HTTP status | Meaning |
 | --- | --- | --- |
 | `{"status":"ok"}` | `200` | The database is reachable, the cache directory exists, and background tasks are running. |
-| `{"status":"warning","warnings":[...]}` | `200` | SynapS3 is serving, but needs attention. `warnings` contains `funds: payment runway is under 30 days` or `funds: payment runway has expired`. |
+| `{"status":"warning","warnings":[...]}` | `200` | SynapS3 is serving, but needs attention. `warnings` lists one or more of `funds: payment runway is under 30 days`, `funds: payment runway has expired`, and `cache: LRU eviction is paused`. |
 | `{"status":"setup"}` | `200` | Required settings are missing or invalid. Only Admin settings are available; the S3 API is not served. |
 | `{"status":"unhealthy","errors":[...]}` | `503` | A check failed. `errors` contains `db: unreachable`, `cache: directory not found`, or `worker/tasks: not responding`. |
 
@@ -62,7 +62,8 @@ A Prometheus container cannot reach the host loopback address. Bind `admin.addr`
 | `synaps3_object_state_distribution` | Objects by state (`cached`, `uploading`, `committing`, `replicating`, `stored`, `failed`, `database`). |
 | `synaps3_database_metrics_collection_success` | By `collection` (`tasks`, `objects`): `1` if the last collection succeeded, otherwise `0`. |
 | `synaps3_database_metrics_last_success_timestamp_seconds` | By `collection`: time of the last successful collection, in Unix seconds. |
-| `synaps3_cache_lru_eviction_paused` | `1` when LRU eviction has stopped because cache access times could not be recorded reliably. It stays `1` until SynapS3 restarts. |
+| `synaps3_cache_lru_eviction_paused` | `1` when LRU eviction is paused because cache access times could not be saved. It returns to `0` once they are saved. See [Cache Full](./troubleshooting.md#cache-full). |
+| `synaps3_cache_deletion_deferred_total` | By task `type`: times a background task postponed removing cached data because it was in use. |
 | `synaps3_wallet_fil_balance`, `synaps3_wallet_usdfc_balance` | FIL (for gas) and USDFC held by the wallet address. |
 | `synaps3_payment_account_funds_usdfc`, `synaps3_payment_account_available_funds_usdfc` | USDFC deposited in the payment account, and the part of it not locked for storage payments. |
 | `synaps3_payment_account_spend_usdfc_per_day` | USDFC paid to storage providers per day. |
