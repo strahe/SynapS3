@@ -243,6 +243,26 @@ Follow [If the Cache Disk Is Lost](../operations/backup-recovery.md#if-the-cache
    make docker-verify
    ```
 
+## Restore a Lost Database
+
+Follow [If the Database Is Lost](../operations/backup-recovery.md#if-the-database-is-lost) with these commands. They keep the `synaps3-data` volume.
+
+1. Stop the deployment and remove what is left of the database volume:
+
+   ```bash
+   docker compose down
+   docker volume rm synaps3-postgres-data
+   ```
+
+2. Restore the most recent database dump, then start and verify:
+
+   ```bash
+   docker compose up -d --wait postgres &&
+     docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump &&
+     make docker-up &&
+     make docker-verify
+   ```
+
 ## Upgrade
 
 Back up first, then check out the new release:

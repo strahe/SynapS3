@@ -49,6 +49,8 @@ When the database is lost and the cache directory is intact:
 2. Restore the most recent database backup into an empty database.
 3. Start SynapS3 with the existing configuration and cache directory, then [verify it](#verify-after-a-restart).
 
+Docker commands are in [Restore a Lost Database](../getting-started/docker.md#restore-a-lost-database).
+
 Everything written after that backup is lost. Objects smaller than 127 bytes exist only in the database, so they have no other copy. SynapS3 removes cached files that the restored database does not know; a few can remain and keep using cache space. Objects whose upload finished after the backup can show as unavailable. Data sets created after the backup stay on chain and keep charging the wallet.
 
 If startup reports `the cache directory belongs to another database`, the backup comes from another deployment, or was taken before a cache takeover or before the cache directory had its identity file; see [Cache Identity](../configuration/runtime-data.md#cache-identity).

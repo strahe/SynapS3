@@ -243,6 +243,26 @@ docker compose up -d --wait postgres &&
    make docker-verify
    ```
 
+## 恢复丢失的数据库
+
+按[数据库丢失时](../operations/backup-recovery.md#数据库丢失时)操作，使用下面的命令。这些命令保留 `synaps3-data` 卷。
+
+1. 停止部署，并删除残留的数据库卷：
+
+   ```bash
+   docker compose down
+   docker volume rm synaps3-postgres-data
+   ```
+
+2. 恢复最近一次数据库转储，然后启动并验证：
+
+   ```bash
+   docker compose up -d --wait postgres &&
+     docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump &&
+     make docker-up &&
+     make docker-verify
+   ```
+
 ## 升级
 
 先完成备份，再检出新的发布版本：
