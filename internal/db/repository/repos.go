@@ -24,6 +24,7 @@ type Repositories struct {
 	TaskSchedules       TaskScheduleRepository
 	CacheEvictions      CacheEvictionRepository
 	CacheLocal          CacheLocalRepository
+	CacheTakeover       CacheTakeoverRepository
 	Multiparts          MultipartUploadRepository
 	WalletOperations    WalletOperationRepository
 	Observability       ObservabilityRepository
@@ -48,6 +49,7 @@ func NewRepositories(db bun.IDB) *Repositories {
 		TaskSchedules:       &BunTaskScheduleRepo{db: db},
 		CacheEvictions:      &BunCacheEvictionRepo{db: db},
 		CacheLocal:          NewBunCacheLocalRepo(db),
+		CacheTakeover:       &BunCacheTakeoverRepo{db: db},
 		Multiparts:          &BunMultipartRepo{db: db},
 		WalletOperations:    &BunWalletOperationRepo{db: db},
 		Observability:       &BunObservabilityRepo{db: db},

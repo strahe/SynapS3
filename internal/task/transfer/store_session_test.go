@@ -162,20 +162,14 @@ func TestStoreCancellationRetainsCacheLockUntilReadExits(t *testing.T) {
 	}
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- body.Close() }()
-	deleteDone := make(chan error, 1)
-	deleteCtx, cancelDelete := context.WithTimeout(t.Context(), testwait.Timeout)
-	defer cancelDelete()
-	go func() {
-		deleteDone <- gate.GuardDeletion(deleteCtx, "store-body", func() {
-			if !raw.exited.Load() {
-				t.Error("cache deletion began while the upload reader was still running")
-			}
-		})
-	}()
 	select {
-	case err := <-deleteDone:
-		t.Fatalf("cache lock released before the upload reader exited: %v", err)
+	case err := <-closeDone:
+		t.Fatalf("upload body closed before the upload reader exited: %v", err)
 	case <-time.After(50 * time.Millisecond):
+	}
+	if releaseDeletion, held := gate.TryHoldDeletion("store-body"); held {
+		releaseDeletion()
+		t.Fatal("cache lock released before the upload reader exited")
 	}
 	close(raw.finishRead)
 	select {
@@ -194,12 +188,12 @@ func TestStoreCancellationRetainsCacheLockUntilReadExits(t *testing.T) {
 	case <-time.After(testwait.Timeout):
 		t.Fatal("upload body did not close after the underlying read exited")
 	}
-	select {
-	case err := <-deleteDone:
-		if err != nil {
-			t.Fatalf("cache lock was not released after cancellation: %v", err)
-		}
-	case <-time.After(testwait.Timeout):
-		t.Fatal("cache deletion remained blocked after the upload reader exited")
+	if !raw.exited.Load() {
+		t.Fatal("upload body closed while the upload reader was still running")
 	}
+	releaseDeletion, held := gate.TryHoldDeletion("store-body")
+	if !held {
+		t.Fatal("cache lock was not released after cancellation")
+	}
+	releaseDeletion()
 }

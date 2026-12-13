@@ -28,6 +28,13 @@ The most common cause is a missing wallet private key. Set `SYNAPS3_FILECOIN_PRI
 | `database.dsn is not set` | Set `database.dsn` or `SYNAPS3_DATABASE_DSN`. |
 | `database belongs to another Filecoin wallet or network` | The private key or `filecoin.network` differs from the one the database was created with. Use the original private key and network, or a separate database. |
 | `database contains an incompatible SynapS3 schema` | See [If the Database Is Incompatible](./backup-recovery.md#if-the-database-is-incompatible). |
+| `another SynapS3 process is using this database` | Stop the other process, including a running `synaps3 migrate` or `synaps3 cache takeover`, then start again. After a host or network failure, the database frees the other process's claim within about a minute on a direct connection; through a connection pooler, when the pooler closes that connection. |
+| `another SynapS3 process started using this database` | SynapS3 stopped because a second SynapS3 process took over the database. Keep one process per database: stop the other one before you start this one again. |
+| `the database is new but the cache directory already holds data` | `database.dsn` points at an empty database. Point it at the database this cache belongs to, or point `cache.dir` at an empty directory. |
+| `the cache directory is empty but has the identity file of another database` | Make sure that no other SynapS3 deployment uses this directory; a running deployment's cache can be empty. Then remove `.synaps3-cache-id` from it and start again, or point `cache.dir` at another empty directory. |
+| `the cache directory belongs to another database` | Use the database and cache directory of the same deployment or recovery point. See [Cache Identity](../configuration/runtime-data.md#cache-identity). |
+| `the cache directory does not hold this database's cache` | Check that `cache.dir` points at the mounted cache volume. If the cached data is there but its identity file is missing, see [Cache Identity](../configuration/runtime-data.md#cache-identity). If the cache is lost, see [If the Cache Disk Is Lost](./backup-recovery.md#if-the-cache-disk-is-lost). |
+| `the cache directory's identity file is damaged` | If the cached data is intact, replace the file as described in [Cache Identity](../configuration/runtime-data.md#cache-identity). If the cache is lost, see [If the Cache Disk Is Lost](./backup-recovery.md#if-the-cache-disk-is-lost). |
 | `locking migrator` | A previous migration was killed. If no other SynapS3 process is running, run `synaps3 migrate --force-unlock`, then start again. |
 | A validation error for `admin.auth.*` | Run `synaps3 admin-auth reset-password --config <path>`. |
 
@@ -76,7 +83,7 @@ The cache frees space only after versions reach their bucket's minimum durable r
 - With `lru`, lower `cache.lru_high_watermark_percent` to start cleanup earlier.
 - Lower the bucket's **Release cache after** to release cache sooner.
 
-If the **Manage cache capacity** task waits with `Waiting for reliable cache access records`, LRU cleanup is paused until restart. Fix the database errors in the logs, then restart SynapS3.
+If `/healthz` reports `cache: LRU eviction is paused`, or the **Manage cache capacity** task waits with `Waiting for reliable cache access records`, SynapS3 could not save cache access times and LRU cleanup is paused. Fix the database errors in the logs; cleanup resumes by itself within a few minutes.
 
 A failed **Release cache** task stays in the failed list. Fix the reported filesystem or database problem, then retry it.
 
@@ -107,7 +114,7 @@ After you review a failure, select **Acknowledge** or run `synaps3 admin task ac
 
 A `warning` status with `funds: payment runway is under 30 days` means the payment account runs out within 30 days at the current spend; `funds: payment runway has expired` means it already has. SynapS3 keeps serving. After the runway expires, new uploads wait in the cache and new buckets wait in preparation until the account is funded.
 
-Deposit USDFC on the **Wallet** page or with `synaps3 wallet deposit <amount>`. SynapS3 rechecks the runway every five minutes.
+Deposit USDFC on the **Wallet** page, or with `synaps3 wallet deposit <amount>` while SynapS3 is stopped. SynapS3 rechecks the runway every five minutes.
 
 ## Wallet Operations
 
@@ -121,7 +128,7 @@ Check the balances and FWSS approval on the **Wallet** page, or with:
 curl -u admin http://127.0.0.1:9090/api/v1/wallet
 ```
 
-On Calibration, claim test funds again, then deposit and approve:
+On Calibration, claim test funds again, then deposit and approve on the **Wallet** page, or with the CLI while SynapS3 is stopped:
 
 ```bash
 synaps3 wallet fund-testnet 0x...

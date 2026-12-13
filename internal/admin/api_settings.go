@@ -15,6 +15,8 @@ import (
 	"github.com/strahe/synaps3/internal/securetoken"
 )
 
+var saveSettings = config.SaveForSettings
+
 type SettingsService struct {
 	mu              sync.Mutex
 	writeMu         sync.Mutex
@@ -58,8 +60,11 @@ func (s *SettingsService) Update(req settingsUpdateRequest, writable bool) (sett
 		return resp, fieldErrs, nil
 	}
 
-	if err := config.SaveForSettings(s.source.Path, next, fieldPresence); err != nil {
-		return settingsResponse{}, nil, err
+	saveErr := saveSettings(s.source.Path, next, fieldPresence)
+	if saveErr != nil {
+		if _, replaced := errors.AsType[*config.DirSyncError](saveErr); !replaced {
+			return settingsResponse{}, nil, saveErr
+		}
 	}
 	effective, err := config.LoadSource(s.source)
 	if err != nil {
@@ -75,6 +80,9 @@ func (s *SettingsService) Update(req settingsUpdateRequest, writable bool) (sett
 	s.effective = cloneConfig(effective)
 	s.persisted = cloneConfig(persisted)
 	s.restartRequired = true
+	if saveErr != nil {
+		return settingsResponse{}, nil, saveErr
+	}
 
 	return s.snapshotLocked(writable), nil, nil
 }

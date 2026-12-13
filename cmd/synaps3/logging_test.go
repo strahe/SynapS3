@@ -103,7 +103,7 @@ func TestLoadConfigAndDBRegistersSecretsBeforeDatabaseFailure(t *testing.T) {
 	t.Setenv("SYNAPS3_FILECOIN_PRIVATE_KEY", secret)
 	t.Cleanup(func() { errtext.Configure("") })
 
-	_, _, err := loadConfigAndDB(t.Context(), config.Source{Path: cfgPath})
+	_, _, _, _, err := loadConfigAndDB(t.Context(), config.Source{Path: cfgPath})
 	if err == nil || !strings.Contains(err.Error(), "opening database") {
 		t.Fatalf("expected a database initialization failure, got %v", err)
 	}

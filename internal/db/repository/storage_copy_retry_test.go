@@ -172,19 +172,19 @@ func TestPostgresCopyRetryWaitsForCacheEviction(t *testing.T) {
 	defer hold.Release()
 	gate := cacheaccess.NewGate()
 	key := model.ContentCacheKey(copyRow.ContentID)
+	releaseDeletion, held := gate.TryHoldDeletion(key)
+	if !held {
+		t.Fatal("deletion permit unavailable")
+	}
 	evictionDone := make(chan error, 1)
 	go func() {
-		var evictionErr error
-		if err := gate.GuardDeletion(ctx, key, func() {
-			evictionErr = repos.WithTx(postgresRaceContext(ctx, "eviction"), func(tx *repository.Repositories) error {
-				if _, err := tx.CacheEvictions.AuthorizeDeletion(postgresRaceContext(ctx, "eviction"), copyRow.ContentID, reservation.Generation, evict.ID, nil); err != nil {
-					return err
-				}
-				return tx.CacheEvictions.RecordDeletion(ctx, copyRow.ContentID, reservation.Generation, evict.ID)
-			})
-		}); err != nil {
-			evictionErr = err
-		}
+		evictionErr := repos.WithTx(postgresRaceContext(ctx, "eviction"), func(tx *repository.Repositories) error {
+			if _, err := tx.CacheEvictions.AuthorizeDeletion(postgresRaceContext(ctx, "eviction"), copyRow.ContentID, reservation.Generation, evict.ID, nil); err != nil {
+				return err
+			}
+			return tx.CacheEvictions.RecordDeletion(ctx, copyRow.ContentID, reservation.Generation, evict.ID)
+		})
+		releaseDeletion()
 		evictionDone <- evictionErr
 	}()
 	select {

@@ -126,6 +126,10 @@ SynapS3 进程必须能读取这两个文件。不启用原生 TLS 时，生产 
 
 SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发送数据的累计时间不能超过 `server.read_stall_timeout`，等待客户端接收数据的累计时间不能超过 `server.write_stall_timeout`。某个方向每传输 8 KiB，该方向重新计时；发出响应数据也会让读方向重新计时。客户端让 SynapS3 等满一个超时时长仍没有传完 8 KiB，连接会被断开。
 
+## 数据库
+
+可以直连 PostgreSQL，也可以通过会话模式的连接池连接。不支持事务级和语句级连接池。SynapS3 最多打开 `database.max_open_conns` 个连接，运行期间另外多占用一个。
+
 ## 缓存
 
 `cache.max_size_gb` 是本地缓存用量上限，单位 GiB。使用缓存的写入在读取请求体之前先预留完整大小；放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。

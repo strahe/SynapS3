@@ -130,7 +130,7 @@ func TestAdminAuthResetPasswordRestoresPasswordFileWhenConfigSaveFails(t *testin
 	}
 	beforeConfig := string(mustReadConfigFile(t, cfgPath))
 	passwordPath := filepath.Join(dir, "admin-initial-password")
-	oldPassword := []byte("old-password\n")
+	oldPassword := []byte(" old-password \n\n")
 	if err := os.WriteFile(passwordPath, oldPassword, 0o640); err != nil {
 		t.Fatalf("WriteFile old password: %v", err)
 	}
@@ -166,6 +166,46 @@ func TestAdminAuthResetPasswordRestoresPasswordFileWhenConfigSaveFails(t *testin
 	}
 	if info.Mode().Perm() != 0o640 {
 		t.Fatalf("password file mode = %o, want 640", info.Mode().Perm())
+	}
+}
+
+func TestAdminAuthResetPasswordKeepsPasswordFileWhenReplacedConfigIsNotSynced(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	initCmd := newRootCommand()
+	initCmd.Writer = &bytes.Buffer{}
+	if err := initCmd.Run(context.Background(), []string{"synaps3", "init", "--dir", dir}); err != nil {
+		t.Fatalf("init command error = %v", err)
+	}
+	passwordPath := filepath.Join(dir, "admin-initial-password")
+	oldPassword := mustReadConfigFile(t, passwordPath)
+
+	syncErr := errors.New("forced directory sync failure")
+	origSave := saveAdminAuthSettings
+	saveAdminAuthSettings = func(path string, cfg *config.Config, presence config.PersistedFieldPresence) error {
+		if err := origSave(path, cfg, presence); err != nil {
+			return err
+		}
+		return &config.DirSyncError{Err: syncErr}
+	}
+	t.Cleanup(func() { saveAdminAuthSettings = origSave })
+
+	cmd := newRootCommand()
+	cmd.Writer = &bytes.Buffer{}
+	err := cmd.Run(context.Background(), []string{"synaps3", "--config", cfgPath, "admin-auth", "reset-password"})
+	if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), passwordPath) {
+		t.Fatalf("reset-password error = %v, want the sync failure and the password file path", err)
+	}
+	after, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load after reset: %v", err)
+	}
+	password := mustReadConfigFile(t, passwordPath)
+	if string(password) == string(oldPassword) {
+		t.Fatal("password file was restored although the config was replaced")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(after.Admin.Auth.PasswordHash), bytes.TrimSpace(password)) != nil {
+		t.Fatal("password file does not match the password hash in the config")
 	}
 }
 

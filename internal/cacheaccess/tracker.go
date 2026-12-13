@@ -3,7 +3,6 @@ package cacheaccess
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -21,11 +20,8 @@ const (
 	DefaultPersistenceInterval = time.Minute
 	trackerShardCount          = 256
 	defaultEntriesPerShard     = 64
+	overflowWriteTimeout       = 5 * time.Second
 )
-
-// ErrLRUAccessUncertain means an access timestamp could not be retained or
-// persisted. LRU eviction must remain paused for the rest of the process.
-var ErrLRUAccessUncertain = errors.New("cache access is not reliable enough for LRU eviction")
 
 // Store persists cache presence and recency. The unit is the content payload,
 // because one cache file backs every version that shares those bytes.
@@ -40,6 +36,7 @@ type trackerEntry struct {
 	lastPersisted  time.Time
 	lastTouched    time.Time
 	commitRequired time.Time
+	overflow       bool
 }
 
 type trackerShard struct {
@@ -56,11 +53,13 @@ type Tracker struct {
 	idleRetention       time.Duration
 	maxEntriesPerShard  int
 	now                 func() time.Time
-	unsafeForLRU        atomic.Bool
-	shards              [trackerShardCount]trackerShard
+	// overflowEntries counts entries with overflow set. An entry's flag and
+	// this count change together under the entry's shard mutex.
+	overflowEntries atomic.Int64
+	shards          [trackerShardCount]trackerShard
 }
 
-// NewTracker creates a bounded foreground cache-access tracker.
+// NewTracker creates a foreground cache-access tracker.
 func NewTracker(persistenceInterval time.Duration, store Store) *Tracker {
 	if store == nil {
 		panic("cache access tracker requires a store")
@@ -155,14 +154,16 @@ func (t *Tracker) FlushWhileGuarded(ctx context.Context, contentID int64) error 
 func (t *Tracker) Forget(contentID int64) {
 	shard := t.shard(contentID)
 	shard.mu.Lock()
-	delete(shard.entries, contentID)
+	if entry := shard.entries[contentID]; entry != nil {
+		t.removeLocked(shard, contentID, entry)
+	}
 	shard.mu.Unlock()
 }
 
-// SafeForLRU reports whether all access timestamps that could affect LRU
-// deletion are still represented in memory or durable storage.
+// SafeForLRU reports whether no access kept beyond a shard's capacity is still
+// waiting to be persisted.
 func (t *Tracker) SafeForLRU() bool {
-	return t != nil && !t.unsafeForLRU.Load()
+	return t != nil && t.overflowEntries.Load() == 0
 }
 
 func (t *Tracker) record(
@@ -182,7 +183,7 @@ func (t *Tracker) record(
 		t.evictOldestCleanLocked(shard)
 		if t.maxEntriesPerShard > 0 && len(shard.entries) >= t.maxEntriesPerShard {
 			shard.mu.Unlock()
-			return t.persistOverflow(ctx, contentID, durableAccess, now, requireCommit)
+			return t.persistOverflow(ctx, shard, contentID, durableAccess, now, requireCommit)
 		}
 		entry = &trackerEntry{}
 		shard.entries[contentID] = entry
@@ -218,17 +219,61 @@ func (t *Tracker) record(
 
 func (t *Tracker) persistOverflow(
 	ctx context.Context,
+	shard *trackerShard,
 	contentID int64,
 	durableAccess *time.Time,
 	now time.Time,
 	commit bool,
 ) error {
 	accessedAt := nextAccessTime(now, time.Time{}, durableAccess)
-	if err := t.persist(ctx, contentID, accessedAt, commit); err != nil {
-		t.unsafeForLRU.Store(true)
-		return fmt.Errorf("%w: persisting access for content %d: %w", ErrLRUAccessUncertain, contentID, err)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overflowWriteTimeout)
+	defer cancel()
+	if err := t.persist(writeCtx, contentID, accessedAt, commit); err != nil {
+		t.retainOverflow(shard, contentID, accessedAt, now, commit)
+		return fmt.Errorf("persisting access for content %d: %w", contentID, err)
 	}
 	return nil
+}
+
+func (t *Tracker) retainOverflow(
+	shard *trackerShard,
+	contentID int64,
+	accessedAt time.Time,
+	now time.Time,
+	commit bool,
+) {
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	entry := shard.entries[contentID]
+	if entry == nil {
+		entry = &trackerEntry{
+			overflow:    true,
+			lastAccess:  accessedAt,
+			lastAttempt: now,
+			lastTouched: now,
+		}
+		if commit {
+			entry.commitRequired = accessedAt
+		}
+		shard.entries[contentID] = entry
+		t.overflowEntries.Add(1)
+		return
+	}
+	if accessedAt.After(entry.lastAccess) {
+		entry.lastAccess = accessedAt
+	}
+	if commit && accessedAt.After(entry.commitRequired) {
+		entry.commitRequired = accessedAt
+	}
+	entry.lastTouched = now
+}
+
+func (t *Tracker) removeLocked(shard *trackerShard, contentID int64, entry *trackerEntry) {
+	if entry.overflow {
+		entry.overflow = false
+		t.overflowEntries.Add(-1)
+	}
+	delete(shard.entries, contentID)
 }
 
 func (t *Tracker) persistAndAcknowledge(
@@ -253,6 +298,10 @@ func (t *Tracker) persistAndAcknowledge(
 	}
 	if commit && !entry.commitRequired.After(accessedAt) {
 		entry.commitRequired = time.Time{}
+	}
+	if entry.overflow {
+		entry.overflow = false
+		t.overflowEntries.Add(-1)
 	}
 	return nil
 }
@@ -356,7 +405,7 @@ func (t *Tracker) flush(
 	clean := !entry.lastAccess.After(entry.lastPersisted) && entry.commitRequired.IsZero()
 	idle := !entry.lastTouched.IsZero() && now.Sub(entry.lastTouched) >= t.idleRetention
 	if clean && idle {
-		delete(shard.entries, contentID)
+		t.removeLocked(shard, contentID, entry)
 	}
 	return nil
 }
@@ -379,7 +428,7 @@ func (t *Tracker) evictOldestCleanLocked(shard *trackerShard) {
 		}
 	}
 	if oldestEntry != nil && shard.entries[oldestID] == oldestEntry {
-		delete(shard.entries, oldestID)
+		t.removeLocked(shard, oldestID, oldestEntry)
 	}
 }
 

@@ -126,6 +126,10 @@ Once an S3 user with the `userplus` role owns `s3.max_buckets_per_user` buckets,
 
 SynapS3 closes an S3 connection that stops making progress. A connection may spend `server.read_stall_timeout` in total waiting for the client to send data, and `server.write_stall_timeout` in total waiting for the client to accept data. Moving 8 KiB in a direction starts that direction's time over, and sending response data also starts the read time over. A client that keeps SynapS3 waiting for a whole timeout without moving 8 KiB is cut off.
 
+## Database
+
+Connect to PostgreSQL directly or through a pooler in session mode. Transaction and statement pooling are not supported. SynapS3 opens up to `database.max_open_conns` connections, and holds one more while it runs.
+
 ## Cache
 
 `cache.max_size_gb` caps local cache usage in GiB. A write that uses the cache reserves its full size before SynapS3 reads the body; if it does not fit, the write fails with `503 SlowDown`. See [Cache Full](../operations/troubleshooting.md#cache-full).

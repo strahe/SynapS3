@@ -16,7 +16,7 @@ curl http://127.0.0.1:9090/healthz
 | 响应 | HTTP 状态码 | 含义 |
 | --- | --- | --- |
 | `{"status":"ok"}` | `200` | 数据库可达，缓存目录存在，后台任务正常运行。 |
-| `{"status":"warning","warnings":[...]}` | `200` | SynapS3 正常提供服务，但有情况需要处理。`warnings` 中包含 `funds: payment runway is under 30 days` 或 `funds: payment runway has expired`。 |
+| `{"status":"warning","warnings":[...]}` | `200` | SynapS3 正常提供服务，但有情况需要处理。`warnings` 中列出 `funds: payment runway is under 30 days`、`funds: payment runway has expired` 和 `cache: LRU eviction is paused` 中的一项或多项。 |
 | `{"status":"setup"}` | `200` | 缺少必需设置或设置无效。只能使用 Admin 设置，不提供 S3 API。 |
 | `{"status":"unhealthy","errors":[...]}` | `503` | 有检查项失败。`errors` 中包含 `db: unreachable`、`cache: directory not found` 或 `worker/tasks: not responding`。 |
 
@@ -62,7 +62,8 @@ scrape_configs:
 | `synaps3_object_state_distribution` | 按状态（`cached`、`uploading`、`committing`、`replicating`、`stored`、`failed`、`database`）统计的对象数。 |
 | `synaps3_database_metrics_collection_success` | 按 `collection`（`tasks`、`objects`）区分：上一次采集成功为 `1`，否则为 `0`。 |
 | `synaps3_database_metrics_last_success_timestamp_seconds` | 按 `collection` 区分：上一次采集成功的时间，Unix 秒。 |
-| `synaps3_cache_lru_eviction_paused` | 缓存访问时间无法可靠记录、LRU 淘汰因此停止时为 `1`，重启 SynapS3 前一直保持 `1`。 |
+| `synaps3_cache_lru_eviction_paused` | 缓存访问时间无法保存、LRU 淘汰因此暂停时为 `1`，访问时间保存成功后恢复为 `0`。见[缓存已满](./troubleshooting.md#缓存已满)。 |
+| `synaps3_cache_deletion_deferred_total` | 按任务 `type` 区分：后台任务因缓存数据正在使用而推迟删除的次数。 |
 | `synaps3_wallet_fil_balance`、`synaps3_wallet_usdfc_balance` | 钱包地址持有的 FIL（用于 gas）和 USDFC。 |
 | `synaps3_payment_account_funds_usdfc`、`synaps3_payment_account_available_funds_usdfc` | 支付账户中存入的 USDFC，以及其中没有被存储付款锁定的部分。 |
 | `synaps3_payment_account_spend_usdfc_per_day` | 每天付给存储提供方的 USDFC。 |

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -17,48 +16,6 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/testwait"
 )
-
-func TestGateDeletionWaitExpiresWithoutBlockingLaterReaders(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		callerLimit time.Duration
-		wantBusy    bool
-		wantElapsed time.Duration
-	}{
-		{name: "deletion wait limit", wantBusy: true, wantElapsed: DeletionWaitLimit},
-		{name: "caller deadline", callerLimit: time.Second, wantElapsed: time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				gate := NewGate()
-				release, err := gate.HoldRead(t.Context(), "slow-reader")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer release()
-				ctx := t.Context()
-				if tc.callerLimit > 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, tc.callerLimit)
-					defer cancel()
-				}
-				started := time.Now()
-				err = gate.GuardDeletion(ctx, "slow-reader", func() { t.Error("deletion ran while the body was open") })
-				if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDeletionBusy) != tc.wantBusy {
-					t.Fatalf("deletion wait = %v, want busy = %v", err, tc.wantBusy)
-				}
-				if elapsed := time.Since(started); elapsed != tc.wantElapsed {
-					t.Fatalf("waited %s, want %s", elapsed, tc.wantElapsed)
-				}
-				later, ok := gate.TryHoldRead("slow-reader")
-				if !ok {
-					t.Fatal("expired deletion still blocked a later reader")
-				}
-				later()
-			})
-		})
-	}
-}
 
 func TestGateTryPermitsSkipBusyKeysAndRetireReferences(t *testing.T) {
 	gate := NewGate()
@@ -82,6 +39,54 @@ func TestGateTryPermitsSkipBusyKeysAndRetireReferences(t *testing.T) {
 	}
 	releaseUpload()
 	assertGateRetired(t, gate, "multipart:upload")
+
+	synctest.Test(t, func(t *testing.T) {
+		gate := NewGate()
+		reader, err := gate.HoldRead(t.Context(), "busy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if releaseDeletion, ok := gate.TryHoldDeletion("busy"); ok {
+			releaseDeletion()
+			t.Fatal("deletion bypassed an open reader")
+		}
+		started := time.Now()
+		nextReader, err := gate.HoldRead(t.Context(), "busy")
+		if err != nil {
+			t.Fatalf("HoldRead after refused deletion: %v", err)
+		}
+		opened, err := gate.Open(t.Context(), "busy", func() (io.ReadCloser, *cache.ObjectInfo, error) {
+			return io.NopCloser(bytes.NewReader(nil)), &cache.ObjectInfo{}, nil
+		})
+		if err != nil {
+			t.Fatalf("Open after refused deletion: %v", err)
+		}
+		committed := false
+		if err := gate.Commit(t.Context(), "busy", func() error {
+			committed = true
+			return nil
+		}); err != nil || !committed {
+			t.Fatalf("Commit after refused deletion: committed=%v err=%v", committed, err)
+		}
+		if elapsed := time.Since(started); elapsed != 0 {
+			t.Fatalf("access after refused deletion waited %s", elapsed)
+		}
+		reader()
+		nextReader()
+		if releaseDeletion, ok := gate.TryHoldDeletion("busy"); ok {
+			releaseDeletion()
+			t.Fatal("deletion bypassed an open body")
+		}
+		if err := opened.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		releaseDeletion, ok := gate.TryHoldDeletion("busy")
+		if !ok {
+			t.Fatal("deletion refused after every permit was released")
+		}
+		releaseDeletion()
+		assertGateRetired(t, gate, "busy")
+	})
 }
 
 func TestGatePreservesSeekingOnlyForSeekableBodies(t *testing.T) {
@@ -135,28 +140,19 @@ func TestGateWaitsForOpenedBodyBeforeDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-
-	deleteStarted := make(chan struct{})
-	deleteDone := make(chan struct{})
-	go func() {
-		if err := gate.GuardDeletion(t.Context(), "version-1", func() {
-			close(deleteStarted)
-		}); err != nil {
-			t.Errorf("GuardDeletion: %v", err)
-		}
-		close(deleteDone)
-	}()
-
-	select {
-	case <-deleteStarted:
+	if release, ok := gate.TryHoldDeletion("version-1"); ok {
+		release()
 		t.Fatal("deletion entered while the cache body was open")
-	case <-time.After(50 * time.Millisecond):
 	}
 	if err := opened.Body.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	waitForGateSignal(t, deleteStarted, "deletion start")
-	waitForGateSignal(t, deleteDone, "deletion completion")
+	release, ok := gate.TryHoldDeletion("version-1")
+	if !ok {
+		t.Fatal("deletion refused after the cache body was closed")
+	}
+	release()
+	assertGateRetired(t, gate, "version-1")
 }
 
 func TestGateHoldReadProtectsMultipleOpensAsOneOperation(t *testing.T) {
@@ -166,37 +162,28 @@ func TestGateHoldReadProtectsMultipleOpensAsOneOperation(t *testing.T) {
 		t.Fatalf("HoldRead: %v", err)
 	}
 	defer release()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var canceledDeleteCalled atomic.Bool
-	canceledDeleteDone := make(chan error, 1)
-	go func() {
-		canceledDeleteDone <- gate.GuardDeletion(ctx, "content-1", func() { canceledDeleteCalled.Store(true) })
-	}()
-	select {
-	case err := <-canceledDeleteDone:
-		t.Fatalf("deletion passed the shared read guard: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	cancel()
-	if err := waitForGateResult(t, canceledDeleteDone, "canceled deletion"); !errors.Is(err, context.Canceled) || errors.Is(err, ErrDeletionBusy) {
-		t.Fatalf("canceled deletion error = %v, want context.Canceled", err)
-	}
-	if canceledDeleteCalled.Load() {
-		t.Fatal("canceled deletion entered its callback")
-	}
-	deleteStarted := make(chan struct{})
-	deleteDone := make(chan struct{})
-	go func() {
-		defer close(deleteDone)
-		if err := gate.GuardDeletion(t.Context(), "content-1", func() { close(deleteStarted) }); err != nil {
-			t.Errorf("GuardDeletion: %v", err)
+	for range 2 {
+		opened, err := gate.Open(t.Context(), "content-1", func() (io.ReadCloser, *cache.ObjectInfo, error) {
+			return io.NopCloser(bytes.NewReader(nil)), &cache.ObjectInfo{}, nil
+		})
+		if err != nil {
+			t.Fatalf("Open under shared read guard: %v", err)
 		}
-	}()
+		if err := opened.Body.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if releaseDeletion, ok := gate.TryHoldDeletion("content-1"); ok {
+			releaseDeletion()
+			t.Fatal("deletion passed the shared read guard")
+		}
+	}
 	release()
 	release()
-	waitForGateSignal(t, deleteStarted, "deletion after shared read guard")
-	waitForGateSignal(t, deleteDone, "deletion completion")
+	releaseDeletion, ok := gate.TryHoldDeletion("content-1")
+	if !ok {
+		t.Fatal("deletion refused after the shared read guard was released")
+	}
+	releaseDeletion()
 	assertGateRetired(t, gate, "content-1")
 }
 
@@ -204,25 +191,11 @@ func TestGateBlocksAccessWhileDeletionRuns(t *testing.T) {
 	for _, operation := range []string{"open", "commit", "read"} {
 		t.Run(operation, func(t *testing.T) {
 			gate := NewGate()
-			deleteStarted := make(chan struct{})
-			releaseDelete := make(chan struct{})
-			var releaseOnce sync.Once
-			releaseDeletion := func() { releaseOnce.Do(func() { close(releaseDelete) }) }
-			deleteDone := make(chan struct{})
-			go func() {
-				if err := gate.GuardDeletion(t.Context(), "version-2", func() {
-					close(deleteStarted)
-					<-releaseDelete
-				}); err != nil {
-					t.Errorf("GuardDeletion: %v", err)
-				}
-				close(deleteDone)
-			}()
-			t.Cleanup(func() {
-				releaseDeletion()
-				waitForGateSignal(t, deleteDone, "deletion completion")
-			})
-			waitForGateSignal(t, deleteStarted, "deletion start")
+			releaseDeletion, ok := gate.TryHoldDeletion("version-2")
+			if !ok {
+				t.Fatal("deletion permit unavailable")
+			}
+			t.Cleanup(releaseDeletion)
 
 			var accessCalled atomic.Bool
 			access := func(ctx context.Context) error {
@@ -268,7 +241,6 @@ func TestGateBlocksAccessWhileDeletionRuns(t *testing.T) {
 				t.Fatal("canceled cache access entered its callback")
 			}
 			releaseDeletion()
-			waitForGateSignal(t, deleteDone, "deletion completion")
 			if err := access(t.Context()); err != nil || !accessCalled.Load() {
 				t.Fatalf("cache access after deletion: called=%v err=%v", accessCalled.Load(), err)
 			}
@@ -293,22 +265,19 @@ func TestGateSerializesCommitWithDeletion(t *testing.T) {
 		close(commitDone)
 	}()
 	waitForGateSignal(t, commitStarted, "commit start")
-
-	deleteStarted := make(chan struct{})
-	go func() {
-		if err := gate.GuardDeletion(t.Context(), "version-3", func() { close(deleteStarted) }); err != nil {
-			t.Errorf("GuardDeletion: %v", err)
-		}
-	}()
-	select {
-	case <-deleteStarted:
+	if release, ok := gate.TryHoldDeletion("version-3"); ok {
+		release()
+		close(releaseCommit)
 		t.Fatal("deletion entered while cache commit was active")
-	case <-time.After(50 * time.Millisecond):
 	}
-
 	close(releaseCommit)
 	waitForGateSignal(t, commitDone, "commit completion")
-	waitForGateSignal(t, deleteStarted, "deletion start")
+	release, ok := gate.TryHoldDeletion("version-3")
+	if !ok {
+		t.Fatal("deletion refused after the cache commit returned")
+	}
+	release()
+	assertGateRetired(t, gate, "version-3")
 }
 
 func TestGateRetiresIdleEntries(t *testing.T) {

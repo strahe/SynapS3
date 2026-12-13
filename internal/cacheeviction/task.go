@@ -15,6 +15,10 @@ var (
 	ErrAccessChanged       = errors.New("cache access snapshot changed")
 )
 
+// BusyWaitReason is the wait reason of a task that found the cached content it
+// removes in use.
+const BusyWaitReason = "cache_busy"
+
 // Candidate is one cached content payload, not one object version: residency
 // is content-addressed, so several versions of identical bytes share a single
 // eviction decision.

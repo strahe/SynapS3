@@ -1524,8 +1524,8 @@ func (b *SynapseBackend) releaseContentCacheIfUnreferenced(ctx context.Context, 
 // abandonFailedWriteContent cleans up after a write whose version transaction
 // did not commit. Content that no version has ever named is deleted with its
 // cached file; content other versions share keeps its row, and its cached
-// bytes go only if nothing names them. A discard that fails leaves the row for
-// the startup scan.
+// bytes go only if nothing names them. A discard that fails or is skipped
+// leaves the row for the startup scan.
 func (b *SynapseBackend) abandonFailedWriteContent(ctx context.Context, bucketName string, contentID int64, cacheCommitted bool, message string) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()

@@ -88,15 +88,13 @@ private_key = "0x..."
 | 仪表盘和 Admin API | `http://127.0.0.1:9090` |
 | 运行数据 | `~/.synaps3/` |
 
-在另一个终端中检查健康状态，存入 USDFC，并批准 FWSS：
+在另一个终端中检查健康状态：
 
 ```bash
 curl http://127.0.0.1:9090/healthz
-./bin/synaps3 wallet deposit 2 # 2 USDFC
-./bin/synaps3 wallet approve
 ```
 
-健康检查状态为 `ok` 或 `warning`。每笔交易输出 `Transaction: <hash>` 和 `Status: confirmed`；FWSS 已批准时，`approve` 输出 `FWSS approval: already approved`。这次批准允许 FWSS 从支付账户扣款，额度不设上限。
+健康检查状态为 `ok` 或 `warning`。在仪表盘存款和批准：以 `admin` 登录，打开 **Wallet**，用 **Fund** 存入 USDFC，再点击 **Approve FWSS**。上传需要这两步。这次批准允许 FWSS 从支付账户扣款，额度不设上限。
 
 明文 HTTP 只用于本地评估。生产环境见[网络暴露](../operations/production-checklist.md#网络暴露)。
 

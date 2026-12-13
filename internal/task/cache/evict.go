@@ -107,32 +107,26 @@ func (h *EvictHandler) runCacheEviction(
 	if _, _, checkpointErr := taskengine.DecodeCheckpoint[cacheEvictionCheckpoint](execution); checkpointErr != nil {
 		return taskengine.Fail(checkpointErr, "invalid_checkpoint", nil)
 	}
+	if input.AccessedAt != nil {
+		if h.deps.EvictionPolicy != cache.EvictionPolicyLRU || !h.deps.CacheTracker.SafeForLRU() {
+			return h.cancelCacheEviction(input, execution.ID(), "Cache removal is no longer needed")
+		}
+		if h.deps.Cache.CapacitySnapshot().OccupiedBytes() <= h.lruLowBytes() {
+			return h.cancelCacheEviction(input, execution.ID(), "Local cache usage reached its target")
+		}
+	}
+	release, held := h.deps.CacheGate.TryHoldDeletion(model.ContentCacheKey(input.ContentID))
+	if !held {
+		return taskengine.Wait(execution.Mode(), cacheeviction.BusyWaitReason, "Waiting for cache access to finish", nil)
+	}
+	defer release()
 	if allowDelete {
 		checkpoint := cacheEvictionCheckpoint{AttemptedAt: time.Now().UTC()}
 		if err := execution.WriteCheckpoint(ctx, checkpoint); err != nil {
 			return h.retryCacheEviction(execution, input, err, "cache_checkpoint_failed")
 		}
 	}
-	var result taskengine.Result
-	if err := h.deps.CacheGate.GuardDeletion(ctx, model.ContentCacheKey(input.ContentID), func() {
-		if input.AccessedAt != nil {
-			if h.deps.EvictionPolicy != cache.EvictionPolicyLRU || !h.deps.CacheTracker.SafeForLRU() {
-				result = h.cancelCacheEviction(input, execution.ID(), "Cache removal is no longer needed")
-				return
-			}
-			if h.deps.Cache.CapacitySnapshot().OccupiedBytes() <= h.lruLowBytes() {
-				result = h.cancelCacheEviction(input, execution.ID(), "Local cache usage reached its target")
-				return
-			}
-		}
-		result = h.deleteAuthorizedCacheEntry(ctx, execution, input, allowDelete)
-	}); err != nil {
-		if errors.Is(err, cacheaccess.ErrDeletionBusy) {
-			return taskengine.Wait(execution.Mode(), "cache_busy", "Waiting for cache access to finish", nil)
-		}
-		return h.retryCacheEviction(execution, input, err, "cache_lock_failed")
-	}
-	return result
+	return h.deleteAuthorizedCacheEntry(ctx, execution, input, allowDelete)
 }
 
 func (h *EvictHandler) deleteAuthorizedCacheEntry(

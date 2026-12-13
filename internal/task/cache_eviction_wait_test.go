@@ -6,10 +6,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
@@ -20,6 +20,8 @@ import (
 type cacheEvictionWaitHandler struct {
 	taskengine.Handler
 	t           *testing.T
+	gate        *cacheaccess.Gate
+	cacheKey    string
 	reader      io.Closer
 	repos       *repository.Repositories
 	contentID   int64
@@ -35,17 +37,8 @@ func (h *cacheEvictionWaitHandler) Recover(ctx context.Context, execution tasken
 }
 
 func (h *cacheEvictionWaitHandler) run(ctx context.Context, execution taskengine.Execution, invoke func(context.Context, taskengine.Execution) taskengine.Result) taskengine.Result {
-	var result taskengine.Result
-	// The engine cancels this context outside the fake clock bubble.
-	_ = ctx.Done()
 	count := h.invocations.Add(1)
-	if count <= 7 {
-		synctest.Test(h.t, func(t *testing.T) {
-			result = invoke(ctx, execution)
-		})
-	} else {
-		result = invoke(ctx, execution)
-	}
+	result := invoke(ctx, execution)
 	if execution.RetryCount() != 0 {
 		h.t.Errorf("invocation %d retry count = %d, want 0", count, execution.RetryCount())
 	}
@@ -56,6 +49,11 @@ func (h *cacheEvictionWaitHandler) run(ctx context.Context, execution taskengine
 		entry, err := h.repos.CacheEvictions.GetCacheEntry(ctx, h.contentID)
 		if err != nil || entry == nil || entry.CacheActiveTaskID == nil || *entry.CacheActiveTaskID != execution.ID() {
 			h.t.Errorf("cache owner while waiting = %#v, err=%v", entry, err)
+		}
+		if release, ok := h.gate.TryHoldRead(h.cacheKey); ok {
+			release()
+		} else {
+			h.t.Errorf("invocation %d: a new reader could not enter while the eviction waited", count)
 		}
 	}
 	if count == 7 {
@@ -109,7 +107,10 @@ func TestAfterUploadEvictionWaitsWithoutConsumingRetryBudget(t *testing.T) {
 		t.Fatalf("set recovery mode: %v", err)
 	}
 	handler, _ := handlerExecutionRegistry(t, runtime).Handler(model.TaskTypeCacheEvict)
-	wrapped := &cacheEvictionWaitHandler{Handler: handler, t: t, reader: opened.Body, repos: runtime.repos, contentID: contentID}
+	wrapped := &cacheEvictionWaitHandler{
+		Handler: handler, t: t, gate: runtime.gate, cacheKey: version.CacheKey(),
+		reader: opened.Body, repos: runtime.repos, contentID: contentID,
+	}
 	registry := taskengine.NewRegistry()
 	if err := registry.Register(wrapped); err != nil {
 		t.Fatalf("register eviction: %v", err)
@@ -123,8 +124,29 @@ func TestAfterUploadEvictionWaitsWithoutConsumingRetryBudget(t *testing.T) {
 	if wrapped.invocations.Load() != 9 || deleteCalls.Load() != 1 {
 		t.Fatalf("invocations = %d, deletions = %d, want 9 and 1", wrapped.invocations.Load(), deleteCalls.Load())
 	}
+	assertBusyWaitSettlements(t, runtime, row.ID, 7, model.TaskResumeModeRecover)
 	entry, err := runtime.repos.CacheEvictions.GetCacheEntry(t.Context(), contentID)
 	if err != nil || entry == nil || entry.CacheActiveTaskID != nil || entry.InCache {
 		t.Fatalf("cache after eviction = %#v, err=%v", entry, err)
+	}
+}
+
+// assertBusyWaitSettlements checks that the task's first rounds each settled
+// waiting for cached data in use, without consuming a retry.
+func assertBusyWaitSettlements(t *testing.T, runtime handlerTestRuntime, taskID int64, rounds int, mode model.TaskResumeMode) {
+	t.Helper()
+	history := runtime.settled.History(taskID)
+	if len(history) < rounds {
+		t.Fatalf("settlements = %d, want at least %d", len(history), rounds)
+	}
+	for i, settlement := range history[:rounds] {
+		transition := settlement.Transition
+		if transition.Status != model.TaskStatusPending || transition.WaitReason == nil ||
+			*transition.WaitReason != cacheeviction.BusyWaitReason || transition.ResumeMode != mode ||
+			transition.IncrementRetry || transition.WorkStartedAt != nil {
+			t.Fatalf("settlement %d = status %s wait %s resume %s retry %v work start %v, want a %s wait in %s mode",
+				i+1, transition.Status, derefTaskField(transition.WaitReason), transition.ResumeMode,
+				transition.IncrementRetry, transition.WorkStartedAt, cacheeviction.BusyWaitReason, mode)
+		}
 	}
 }

@@ -483,24 +483,14 @@ func TestStoreRechecksExecutionAfterWaitingForCacheReadLock(t *testing.T) {
 				opened.Add(1)
 				return target, nil
 			}
-			locked, release, unlocked := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			go func() {
-				_ = runtime.gate.GuardDeletion(t.Context(), model.ContentCacheKey(pipeline.upload.ID), func() {
-					close(locked)
-					<-release
-				})
-				close(unlocked)
-			}()
-			<-locked
+			releaseDeletion, held := runtime.gate.TryHoldDeletion(model.ContentCacheKey(pipeline.upload.ID))
+			if !held {
+				t.Fatal("deletion permit unavailable")
+			}
 			cancel, done := runHandlerEngine(t, runtime)
 			t.Cleanup(func() {
 				cancel()
-				select {
-				case <-release:
-				default:
-					close(release)
-				}
-				<-unlocked
+				releaseDeletion()
 				<-done
 			})
 			select {
@@ -515,17 +505,12 @@ func TestStoreRechecksExecutionAfterWaitingForCacheReadLock(t *testing.T) {
 				case <-time.After(testwait.Timeout):
 					t.Fatal("canceled Store did not stop while deletion retained the cache gate")
 				}
-				select {
-				case <-unlocked:
-					t.Fatal("deletion released the gate before cancellation completed")
-				default:
-				}
 			} else {
 				if _, err := runtime.db.NewRaw(`UPDATE tasks SET claim_generation = claim_generation + 1 WHERE id = ?`, row.ID).Exec(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			close(release)
+			releaseDeletion()
 			if scenario == "claim lost" {
 				select {
 				case <-observer.lost:

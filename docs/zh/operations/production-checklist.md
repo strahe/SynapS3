@@ -24,14 +24,15 @@ SynapS3 需要能出站访问 `filecoin.rpc_url` 和存储提供方的服务 URL
 
 - 把 SynapS3 数据目录（`~/.synaps3` 或 `/var/lib/synaps3`）和 PostgreSQL 放在持久存储上，并监控两者的剩余空间。
 - 数据库及其备份中有明文的 S3 secret key。按照 S3 凭据的标准限制访问。
-- 按[运行数据](../configuration/runtime-data.md)完成备份，并演练一次恢复。
+- 按[备份](../configuration/runtime-data.md#备份)选定数据库和缓存的备份方式，并演练一次恢复。
+- 了解[缓存磁盘丢失](./backup-recovery.md#缓存磁盘丢失时)和[数据库丢失](./backup-recovery.md#数据库丢失时)时的处理步骤。
 - `config.toml`、`.env`、`.postgres-admin-password`、数据库导出文件、缓存数据和钱包密钥不要进入 git；凭据文件权限设为 `0600`。
 
 ## 密钥与钱包
 
 - `SYNAPS3_FILECOIN_PRIVATE_KEY` 放在主机环境、`.env` 或密钥管理系统中。
 - Admin 密码存入密码管理器。丢失或泄露时，运行 `synaps3 admin-auth reset-password --config <path>` 并重启 SynapS3；所有浏览器会话也会随之退出登录。
-- 上传前为钱包准备资金：保留用于 gas 的 FIL，在 **Wallet** 页面或用 CLI 存入 USDFC 并批准 FWSS（额度不设上限）：
+- 上传前为钱包准备资金：保留用于 gas 的 FIL，存入 USDFC 并批准 FWSS（额度不设上限）。SynapS3 运行期间用 **Wallet** 页面，否则用 CLI：
 
   ```bash
   synaps3 wallet deposit 2 # 2 USDFC

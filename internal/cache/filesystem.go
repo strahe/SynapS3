@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const privateDirMode os.FileMode = 0o700
@@ -47,6 +48,12 @@ type Filesystem struct {
 	// syncs a single file and never waits on request data; the only lock it may
 	// take is capacityMu, which is held only for counter updates.
 	keyShards [256]sync.Mutex
+
+	// dirMu is held for writing while ensureDir creates a directory and syncs
+	// it into its parent, and for reading while it checks one exists, so a
+	// directory found under the read lock is durable. No key shard is held
+	// while it is taken.
+	dirMu sync.RWMutex
 
 	// capacityMu admits writes against usedBytes plus reservedBytes, so
 	// committed and in-progress bytes together never exceed maxBytes.
@@ -122,7 +129,7 @@ func NewFilesystem(dir string, maxBytes int64) (*Filesystem, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving cache root %s: %w", dir, err)
 	}
-	if err := ensurePrivateDir(absRoot); err != nil {
+	if err := ensureRootDir(absRoot); err != nil {
 		return nil, fmt.Errorf("creating cache root %s: %w", absRoot, err)
 	}
 	if err := syncDir(absRoot); err != nil {
@@ -131,49 +138,92 @@ func NewFilesystem(dir string, maxBytes int64) (*Filesystem, error) {
 
 	f := &Filesystem{root: absRoot, maxBytes: maxBytes}
 
-	var totalBytes int64
-	var fileCount int
-	var tmpRemoved int
-
-	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			return nil
-		}
-		// Remove stale temp files from interrupted writes.
-		if strings.HasPrefix(d.Name(), ".synaps3-") && strings.HasSuffix(d.Name(), ".tmp") {
-			if rmErr := os.Remove(path); rmErr == nil {
-				tmpRemoved++
-			}
-			return nil
-		}
-		info, infoErr := d.Info()
-		if infoErr != nil {
-			return nil // skip unreadable files
-		}
-		totalBytes += info.Size()
-		fileCount++
-		return nil
-	})
-	if err != nil {
+	scan := startupScan{root: absRoot, lastProgress: time.Now()}
+	if err := scan.walkDir(absRoot); err != nil {
 		return nil, fmt.Errorf("walking cache dir: %w", err)
 	}
 
-	f.usedBytes.Store(totalBytes)
-	slog.Info("cache initialized", "root", absRoot, "files", fileCount, "bytes", totalBytes, "stale_tmp_removed", tmpRemoved)
+	f.usedBytes.Store(scan.bytes)
+	slog.Info("cache initialized", "root", absRoot, "files", scan.files, "bytes", scan.bytes, "stale_tmp_removed", scan.tmpRemoved)
 
 	return f, nil
+}
+
+const (
+	startupWalkBatch        = 256
+	startupProgressInterval = 10 * time.Second
+)
+
+type startupScan struct {
+	root         string
+	files        int
+	bytes        int64
+	tmpRemoved   int
+	lastProgress time.Time
+}
+
+// walkDir reads dir in batches of startupWalkBatch entries and removes the
+// directory's stale temp files once it has been read to the end.
+func (s *startupScan) walkDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+
+	var stale []string
+	for {
+		entries, readErr := d.ReadDir(startupWalkBatch)
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			switch {
+			case entry.IsDir():
+				if err := s.walkDir(path); err != nil {
+					return err
+				}
+			case isTempName(entry.Name()):
+				stale = append(stale, path)
+			case dir == s.root && entry.Name() == identityFileName:
+			default:
+				if info, infoErr := entry.Info(); infoErr == nil {
+					s.bytes += info.Size()
+					s.files++
+				}
+			}
+			s.logProgress()
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	for _, path := range stale {
+		if os.Remove(path) == nil {
+			s.tmpRemoved++
+		}
+	}
+	return nil
+}
+
+func (s *startupScan) logProgress() {
+	now := time.Now()
+	if now.Sub(s.lastProgress) < startupProgressInterval {
+		return
+	}
+	s.lastProgress = now
+	slog.Info("scanning cache directory", "root", s.root, "files", s.files, "bytes", s.bytes)
 }
 
 func ensurePrivateDir(path string) error {
 	if err := os.MkdirAll(path, privateDirMode); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		return nil
-	}
+	return checkPrivateDir(path)
+}
+
+func checkPrivateDir(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -181,8 +231,82 @@ func ensurePrivateDir(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", path)
 	}
-	if info.Mode().Perm() != privateDirMode {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != privateDirMode {
 		return os.Chmod(path, privateDirMode)
+	}
+	return nil
+}
+
+// ensureDir creates the missing levels of dir below the cache root as
+// createDirs does and keeps dir private.
+func (f *Filesystem) ensureDir(dir string) error {
+	f.dirMu.RLock()
+	err := checkPrivateDir(dir)
+	f.dirMu.RUnlock()
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	rel, relErr := filepath.Rel(f.root, dir)
+	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ErrInvalidPath
+	}
+	if rel == "." {
+		return err
+	}
+
+	f.dirMu.Lock()
+	defer f.dirMu.Unlock()
+	if err := createDirs(f.root, rel); err != nil {
+		return err
+	}
+	return checkPrivateDir(dir)
+}
+
+// ensureRootDir creates the missing levels of the absolute path root as
+// createDirs does and keeps root private.
+func ensureRootDir(root string) error {
+	existing := root
+	for {
+		_, err := os.Stat(existing)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if !errors.Is(err, fs.ErrNotExist) || parent == existing {
+			return err
+		}
+		existing = parent
+	}
+	if existing != root {
+		rel, err := filepath.Rel(existing, root)
+		if err != nil {
+			return err
+		}
+		if err := createDirs(existing, rel); err != nil {
+			return err
+		}
+	}
+	return checkPrivateDir(root)
+}
+
+// createDirs creates the missing levels of rel below the directory parent one
+// at a time and syncs each new level into its parent before the next. A new
+// level whose parent cannot be synced is removed again.
+func createDirs(parent, rel string) error {
+	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		path := filepath.Join(parent, name)
+		if err := os.Mkdir(path, privateDirMode); err != nil {
+			if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+		} else if err := syncDir(parent); err != nil {
+			syncErr := fmt.Errorf("syncing directory %s: %w", parent, err)
+			if rmErr := os.Remove(path); rmErr != nil {
+				return errors.Join(syncErr, fmt.Errorf("removing unsynced directory %s: %w", path, rmErr))
+			}
+			return syncErr
+		}
+		parent = path
 	}
 	return nil
 }
@@ -277,7 +401,7 @@ func (f *Filesystem) stagedDestination(bucket, key string) (string, string, erro
 		return "", "", err
 	}
 	dir := filepath.Dir(dst)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := f.ensureDir(dir); err != nil {
 		return "", "", fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 	return dst, dir, nil
@@ -293,7 +417,7 @@ func (f *Filesystem) putStaged(ctx context.Context, bucket, key string, r io.Rea
 		return nil, err
 	}
 	dir := filepath.Dir(dst)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := f.ensureDir(dir); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 
@@ -556,7 +680,7 @@ func (f *Filesystem) CreateBucketDir(_ context.Context, bucket string) error {
 	if err != nil {
 		return err
 	}
-	return ensurePrivateDir(p)
+	return f.ensureDir(p)
 }
 
 func (f *Filesystem) DeleteBucketDir(_ context.Context, bucket string) error {
@@ -622,7 +746,7 @@ func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadI
 		return nil, nil, err
 	}
 	dir := filepath.Dir(dst)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := f.ensureDir(dir); err != nil {
 		return nil, nil, fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/migrate"
@@ -177,6 +179,61 @@ func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
 	}
 	if marker.VersionID != "v-marker" || marker.ContentID != nil || marker.Size != 0 || marker.HasInline {
 		t.Fatalf("delete marker after migration = %+v", marker)
+	}
+}
+
+func TestCacheBindingMigrationLeavesExistingIdentityPending(t *testing.T) {
+	const name = "2026121301"
+	db := newPostgresMigrationDB(t)
+	ctx := t.Context()
+	earlier := migrate.NewMigrations()
+	for _, migration := range Migrations.Sorted() {
+		if migration.Name < name {
+			earlier.Add(migration)
+		}
+	}
+	before := newMigrator(db, earlier)
+	if err := before.Init(ctx); err != nil {
+		t.Fatalf("initialize migrator: %v", err)
+	}
+	if _, err := before.Migrate(ctx); err != nil {
+		t.Fatalf("apply earlier migrations: %v", err)
+	}
+	createdAt := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
+	if _, err := db.ExecContext(ctx, `INSERT INTO deployment_identity (id, payer, chain_id, created_at)
+		VALUES (1, '0x00000000000000000000000000000000000000a1', 314159, ?)`, createdAt); err != nil {
+		t.Fatalf("insert existing identity: %v", err)
+	}
+
+	if _, err := NewMigrator(db).Migrate(ctx); err != nil {
+		t.Fatalf("apply cache binding migration: %v", err)
+	}
+
+	var identity struct {
+		Payer        string     `bun:"payer"`
+		ChainID      int64      `bun:"chain_id"`
+		CacheID      string     `bun:"cache_id"`
+		CacheBoundAt *time.Time `bun:"cache_bound_at"`
+		CreatedAt    time.Time  `bun:"created_at"`
+	}
+	if err := db.NewRaw(`SELECT payer, chain_id, cache_id, cache_bound_at, created_at FROM deployment_identity`).Scan(ctx, &identity); err != nil {
+		t.Fatalf("read identity after migration: %v", err)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).MatchString(identity.CacheID) ||
+		identity.CacheBoundAt != nil || identity.Payer != "0x00000000000000000000000000000000000000a1" ||
+		identity.ChainID != 314159 || !identity.CreatedAt.Equal(createdAt) {
+		t.Fatalf("identity after migration = %+v", identity)
+	}
+
+	if _, err := db.ExecContext(ctx, "DELETE FROM bun_migrations WHERE name = ?", name); err != nil {
+		t.Fatalf("remove migration marker: %v", err)
+	}
+	if _, err := NewMigrator(db).Migrate(ctx); err != nil {
+		t.Fatalf("rerun cache binding migration: %v", err)
+	}
+	var rerun string
+	if err := db.NewRaw(`SELECT cache_id FROM deployment_identity`).Scan(ctx, &rerun); err != nil || rerun != identity.CacheID {
+		t.Fatalf("cache_id after rerun = %q, %v; want %q", rerun, err, identity.CacheID)
 	}
 }
 

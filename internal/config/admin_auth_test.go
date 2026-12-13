@@ -36,3 +36,17 @@ func TestWriteAdminInitialPasswordFileReplacesExistingWithRestrictedMode(t *test
 		t.Fatalf("password file mode = %o, want 600", got)
 	}
 }
+
+func TestWriteAdminInitialPasswordFileSyncsFileBeforeRenameAndDirectoryAfter(t *testing.T) {
+	testReplaceSyncOrder(t, func(t *testing.T) (string, string, func() error) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, adminInitialPasswordFileName)
+		if err := os.WriteFile(path, []byte("old-password\n"), 0o600); err != nil {
+			t.Fatalf("WriteFile old password: %v", err)
+		}
+		return path, adminInitialPasswordFileName + ".*.tmp", func() error {
+			_, err := WriteAdminInitialPasswordFile(dir, "new-password")
+			return err
+		}
+	})
+}

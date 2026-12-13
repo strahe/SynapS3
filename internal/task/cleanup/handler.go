@@ -11,6 +11,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/cacheaccess"
+	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectdeletion"
@@ -266,14 +267,15 @@ func (h *Handler) finishStorageCleanup(ctx context.Context, execution taskengine
 	if err != nil || bucket == nil {
 		return retryTask(errors.Join(err, repository.ErrNotFound), "cleanup_bucket_load_failed")
 	}
-	if _, err := objectdeletion.ReleaseContentCache(
+	outcome, err := objectdeletion.ReleaseContentCache(
 		ctx, h.deps.Cache, h.deps.CacheGate, h.deps.CacheTracker, h.deps.Repositories.Objects, bucket.Name, input.ContentID,
 		func() { workStartedAt = time.Now().UTC() },
-	); err != nil {
-		if errors.Is(err, cacheaccess.ErrDeletionBusy) {
-			return taskengine.Wait(model.TaskResumeModeRecover, "cache_busy", "Waiting for cache access to finish", nil)
-		}
+	)
+	if err != nil {
 		return retryTask(err, "cleanup_cache_release_failed")
+	}
+	if outcome == objectdeletion.CacheReleaseInUse {
+		return taskengine.Wait(model.TaskResumeModeRecover, cacheeviction.BusyWaitReason, "Waiting for cache access to finish", nil)
 	}
 	finalized := cleanupCheckpoint{AttemptedAt: time.Now().UTC(), Finalized: true}
 	err = execution.WriteCheckpointWith(ctx, finalized, func(ctx context.Context, repos *repository.Repositories) error {

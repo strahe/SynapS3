@@ -4431,6 +4431,49 @@ func TestAPIBucketObjectPermanentDeleteReportsCacheReleaseFailedOnCacheError(t *
 	}
 }
 
+func TestAPIBucketObjectPermanentDeleteReportsCacheInUse(t *testing.T) {
+	srv, repos := newBucketAPITestServer(t)
+	ctx := context.Background()
+
+	bucket := &model.Bucket{Name: "version-permanent-delete-in-use-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
+	if err := repos.Buckets.Create(ctx, bucket); err != nil {
+		t.Fatalf("Buckets.Create: %v", err)
+	}
+	_, versionID := seedAdminObjectVersion(t, srv.db, repos, bucket, "folder/file.txt", 8, "etag-current", "checksum-current", "text/plain", model.ObjectStateCached)
+	testCache := &cancelingDeleteCache{Cache: srv.cache}
+	srv.cache = testCache
+	releaseReader, err := srv.cacheGate.HoldRead(ctx, adminVersionCacheKey(t, repos, versionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReader()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/version-permanent-delete-in-use-bucket/objects/permanent-delete", strings.NewReader(fmt.Sprintf(`{"key":%q,"version_id":%q}`, "folder/file.txt", versionID)))
+	setBucketWriteHeaders(req)
+	rr := httptest.NewRecorder()
+	newBucketAPIMux(srv).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	var body struct {
+		CacheRelease         string `json:"cache_release"`
+		StorageCleanupTaskID *int64 `json:"storage_cleanup_task_id"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if body.CacheRelease != "in_use" || body.StorageCleanupTaskID == nil {
+		t.Fatalf("permanent delete response = %#v, want in_use with a storage cleanup task", body)
+	}
+	if got := testCache.deletes.Load(); got != 0 {
+		t.Fatalf("cache deletes = %d, want 0 while the bytes are in use", got)
+	}
+	if gotVersion, err := repos.Objects.GetVersionByID(ctx, versionID); err != nil || gotVersion != nil {
+		t.Fatalf("deleted version = %#v, err=%v", gotVersion, err)
+	}
+}
+
 func TestAPIBucketDeletedObjectPermanentDeleteCompletesCacheCleanupWhenRequestIsCanceled(t *testing.T) {
 	srv, repos := newBucketAPITestServer(t)
 	ctx := context.Background()
@@ -4516,7 +4559,7 @@ func TestAPIBucketDeletedObjectPermanentDeleteReportsEveryCacheCleanupOutcome(t 
 	if err := repos.Buckets.Create(ctx, bucket); err != nil {
 		t.Fatalf("Buckets.Create: %v", err)
 	}
-	seedAdminObjectVersion(t, srv.db, repos, bucket, "folder/file.txt", 7, "etag-first", "checksum-first", "text/plain", model.ObjectStateCached)
+	_, firstVersionID := seedAdminObjectVersion(t, srv.db, repos, bucket, "folder/file.txt", 7, "etag-first", "checksum-first", "text/plain", model.ObjectStateCached)
 	_, secondVersionID := seedAdminObjectVersion(t, srv.db, repos, bucket, "folder/file.txt", 8, "etag-second", "checksum-second", "text/plain", model.ObjectStateCached)
 	seedAdminObjectVersion(t, srv.db, repos, bucket, "folder/file.txt", 9, "etag-third", "checksum-third", "text/plain", model.ObjectStateCached)
 	marker, err := repos.Objects.CreateDeleteMarkerAndSetCurrent(ctx, bucket.ID, "folder/file.txt", model.NewVersionID())
@@ -4529,6 +4572,11 @@ func TestAPIBucketDeletedObjectPermanentDeleteReportsEveryCacheCleanupOutcome(t 
 		failKey: adminVersionCacheKey(t, repos, secondVersionID),
 	}
 	srv.cache = testCache
+	releaseReader, err := srv.cacheGate.HoldRead(ctx, adminVersionCacheKey(t, repos, firstVersionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReader()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/trash-permanent-delete-parallel-bucket/objects/deleted/permanent-delete", strings.NewReader(fmt.Sprintf(`{"key":%q,"delete_marker_version_id":%q}`, "folder/file.txt", marker.VersionID)))
 	setBucketWriteHeaders(req)
@@ -4551,8 +4599,8 @@ func TestAPIBucketDeletedObjectPermanentDeleteReportsEveryCacheCleanupOutcome(t 
 	if body.CacheCleanupFailedCount != 1 {
 		t.Fatalf("cache_cleanup_failed_count = %d, want 1", body.CacheCleanupFailedCount)
 	}
-	if got := testCache.deletes.Load(); got != 3 {
-		t.Fatalf("cache cleanup deletes = %d, want 3", got)
+	if got := testCache.deletes.Load(); got != 2 {
+		t.Fatalf("cache cleanup deletes = %d, want 2", got)
 	}
 }
 

@@ -168,6 +168,18 @@ func testCacheDependentCommitsAndSafeCleanupAccounting(t *testing.T, f commitFix
 	if bytes, err := f.repos.CacheEvictions.ActiveEvictionBytes(ctx); err != nil || bytes != 10 {
 		t.Fatalf("safe scheduled bytes = %d, %v", bytes, err)
 	}
+	if _, err := f.db.NewUpdate().Model((*model.Task)(nil)).Set("wait_reason = ?", cacheeviction.BusyWaitReason).Where("id = ?", owner.ID).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if bytes, err := f.repos.CacheEvictions.ActiveEvictionBytes(ctx); err != nil || bytes != 0 {
+		t.Fatalf("bytes of an eviction waiting for readers = %d, %v", bytes, err)
+	}
+	if _, err := f.db.NewUpdate().Model((*model.Task)(nil)).Set("wait_reason = NULL").Where("id = ?", owner.ID).Exec(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if bytes, err := f.repos.CacheEvictions.ActiveEvictionBytes(ctx); err != nil || bytes != 10 {
+		t.Fatalf("bytes of a resumed eviction = %d, %v", bytes, err)
+	}
 	if bytes, err := f.repos.CacheEvictions.ReclaimableLRUBytes(ctx); err != nil || bytes != 0 {
 		t.Fatalf("scheduled bytes counted twice = %d, %v", bytes, err)
 	}

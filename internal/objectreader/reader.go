@@ -411,23 +411,26 @@ func (r *Reader) reconcileCacheMiss(ctx context.Context, bucketName string, vers
 		return
 	}
 	cacheKey := version.CacheKey()
-	_ = r.cacheGate.GuardDeletion(ctx, cacheKey, func() {
-		body, _, err := r.cache.Get(ctx, bucketName, cacheKey)
-		switch {
-		case err == nil && body != nil:
-			if closeErr := body.Close(); closeErr != nil {
-				r.logger.Warn("cache miss recheck close failed", "cacheKey", cacheKey, "error", closeErr)
-			}
-		case err == nil:
-			r.logger.Warn("cache miss recheck returned an empty read handle", "cacheKey", cacheKey)
-		case os.IsNotExist(err):
-			if persistErr := r.repos.Objects.SetVersionCachePresence(ctx, version.VersionID, false); persistErr != nil {
-				r.logger.Warn("cache location update failed", "versionID", version.VersionID, "inCache", false, "error", persistErr)
-			}
-		default:
-			r.logger.Warn("cache miss recheck failed", "cacheKey", cacheKey, "error", err)
+	release, held := r.cacheGate.TryHoldDeletion(cacheKey)
+	if !held {
+		return
+	}
+	defer release()
+	body, _, err := r.cache.Get(ctx, bucketName, cacheKey)
+	switch {
+	case err == nil && body != nil:
+		if closeErr := body.Close(); closeErr != nil {
+			r.logger.Warn("cache miss recheck close failed", "cacheKey", cacheKey, "error", closeErr)
 		}
-	})
+	case err == nil:
+		r.logger.Warn("cache miss recheck returned an empty read handle", "cacheKey", cacheKey)
+	case os.IsNotExist(err):
+		if persistErr := r.repos.Objects.SetVersionCachePresence(ctx, version.VersionID, false); persistErr != nil {
+			r.logger.Warn("cache location update failed", "versionID", version.VersionID, "inCache", false, "error", persistErr)
+		}
+	default:
+		r.logger.Warn("cache miss recheck failed", "cacheKey", cacheKey, "error", err)
+	}
 }
 
 // openCached does not verify the cached bytes. Opening a file whose residency

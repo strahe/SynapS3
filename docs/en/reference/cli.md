@@ -17,12 +17,15 @@ Commands that read configuration use `--config <path>` (short form `-c`), then `
 | `synaps3 serve` | Apply database migrations, then start the S3 API, the dashboard and Admin API, and background tasks. |
 | `synaps3 migrate` | Apply database migrations and exit. |
 | `synaps3 migrate --force-unlock` | Release a migration lock left by a killed run. Use it only when no migration is running. |
+| `synaps3 cache takeover [--yes] [--json]` | Use an empty `cache.dir` in place of a lost cache directory. Applies pending database migrations, then lists the object versions whose data existed only in the lost cache and the multipart uploads it cancels. Only `--yes` takes over the directory; a takeover cannot be undone. `--json` prints the list and the result as JSON. See [If the Cache Disk Is Lost](../operations/backup-recovery.md#if-the-cache-disk-is-lost). |
 | `synaps3 admin-auth reset-password` | Set a new Admin password, rotate the session secret, and write the password to `admin-initial-password` next to the configuration file. Requires `--config` or `SYNAPS3_CONFIG`. Restart SynapS3 to apply it. |
 | `synaps3 version` | Print version information. |
 
+`serve`, `migrate`, `migrate --force-unlock`, and `cache takeover` fail with `another SynapS3 process is using this database` while another SynapS3 process uses the database.
+
 ## Wallet Commands
 
-Wallet commands use the private key and RPC endpoint from the configuration and do not need a running server.
+`deposit` and `approve` send transactions from the wallet with the private key and RPC endpoint from the configuration. Run them only while SynapS3 is stopped; while it runs, use the dashboard's **Wallet** page.
 
 ```bash
 synaps3 wallet generate

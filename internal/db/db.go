@@ -21,12 +21,8 @@ const migrationUnlockTimeout = 5 * time.Second
 
 // New creates a Bun database connection based on the provided configuration.
 func New(cfg config.DatabaseConfig) (*bun.DB, error) {
-	// A blank DSN would make pgx fall back to libpq environment defaults.
-	if strings.TrimSpace(cfg.DSN) == "" {
-		return nil, errors.New("database.dsn is not set; set it to a PostgreSQL connection URL in the config file or SYNAPS3_DATABASE_DSN")
-	}
-	if cfg.Driver != "postgres" {
-		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
+	if err := checkConfig(cfg); err != nil {
+		return nil, err
 	}
 	sqldb, err := sql.Open("pgx", cfg.DSN)
 	if err != nil {
@@ -35,6 +31,17 @@ func New(cfg config.DatabaseConfig) (*bun.DB, error) {
 	sqldb.SetMaxOpenConns(cfg.MaxOpenConns)
 	sqldb.SetMaxIdleConns(cfg.MaxIdleConns)
 	return bun.NewDB(sqldb, pgdialect.New()), nil
+}
+
+func checkConfig(cfg config.DatabaseConfig) error {
+	// A blank DSN would make pgx fall back to libpq environment defaults.
+	if strings.TrimSpace(cfg.DSN) == "" {
+		return errors.New("database.dsn is not set; set it to a PostgreSQL connection URL in the config file or SYNAPS3_DATABASE_DSN")
+	}
+	if cfg.Driver != "postgres" {
+		return fmt.Errorf("unsupported database driver: %s", cfg.Driver)
+	}
+	return nil
 }
 
 // RunMigrations initialises the Bun migrator and applies all pending migrations.

@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -612,36 +613,21 @@ func TestLRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open protected cache entry: %v", err)
 	}
-	planner, _, err := runtime.service.Enqueue(t.Context(), taskengine.EnqueueRequest{
+	if _, _, err := runtime.service.Enqueue(t.Context(), taskengine.EnqueueRequest{
 		Type:  model.TaskTypeCacheCapacityReconcile,
 		Input: taskengine.CycleInput{Cycle: 1},
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("enqueue cache capacity task: %v", err)
 	}
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
 
-	var eviction *model.Task
-	deadline := time.After(testwait.Timeout)
-	ticker := time.NewTicker(handlerTestPollInterval)
-	defer ticker.Stop()
-	for eviction == nil {
-		page, listErr := runtime.repos.Tasks.List(t.Context(), repository.TaskListFilter{Type: model.TaskTypeCacheEvict, Limit: 10})
-		if listErr != nil {
-			t.Fatalf("list cache tasks: %v", listErr)
-		}
-		if len(page.Tasks) == 1 && page.Tasks[0].Status == model.TaskStatusRunning {
-			eviction = &page.Tasks[0]
-			break
-		}
-		select {
-		case <-ticker.C:
-		case <-deadline:
-			t.Fatalf("cache eviction did not block behind open reader; planner=%d", planner.ID)
-		}
+	eviction := awaitEvictionOwner(t, runtime, *version.ContentID)
+	waiting := awaitBusyEvictionWait(t, runtime, eviction)
+	if busy, err := runtime.repos.Tasks.GetByID(t.Context(), eviction); err != nil || busy == nil || len(busy.Checkpoint) != 0 {
+		t.Fatalf("eviction waiting for readers = %+v, %v, want no checkpoint", busy, err)
 	}
-	if eviction.WorkStartedAt != nil {
+	if waiting.Transition.WorkStartedAt != nil || waiting.Task.WorkStartedAt != nil {
 		t.Fatal("waiting for the cache lock started deletion timing")
 	}
 	if err := runtime.tracker.RecordAccess(t.Context(), *version.ContentID, version.CacheAccessedAt); err != nil {
@@ -650,7 +636,7 @@ func TestLRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess(t *testing.T) {
 	if err := opened.Body.Close(); err != nil {
 		t.Fatalf("close protected cache entry: %v", err)
 	}
-	cancelled := awaitTask(t, runtime, eviction.ID, model.TaskStatusCancelled)
+	cancelled := awaitTask(t, runtime, eviction, model.TaskStatusCancelled)
 	if cancelled.WorkStartedAt != nil {
 		t.Fatal("cancelled eviction invented a deletion start")
 	}
@@ -664,6 +650,121 @@ func TestLRUDeletionWaitsForOpenReaderAndCancelsAfterNewAccess(t *testing.T) {
 	entry, err := runtime.repos.CacheEvictions.GetCacheEntry(t.Context(), *version.ContentID)
 	if err != nil || entry == nil || entry.CacheActiveTaskID != nil {
 		t.Fatalf("cancelled cache eviction owner = %#v, err=%v", entry, err)
+	}
+}
+
+// awaitEvictionOwner waits until a cache eviction task owns the content and
+// returns its ID.
+func awaitEvictionOwner(t *testing.T, runtime handlerTestRuntime, contentID int64) int64 {
+	t.Helper()
+	deadline := time.After(testwait.Timeout)
+	ticker := time.NewTicker(handlerTestPollInterval)
+	defer ticker.Stop()
+	for {
+		entry, err := runtime.repos.CacheEvictions.GetCacheEntry(t.Context(), contentID)
+		if err != nil {
+			t.Fatalf("load cache entry %d: %v", contentID, err)
+		}
+		if entry != nil && entry.CacheActiveTaskID != nil {
+			return *entry.CacheActiveTaskID
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline:
+			t.Fatalf("no cache eviction was planned for content %d", contentID)
+		}
+	}
+}
+
+// awaitBusyEvictionWait waits until the eviction settles waiting for its
+// cached content to stop being used.
+func awaitBusyEvictionWait(t *testing.T, runtime handlerTestRuntime, evictionID int64) testutil.Settlement {
+	t.Helper()
+	return runtime.settled.AwaitTransition(t, evictionID, func(settlement testutil.Settlement) bool {
+		return settlement.Transition.Status == model.TaskStatusPending && settlement.Transition.WaitReason != nil &&
+			*settlement.Transition.WaitReason == cacheeviction.BusyWaitReason
+	})
+}
+
+func TestLRUEvictionPlansPastContentsHeldOpen(t *testing.T) {
+	var used atomic.Int64
+	used.Store(44)
+	var deletedMu sync.Mutex
+	var deleted []string
+	cacheStore := &testutil.MockCache{
+		UsedBytesFunc: used.Load,
+		CapacitySnapshotFunc: func() cache.CapacitySnapshot {
+			return cache.CapacitySnapshot{UsedBytes: used.Load(), MaxBytes: 50}
+		},
+		DeleteFunc: func(_ context.Context, _, key string) error {
+			deletedMu.Lock()
+			deleted = append(deleted, key)
+			deletedMu.Unlock()
+			used.Add(-11)
+			return nil
+		},
+	}
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{
+		cache: cacheStore, policy: cache.EvictionPolicyLRU, maxBytes: 50,
+		highPercent: 80, lowPercent: 50, concurrency: 4,
+	})
+	base := time.Now().UTC().Add(-4 * time.Hour).Truncate(time.Microsecond)
+	versions := make([]*model.ObjectVersion, 4)
+	for i := range versions {
+		versions[i] = seedStoredCacheObject(t, runtime, 11, base.Add(time.Duration(i)*time.Hour))
+	}
+	for _, version := range versions[:2] {
+		opened, err := runtime.gate.Open(t.Context(), version.CacheKey(), func() (io.ReadCloser, *cache.ObjectInfo, error) {
+			return io.NopCloser(strings.NewReader("cached")), &cache.ObjectInfo{Size: 11}, nil
+		})
+		if err != nil {
+			t.Fatalf("open cache reader: %v", err)
+		}
+		t.Cleanup(func() { _ = opened.Body.Close() })
+	}
+	if _, _, err := runtime.service.Enqueue(t.Context(), taskengine.EnqueueRequest{
+		Type:  model.TaskTypeCacheCapacityReconcile,
+		Input: taskengine.CycleInput{Cycle: 1},
+	}); err != nil {
+		t.Fatalf("enqueue cache capacity task: %v", err)
+	}
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+
+	var held []int64
+	for _, version := range versions[:2] {
+		eviction := awaitEvictionOwner(t, runtime, *version.ContentID)
+		awaitBusyEvictionWait(t, runtime, eviction)
+		held = append(held, eviction)
+	}
+	awaitCacheUsage(t, runtime, used.Load, 22, nil)
+	for _, eviction := range held {
+		cancelled := awaitTask(t, runtime, eviction, model.TaskStatusCancelled)
+		if cancelled.WorkStartedAt != nil {
+			t.Fatalf("eviction %d of content held open started deletion", eviction)
+		}
+	}
+	deletedMu.Lock()
+	gotDeleted := append([]string(nil), deleted...)
+	deletedMu.Unlock()
+	if len(gotDeleted) != 2 || !slices.Contains(gotDeleted, versions[2].CacheKey()) || !slices.Contains(gotDeleted, versions[3].CacheKey()) {
+		t.Fatalf("deleted cache keys = %v, want the two newer contents", gotDeleted)
+	}
+	for index, version := range versions {
+		stored, err := runtime.repos.Objects.GetVersionByID(t.Context(), version.VersionID)
+		if err != nil || stored == nil {
+			t.Fatalf("load version %d: %#v err=%v", index, stored, err)
+		}
+		if heldOpen := index < 2; stored.InCache != heldOpen {
+			t.Fatalf("version %d in cache = %v, want %v", index, stored.InCache, heldOpen)
+		}
+		entry, err := runtime.repos.CacheEvictions.GetCacheEntry(t.Context(), *version.ContentID)
+		if err != nil || entry == nil || entry.CacheActiveTaskID != nil {
+			t.Fatalf("version %d cache owner = %#v, err=%v", index, entry, err)
+		}
+	}
+	if used.Load() != 22 {
+		t.Fatalf("cache usage = %d, want 22", used.Load())
 	}
 }
 

@@ -1139,8 +1139,9 @@ type permanentDeleteObjectResponse struct {
 	VersionID string `json:"version_id"`
 	// CacheRelease reports what happened to the cached bytes: released when this
 	// deletion removed the last reference, retained when another version still
-	// names them or the version has no content, failed when the local file could
-	// not be removed.
+	// names them or the version has no content, in_use when they were being read
+	// or written at that moment and were left in place, failed when the local
+	// file could not be removed.
 	CacheRelease         string `json:"cache_release"`
 	StorageCleanupTaskID *int64 `json:"storage_cleanup_task_id,omitempty"`
 }

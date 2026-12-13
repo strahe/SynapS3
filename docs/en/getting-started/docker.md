@@ -83,6 +83,8 @@ make docker-verify
 
 `docker-verify` checks the local `/healthz` endpoint. With Admin HTTPS, it also checks the certificate, the public `/healthz`, and the HTTP-to-HTTPS redirect. Serve S3 traffic only when the status is `ok` or `warning`; see [Health and Metrics](../operations/health-metrics.md#health) for other statuses.
 
+Startup reads the whole cache directory, so a large cache takes longer to start. The image health check allows 10 minutes for startup, and `make docker-up` waits `DOCKER_WAIT_TIMEOUT` seconds (default `120`) for the services to become healthy. With a very large cache, raise it, for example `make docker-up DOCKER_WAIT_TIMEOUT=600`.
+
 With Admin HTTPS, `https://admin.example.com/healthz` answers without credentials, and an `unhealthy` or `warning` response names what is wrong. If that must not be public, use local Admin through an SSH tunnel instead.
 
 Print the initial Admin password in a private terminal and store it in a password manager. The username is `admin`.
@@ -134,7 +136,11 @@ make docker-down
 
 Passwords are never rotated automatically. To change the application password, change it for the `synaps3` role in PostgreSQL, update `POSTGRES_APP_PASSWORD` in `.env`, then run `make docker-up`. To change the PostgreSQL port, edit `POSTGRES_PORT` in `.env` and run `make docker-up`.
 
-PostgreSQL creates the database and the `synaps3` role only when its volume is empty. If that first start fails, read `make docker-logs DOCKER_SERVICE=postgres`, fix the cause, remove the `synaps3-postgres-data` volume, and run `make docker-up` again.
+PostgreSQL creates the database and the `synaps3` role only when its volume is empty. If that first start fails, read `make docker-logs DOCKER_SERVICE=postgres`, fix the cause, remove the `synaps3-postgres-data` volume, and run `make docker-up` again. Remove the volume only after a first start that failed before any data existed: when `synaps3-data` holds cached data, SynapS3 refuses to start on an empty database. If SynapS3 started before, also remove the cache directory's identity file, or the next start is refused:
+
+```bash
+docker run --rm -v synaps3-data:/data alpine:3 rm -f /data/cache/.synaps3-cache-id
+```
 
 ## HTTPS Troubleshooting
 
@@ -183,23 +189,117 @@ Caddy keeps retrying after you fix the cause. Do not delete `synaps3-caddy-data`
    make docker-verify
    ```
 
-With `DATABASE_SOURCE=external`, back up the database with that server's own tools; the `pg_dump` command above covers only the managed database. The Caddy volumes are not part of the recovery point; keep them to avoid reissuing certificates.
+The `pg_dump` command above covers only the managed database, and also works while SynapS3 runs. Point-in-time recovery needs an external PostgreSQL server; with `DATABASE_SOURCE=external`, back up the database with that server's own tools. The Caddy volumes are not part of the recovery point; keep them to avoid reissuing certificates.
 
 To restore, start from the backed-up `.env` and `.postgres-admin-password` and empty volumes; when its `SYNAPS3_IMAGE_TAG` is a release tag, check out that release first. Restore the database before the runtime data:
 
 ```bash
-docker compose up -d --wait postgres
-docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump
-docker run --rm \
-  -v synaps3-data:/data \
-  -v "$PWD":/backup \
-  alpine:3 \
-  tar xzf /backup/synaps3-data.tgz -C /data
-make docker-up
-make docker-verify
+docker compose up -d --wait postgres &&
+  docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump &&
+  docker run --rm \
+    -v synaps3-data:/data \
+    -v "$PWD":/backup \
+    alpine:3 \
+    tar xzf /backup/synaps3-data.tgz -C /data &&
+  make docker-up &&
+  make docker-verify
 ```
 
-See [Runtime Data](../configuration/runtime-data.md) for the consistency rules.
+If `pg_restore` fails, the remaining commands do not run. Fix the cause and restore again into empty volumes. See [Runtime Data](../configuration/runtime-data.md) for the consistency rules.
+
+## Replace a Lost Cache
+
+Follow [If the Cache Disk Is Lost](../operations/backup-recovery.md#if-the-cache-disk-is-lost) with these commands:
+
+1. Stop the `synaps3` service:
+
+   ```bash
+   docker compose stop synaps3
+   ```
+
+2. Remove everything in the cache directory, including hidden files:
+
+   ```bash
+   docker run --rm -v synaps3-data:/data alpine:3 sh -c 'mkdir -p /data/cache && find /data/cache -mindepth 1 -delete'
+   ```
+
+   If the `synaps3-data` volume itself is lost, restore only `config.toml` from the data archive of [Back Up Docker Data](#back-up-docker-data) instead:
+
+   ```bash
+   docker run --rm \
+     -v synaps3-data:/data \
+     -v "$PWD":/backup \
+     alpine:3 \
+     tar xzf /backup/synaps3-data.tgz -C /data ./config.toml
+   ```
+
+3. Run the takeover in a one-off container, read the list, then run it again with `--yes`:
+
+   ```bash
+   docker compose run --rm synaps3 synaps3 cache takeover
+   docker compose run --rm synaps3 synaps3 cache takeover --yes
+   ```
+
+4. Start and verify:
+
+   ```bash
+   make docker-up
+   make docker-verify
+   ```
+
+## Recreate the Cache Identity File
+
+With the managed database, follow [Cache Identity](../configuration/runtime-data.md#cache-identity) with these commands:
+
+1. Stop SynapS3 and leave PostgreSQL running:
+
+   ```bash
+   docker compose stop synaps3
+   ```
+
+2. Write the database's cache ID to the identity file:
+
+   ```bash
+   cache_id=$(docker compose exec -T postgres psql --username=synaps3 --dbname=synaps3 --tuples-only --no-align --command='SELECT cache_id FROM deployment_identity') &&
+     test -n "$cache_id" &&
+     docker run --rm -e CACHE_ID="$cache_id" -v synaps3-data:/data alpine:3 \
+       sh -c 'printf "%s\n" "$CACHE_ID" > /data/cache/.synaps3-cache-id'
+   ```
+
+3. Start and verify:
+
+   ```bash
+   make docker-up
+   make docker-verify
+   ```
+
+## Restore a Lost Database
+
+Follow [If the Database Is Lost](../operations/backup-recovery.md#if-the-database-is-lost) with these commands. They keep the `synaps3-data` volume.
+
+1. Read the dump through to check it:
+
+   ```bash
+   docker run --rm -i postgres:18 pg_restore --file=/dev/null < synaps3-db.dump
+   ```
+
+   If the command fails, keep the database volume and use another dump.
+
+2. Stop the deployment and remove what is left of the database volume:
+
+   ```bash
+   docker compose down
+   docker volume rm synaps3-postgres-data
+   ```
+
+3. Restore the most recent database dump, then start and verify:
+
+   ```bash
+   docker compose up -d --wait postgres &&
+     docker compose exec -T postgres pg_restore --username=synaps3 --dbname=synaps3 --no-owner --exit-on-error < synaps3-db.dump &&
+     make docker-up &&
+     make docker-verify
+   ```
 
 ## Upgrade
 
@@ -218,4 +318,4 @@ make docker-up
 make docker-verify
 ```
 
-For a deployment built from the checkout, set `SYNAPS3_IMAGE_TAG=local` and skip `docker compose pull`; `make docker-up` rebuilds the image. The upgrade has no automatic rollback. Complete the [Production Checklist](../operations/production-checklist.md) before restoring normal traffic.
+For a deployment built from the checkout, set `SYNAPS3_IMAGE_TAG=local` and skip `docker compose pull`; `make docker-up` rebuilds the image. The upgrade has no automatic rollback. After the upgrade, back up the database again; see [Cache Identity](../configuration/runtime-data.md#cache-identity). Complete the [Production Checklist](../operations/production-checklist.md) before restoring normal traffic.

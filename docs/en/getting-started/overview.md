@@ -20,7 +20,7 @@ Coming soon: replica repair for storage provider outages. See [Planned Replica R
 <img class="architecture-overview architecture-overview--light" src="/architecture-overview-light.svg" alt="SynapS3 architecture">
 <img class="architecture-overview architecture-overview--dark" src="/architecture-overview.svg" alt="SynapS3 architecture">
 
-SynapS3 runs as a single process. Run exactly one SynapS3 instance per database; several instances sharing a database or wallet are not supported.
+SynapS3 runs as a single process. Run exactly one SynapS3 instance per database; several instances sharing a database or wallet are not supported. SynapS3 refuses to start while another SynapS3 process is using the same database. A PostgreSQL restart or failover does not stop it.
 
 | Component | Address or location | Role |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Data moves through a node like this:
 
 Objects smaller than 127 bytes skip the cache and Filecoin and are stored in PostgreSQL; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 
-The local cache and the database hold data that may not be on Filecoin yet. Keep both on durable storage and back them up together; see [Runtime Data](../configuration/runtime-data.md). For which ports to expose, see [Network Exposure](../operations/production-checklist.md#network-exposure).
+The local cache and the database hold data that may not be on Filecoin yet. Keep both on durable storage and back them up; see [Back Up](../configuration/runtime-data.md#back-up). For which ports to expose, see [Network Exposure](../operations/production-checklist.md#network-exposure).
 
 ## Start Here
 

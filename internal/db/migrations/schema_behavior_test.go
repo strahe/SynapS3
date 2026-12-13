@@ -32,8 +32,8 @@ func TestCurrentSchemaConstraintsRejectInvalidWrites(t *testing.T) {
 			mustRejectStatement(t, db, `UPDATE admin_sessions SET session_id_hash = ? WHERE session_id_hash = ?`, invalidHash, sessionHash)
 		}
 		mustRejectStatement(t, db, `UPDATE admin_sessions SET expires_at = created_at WHERE session_id_hash = ?`, sessionHash)
-		if _, err := db.Exec(`INSERT INTO deployment_identity (id, payer, chain_id, created_at)
-			VALUES (1, '0x00000000000000000000000000000000000000a1', 314159, CURRENT_TIMESTAMP)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO deployment_identity (id, payer, chain_id, cache_id, created_at)
+			VALUES (1, '0x00000000000000000000000000000000000000a1', 314159, '0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e', CURRENT_TIMESTAMP)`); err != nil {
 			t.Fatalf("insert valid deployment identity: %v", err)
 		}
 		mustRejectStatement(t, db, `UPDATE deployment_identity SET id = 2 WHERE id = 1`)
@@ -41,6 +41,10 @@ func TestCurrentSchemaConstraintsRejectInvalidWrites(t *testing.T) {
 			mustRejectStatement(t, db, `UPDATE deployment_identity SET payer = ? WHERE id = 1`, invalidPayer)
 		}
 		mustRejectStatement(t, db, `UPDATE deployment_identity SET chain_id = 0 WHERE id = 1`)
+		mustRejectRequiredColumn(t, db, `UPDATE deployment_identity SET cache_id = NULL WHERE id = 1`)
+		for _, invalidCacheID := range []string{"", "cache", "0F1E2D3C-4B5A-4968-8778-695A4B3C2D1E", "0f1e2d3c4b5a49688778695a4b3c2d1e", "{0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e}"} {
+			mustRejectStatement(t, db, `UPDATE deployment_identity SET cache_id = ? WHERE id = 1`, invalidCacheID)
+		}
 
 		for _, checksum := range []string{
 			"",
