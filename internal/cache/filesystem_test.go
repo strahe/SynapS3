@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1341,6 +1342,211 @@ func TestPartStagedCommitAccountsForFailedRestore(t *testing.T) {
 	}
 	if snapshot := fs.CapacitySnapshot(); snapshot.UsedBytes != 0 || snapshot.ReservedBytes != 0 {
 		t.Fatalf("capacity after DeleteUpload = %+v, want zero", snapshot)
+	}
+}
+
+// recordDirectorySyncs replaces syncDir with a recorder that syncs for real.
+// The returned function reports the directories synced since its last call.
+func recordDirectorySyncs(t *testing.T) func() []string {
+	t.Helper()
+	original := syncDir
+	var mu sync.Mutex
+	var synced []string
+	syncDir = func(dir string) error {
+		mu.Lock()
+		synced = append(synced, dir)
+		mu.Unlock()
+		return original(dir)
+	}
+	t.Cleanup(func() { syncDir = original })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		taken := synced
+		synced = nil
+		return taken
+	}
+}
+
+func failDirectorySyncOf(t *testing.T, dir string) error {
+	t.Helper()
+	original := syncDir
+	syncErr := errors.New("directory sync failed")
+	syncDir = func(d string) error {
+		if d == dir {
+			return syncErr
+		}
+		return original(d)
+	}
+	t.Cleanup(func() { syncDir = original })
+	return syncErr
+}
+
+func putContent(t *testing.T, fs *Filesystem, bucket string, id int) {
+	t.Helper()
+	staged, err := fs.PutStaged(t.Context(), bucket, fmt.Sprintf(".contents/.staging-%d", id), strings.NewReader("data"), 4)
+	if err != nil {
+		t.Fatalf("PutStaged: %v", err)
+	}
+	defer func() { _ = staged.Rollback() }()
+	if err := staged.CommitAs(bucket, fmt.Sprintf(".contents/%d", id)); err != nil {
+		t.Fatalf("CommitAs: %v", err)
+	}
+}
+
+func TestWritesSyncNewDirectoriesIntoTheirParents(t *testing.T) {
+	ctx := t.Context()
+	fs := newTestCache(t)
+	root := fs.RootDir()
+	multipart := filepath.Join(root, ".multipart")
+	synced := recordDirectorySyncs(t)
+	upload := func(uploadID string, partNumber int) func(*testing.T) {
+		return func(t *testing.T) {
+			if _, err := putPart(fs, ctx, uploadID, partNumber, strings.NewReader("data"), 4); err != nil {
+				t.Fatalf("PutPart: %v", err)
+			}
+		}
+	}
+	createBucket := func(t *testing.T) {
+		if err := fs.CreateBucketDir(ctx, "created"); err != nil {
+			t.Fatalf("CreateBucketDir: %v", err)
+		}
+	}
+	complete := func(t *testing.T) {
+		staged, _, err := fs.AssemblePartsStaged(ctx, "assembled", ".contents/.staging-3", "up-1", []int{1, 2})
+		if err != nil {
+			t.Fatalf("AssemblePartsStaged: %v", err)
+		}
+		defer func() { _ = staged.Rollback() }()
+		if err := staged.CommitAs("assembled", ".contents/3"); err != nil {
+			t.Fatalf("CommitAs: %v", err)
+		}
+	}
+
+	for _, step := range []struct {
+		name  string
+		write func(*testing.T)
+		want  []string
+	}{
+		{
+			name:  "first put into a new bucket",
+			write: func(t *testing.T) { putContent(t, fs, "bkt", 1) },
+			want:  []string{root, filepath.Join(root, "bkt"), filepath.Join(root, "bkt", ".contents")},
+		},
+		{
+			name:  "second put into the bucket",
+			write: func(t *testing.T) { putContent(t, fs, "bkt", 2) },
+			want:  []string{filepath.Join(root, "bkt", ".contents")},
+		},
+		{
+			name:  "first part of the first upload",
+			write: upload("up-1", 1),
+			want:  []string{root, multipart, filepath.Join(multipart, "up-1")},
+		},
+		{
+			name:  "second part of the upload",
+			write: upload("up-1", 2),
+			want:  []string{filepath.Join(multipart, "up-1")},
+		},
+		{
+			name:  "first part of another upload",
+			write: upload("up-2", 1),
+			want:  []string{multipart, filepath.Join(multipart, "up-2")},
+		},
+		{
+			name:  "completed upload into a new bucket",
+			write: complete,
+			want:  []string{root, filepath.Join(root, "assembled"), filepath.Join(root, "assembled", ".contents")},
+		},
+		{
+			name:  "new bucket directory",
+			write: createBucket,
+			want:  []string{root},
+		},
+		{
+			name:  "existing bucket directory",
+			write: createBucket,
+		},
+		{
+			name:  "first put into a created bucket",
+			write: func(t *testing.T) { putContent(t, fs, "created", 4) },
+			want:  []string{filepath.Join(root, "created"), filepath.Join(root, "created", ".contents")},
+		},
+	} {
+		step.write(t)
+		if got := synced(); !slices.Equal(got, step.want) {
+			t.Fatalf("%s synced %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
+func TestWriteFailsWhenNewDirectoryCannotBeSynced(t *testing.T) {
+	ctx := t.Context()
+	for _, tt := range []struct {
+		name    string
+		start   func(*testing.T, *Filesystem) (write func() error, failingParent string)
+		created string
+	}{
+		{name: "put into a new bucket", created: "bkt", start: func(_ *testing.T, fs *Filesystem) (func() error, string) {
+			return func() error {
+				_, err := fs.Put(ctx, "bkt", ".contents/1", strings.NewReader("data"), 4)
+				return err
+			}, fs.RootDir()
+		}},
+		{name: "put into a created bucket", created: filepath.Join("bkt", ".contents"), start: func(t *testing.T, fs *Filesystem) (func() error, string) {
+			if err := fs.CreateBucketDir(ctx, "bkt"); err != nil {
+				t.Fatalf("CreateBucketDir: %v", err)
+			}
+			return func() error {
+				_, err := fs.Put(ctx, "bkt", ".contents/1", strings.NewReader("data"), 4)
+				return err
+			}, filepath.Join(fs.RootDir(), "bkt")
+		}},
+		{name: "commit into a new bucket", created: "bkt", start: func(t *testing.T, fs *Filesystem) (func() error, string) {
+			staged, err := fs.PutStaged(ctx, "staging", ".contents/.staging-1", strings.NewReader("data"), 4)
+			if err != nil {
+				t.Fatalf("PutStaged: %v", err)
+			}
+			return func() error {
+				defer func() { _ = staged.Rollback() }()
+				return staged.CommitAs("bkt", ".contents/1")
+			}, fs.RootDir()
+		}},
+		{name: "first part", created: ".multipart", start: func(_ *testing.T, fs *Filesystem) (func() error, string) {
+			return func() error {
+				_, err := putPart(fs, ctx, "up", 1, strings.NewReader("data"), 4)
+				return err
+			}, fs.RootDir()
+		}},
+		{name: "completed upload into a new bucket", created: "bkt", start: func(t *testing.T, fs *Filesystem) (func() error, string) {
+			if _, err := putPart(fs, ctx, "up", 1, strings.NewReader("data"), 4); err != nil {
+				t.Fatalf("PutPart: %v", err)
+			}
+			return func() error {
+				_, _, err := fs.AssemblePartsStaged(ctx, "bkt", ".contents/.staging-1", "up", []int{1})
+				return err
+			}, fs.RootDir()
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, err := NewFilesystem(t.TempDir(), 1024)
+			if err != nil {
+				t.Fatalf("NewFilesystem: %v", err)
+			}
+			write, failingParent := tt.start(t, fs)
+			usedBefore := fs.UsedBytes()
+			syncErr := failDirectorySyncOf(t, failingParent)
+
+			if err := write(); !errors.Is(err, syncErr) {
+				t.Fatalf("write err = %v, want %v", err, syncErr)
+			}
+			if _, err := os.Stat(filepath.Join(fs.RootDir(), tt.created)); !os.IsNotExist(err) {
+				t.Fatalf("unsynced directory %s remains: %v", tt.created, err)
+			}
+			if got := fs.CapacitySnapshot(); got.UsedBytes != usedBefore || got.ReservedBytes != 0 {
+				t.Fatalf("capacity = %+v, want used %d and nothing reserved", got, usedBefore)
+			}
+		})
 	}
 }
 

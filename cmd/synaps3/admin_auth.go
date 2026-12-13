@@ -60,6 +60,9 @@ func adminAuthCommand() *cli.Command {
 					}
 					passwordPath, err := config.WriteAdminInitialPasswordFile(filepath.Dir(src.Path), bootstrap.Password)
 					if err != nil {
+						if restoreErr := restoreAdminInitialPasswordFile(passwordFile, backup); restoreErr != nil {
+							return fmt.Errorf("%w; restoring admin initial password file: %v", err, restoreErr)
+						}
 						return err
 					}
 					if err := saveAdminAuthSettings(src.Path, cfg, presence); err != nil {
@@ -107,7 +110,7 @@ func restoreAdminInitialPasswordFile(path string, backup adminInitialPasswordBac
 		}
 		return nil
 	}
-	if err := os.WriteFile(path, backup.Data, backup.Mode); err != nil {
+	if _, err := config.WriteAdminInitialPasswordFile(filepath.Dir(path), string(backup.Data)); err != nil {
 		return err
 	}
 	return os.Chmod(path, backup.Mode)

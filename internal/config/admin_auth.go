@@ -46,35 +46,9 @@ func WriteAdminInitialPasswordFile(appDir, password string) (string, error) {
 		return "", fmt.Errorf("admin initial password is empty")
 	}
 	path := AdminInitialPasswordFilePath(appDir)
-	data := []byte(password + "\n")
-	f, err := os.CreateTemp(appDir, adminInitialPasswordFileName+".*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("creating admin initial password temp file in %s: %w", appDir, err)
-	}
-	tempPath := f.Name()
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = f.Close()
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return "", fmt.Errorf("locking admin initial password temp file %s: %w", tempPath, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		return "", fmt.Errorf("writing admin initial password temp file %s: %w", tempPath, err)
-	}
-	if err := f.Sync(); err != nil {
-		return "", fmt.Errorf("syncing admin initial password temp file %s: %w", tempPath, err)
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("closing admin initial password temp file %s: %w", tempPath, err)
-	}
-	if err := os.Rename(tempPath, path); err != nil {
+	if err := replaceFile(path, adminInitialPasswordFileName+".*.tmp", []byte(password+"\n"), 0o600); err != nil {
 		return "", fmt.Errorf("replacing admin initial password file %s: %w", path, err)
 	}
-	renamed = true
 	return path, nil
 }
 

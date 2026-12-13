@@ -182,8 +182,15 @@ func writeInitConfig(path, appDir string, auth AdminAuthBootstrap) error {
 	if _, err := f.Write([]byte(data)); err != nil {
 		return fmt.Errorf("writing config file %s: %w", path, err)
 	}
+	if err := syncFile(f); err != nil {
+		return fmt.Errorf("syncing config file %s: %w", path, err)
+	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("closing config file %s: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("syncing config directory %s: %w", dir, err)
 	}
 	created = true
 	return nil
@@ -437,28 +444,64 @@ func save(path string, cfg *Config, opts saveOptions) error {
 		}
 	}
 
-	tmp, err := os.CreateTemp(dir, ".synaps3-config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("creating temporary config file: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("setting temporary config permissions: %w", err)
-	}
-	if _, err := tmp.Write([]byte(data)); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing temporary config file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("closing temporary config file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replaceFile(path, ".synaps3-config-*.tmp", []byte(data), 0o600); err != nil {
 		return fmt.Errorf("replacing config file %s: %w", path, err)
 	}
 	return nil
+}
+
+var (
+	syncFile = (*os.File).Sync
+	syncDir  = fsyncDir
+)
+
+// replaceFile atomically replaces path with data, syncing the file before the
+// rename and its directory after. tempPattern names the temporary file as in
+// os.CreateTemp.
+func replaceFile(path, tempPattern string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, tempPattern)
+	if err != nil {
+		return fmt.Errorf("creating temporary file: %w", err)
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := tmp.Chmod(mode); err != nil {
+		return fmt.Errorf("setting temporary file permissions: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("writing temporary file: %w", err)
+	}
+	if err := syncFile(tmp); err != nil {
+		return fmt.Errorf("syncing temporary file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing temporary file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("renaming temporary file: %w", err)
+	}
+	renamed = true
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("syncing directory %s: %w", dir, err)
+	}
+	return nil
+}
+
+func fsyncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
 }
 
 type saveOptions struct {

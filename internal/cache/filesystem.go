@@ -48,6 +48,12 @@ type Filesystem struct {
 	// take is capacityMu, which is held only for counter updates.
 	keyShards [256]sync.Mutex
 
+	// dirMu is held for writing while ensureDir creates a directory and syncs
+	// it into its parent, and for reading while it checks one exists, so a
+	// directory found under the read lock is durable. No key shard is held
+	// while it is taken.
+	dirMu sync.RWMutex
+
 	// capacityMu admits writes against usedBytes plus reservedBytes, so
 	// committed and in-progress bytes together never exceed maxBytes.
 	capacityMu    sync.Mutex
@@ -171,9 +177,10 @@ func ensurePrivateDir(path string) error {
 	if err := os.MkdirAll(path, privateDirMode); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		return nil
-	}
+	return checkPrivateDir(path)
+}
+
+func checkPrivateDir(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -181,10 +188,48 @@ func ensurePrivateDir(path string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", path)
 	}
-	if info.Mode().Perm() != privateDirMode {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != privateDirMode {
 		return os.Chmod(path, privateDirMode)
 	}
 	return nil
+}
+
+// ensureDir creates the missing levels of dir below the cache root, syncing
+// each new level into its parent before the next, and keeps dir private.
+func (f *Filesystem) ensureDir(dir string) error {
+	f.dirMu.RLock()
+	err := checkPrivateDir(dir)
+	f.dirMu.RUnlock()
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	rel, relErr := filepath.Rel(f.root, dir)
+	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ErrInvalidPath
+	}
+	if rel == "." {
+		return err
+	}
+
+	f.dirMu.Lock()
+	defer f.dirMu.Unlock()
+	parent := f.root
+	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		path := filepath.Join(parent, name)
+		if err := os.Mkdir(path, privateDirMode); err != nil {
+			if !errors.Is(err, fs.ErrExist) {
+				return err
+			}
+		} else if err := syncDir(parent); err != nil {
+			syncErr := fmt.Errorf("syncing cache directory %s: %w", parent, err)
+			if rmErr := os.Remove(path); rmErr != nil {
+				return errors.Join(syncErr, fmt.Errorf("removing unsynced cache directory %s: %w", path, rmErr))
+			}
+			return syncErr
+		}
+		parent = path
+	}
+	return checkPrivateDir(dir)
 }
 
 // RootDir returns the absolute path of the cache root directory.
@@ -277,7 +322,7 @@ func (f *Filesystem) stagedDestination(bucket, key string) (string, string, erro
 		return "", "", err
 	}
 	dir := filepath.Dir(dst)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := f.ensureDir(dir); err != nil {
 		return "", "", fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 	return dst, dir, nil
@@ -293,7 +338,7 @@ func (f *Filesystem) putStaged(ctx context.Context, bucket, key string, r io.Rea
 		return nil, err
 	}
 	dir := filepath.Dir(dst)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := f.ensureDir(dir); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 
@@ -556,7 +601,7 @@ func (f *Filesystem) CreateBucketDir(_ context.Context, bucket string) error {
 	if err != nil {
 		return err
 	}
-	return ensurePrivateDir(p)
+	return f.ensureDir(p)
 }
 
 func (f *Filesystem) DeleteBucketDir(_ context.Context, bucket string) error {
@@ -622,7 +667,7 @@ func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadI
 		return nil, nil, err
 	}
 	dir := filepath.Dir(dst)
-	if err := ensurePrivateDir(dir); err != nil {
+	if err := f.ensureDir(dir); err != nil {
 		return nil, nil, fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 

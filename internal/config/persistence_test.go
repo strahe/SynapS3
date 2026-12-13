@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -557,6 +558,150 @@ func TestGeneratedConfigRejectsInvalidUTF8BeforePublication(t *testing.T) {
 			}
 		})
 	}
+}
+
+type syncStep struct {
+	target   string
+	contents string
+}
+
+// recordSyncSteps replaces the file and directory sync hooks with recorders
+// that note what path holds at each sync, then fail with fileErr or dirErr or
+// sync for real.
+func recordSyncSteps(t *testing.T, path string, fileErr, dirErr error) *[]syncStep {
+	t.Helper()
+	var steps []syncStep
+	contents := func() string {
+		data, _ := os.ReadFile(path)
+		return string(data)
+	}
+	origFile, origDir := syncFile, syncDir
+	syncFile = func(f *os.File) error {
+		steps = append(steps, syncStep{target: "file", contents: contents()})
+		if fileErr != nil {
+			return fileErr
+		}
+		return origFile(f)
+	}
+	syncDir = func(dir string) error {
+		steps = append(steps, syncStep{target: "directory " + dir, contents: contents()})
+		if dirErr != nil {
+			return dirErr
+		}
+		return origDir(dir)
+	}
+	t.Cleanup(func() { syncFile, syncDir = origFile, origDir })
+	return &steps
+}
+
+// testReplaceSyncOrder checks that a write prepared by setup syncs the new
+// file before renaming it over path and syncs the directory after, and that
+// each sync failure is returned.
+func testReplaceSyncOrder(t *testing.T, setup func(*testing.T) (path, tempGlob string, write func() error)) {
+	syncErr := errors.New("sync failed")
+	for _, tt := range []struct {
+		name    string
+		fileErr error
+		dirErr  error
+	}{
+		{name: "synced"},
+		{name: "file_sync_fails", fileErr: syncErr},
+		{name: "directory_sync_fails", dirErr: syncErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path, tempGlob, write := setup(t)
+			previous := string(mustReadFile(t, path))
+			steps := recordSyncSteps(t, path, tt.fileErr, tt.dirErr)
+
+			wantErr := tt.fileErr
+			if wantErr == nil {
+				wantErr = tt.dirErr
+			}
+			if err := write(); !errors.Is(err, wantErr) {
+				t.Fatalf("write error = %v, want %v", err, wantErr)
+			}
+			current := string(mustReadFile(t, path))
+			want := []syncStep{{target: "file", contents: previous}}
+			if tt.fileErr == nil {
+				if current == previous {
+					t.Fatal("write did not replace the file")
+				}
+				want = append(want, syncStep{target: "directory " + filepath.Dir(path), contents: current})
+			} else if current != previous {
+				t.Fatalf("file changed after a failed file sync:\n%s", current)
+			}
+			if !slices.Equal(*steps, want) {
+				t.Fatalf("sync steps = %q, want %q", *steps, want)
+			}
+			pending, err := filepath.Glob(filepath.Join(filepath.Dir(path), tempGlob))
+			if err != nil || len(pending) != 0 {
+				t.Fatalf("temporary files after write = %v, error = %v", pending, err)
+			}
+		})
+	}
+}
+
+func TestSaveSyncsFileBeforeRenameAndDirectoryAfter(t *testing.T) {
+	testReplaceSyncOrder(t, func(t *testing.T) (string, string, func() error) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		cfg := validConfig()
+		if err := Save(path, cfg); err != nil {
+			t.Fatalf("Save original: %v", err)
+		}
+		cfg.S3.Region = "eu-central-1"
+		return path, ".synaps3-config-*.tmp", func() error { return Save(path, cfg) }
+	})
+}
+
+func TestWriteInitConfigSyncsFileAndDirectory(t *testing.T) {
+	syncErr := errors.New("sync failed")
+	for _, tt := range []struct {
+		name    string
+		fileErr error
+		dirErr  error
+	}{
+		{name: "synced"},
+		{name: "file_sync_fails", fileErr: syncErr},
+		{name: "directory_sync_fails", dirErr: syncErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.toml")
+			rendered, err := renderInitConfig(dir, AdminAuthBootstrap{})
+			if err != nil {
+				t.Fatalf("renderInitConfig: %v", err)
+			}
+			steps := recordSyncSteps(t, path, tt.fileErr, tt.dirErr)
+
+			wantErr := tt.fileErr
+			if wantErr == nil {
+				wantErr = tt.dirErr
+			}
+			if err := writeInitConfig(path, dir, AdminAuthBootstrap{}); !errors.Is(err, wantErr) {
+				t.Fatalf("writeInitConfig error = %v, want %v", err, wantErr)
+			}
+			want := []syncStep{{target: "file", contents: rendered}}
+			if tt.fileErr == nil {
+				want = append(want, syncStep{target: "directory " + dir, contents: rendered})
+			}
+			if !slices.Equal(*steps, want) {
+				t.Fatalf("sync steps = %q, want %q", *steps, want)
+			}
+			_, statErr := os.Stat(path)
+			if exists := statErr == nil; exists != (wantErr == nil) {
+				t.Fatalf("config exists = %t after write error %v", exists, wantErr)
+			}
+		})
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%q): %v", path, err)
+	}
+	return data
 }
 
 func assertConfigContains(t *testing.T, text, want string) {
