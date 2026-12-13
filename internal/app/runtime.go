@@ -118,6 +118,7 @@ type Runtime struct {
 }
 
 // NewRuntime validates dependencies and assembles the complete application.
+// Its caller holds the database's instance lock.
 func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error) {
 	if err := validateOptions(opts); err != nil {
 		return nil, err
@@ -132,8 +133,8 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 		return nil, err
 	}
 	identity := opts.Filecoin.Storage.ContextIdentity()
-	if _, err := repos.DeploymentIdentity.BindOrVerify(ctx, repository.BindDeploymentIdentityInput{Payer: identity.Payer.Hex(), ChainID: int64(identity.ChainID)}); err != nil {
-		return nil, fmt.Errorf("validating deployment identity: %w", err)
+	if err := bindCacheDirectory(ctx, repos.DeploymentIdentity, cfg.Cache.Dir, identity.Payer.Hex(), int64(identity.ChainID)); err != nil {
+		return nil, err
 	}
 	maxCacheBytes := int64(cfg.Cache.MaxSizeGB) * 1024 * 1024 * 1024
 	localCache, err := cache.NewFilesystem(cfg.Cache.Dir, maxCacheBytes)

@@ -181,8 +181,9 @@ func (s *startupScan) walkDir(dir string) error {
 				if err := s.walkDir(path); err != nil {
 					return err
 				}
-			case strings.HasPrefix(entry.Name(), ".synaps3-") && strings.HasSuffix(entry.Name(), ".tmp"):
+			case isTempName(entry.Name()):
 				stale = append(stale, path)
+			case dir == s.root && entry.Name() == identityFileName:
 			default:
 				if info, infoErr := entry.Info(); infoErr == nil {
 					s.bytes += info.Size()
