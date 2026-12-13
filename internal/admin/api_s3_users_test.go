@@ -63,7 +63,7 @@ func newS3UsersAPITestServerWithRepos(t *testing.T, addr string) (*Server, auth.
 	return srv, iamSvc, srv.repos
 }
 
-func TestS3UsersCreateDefaultsToUserPlusAndListDoesNotLeakSecrets(t *testing.T) {
+func TestS3UsersCreateDefaultsToUserAndListDoesNotLeakSecrets(t *testing.T) {
 	srv, _ := newS3UsersAPITestServer(t, "127.0.0.1:9090")
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/s3-users", strings.NewReader(`{}`))
@@ -81,8 +81,8 @@ func TestS3UsersCreateDefaultsToUserPlusAndListDoesNotLeakSecrets(t *testing.T) 
 	if created.AccessKey == "" || created.SecretKey == "" {
 		t.Fatalf("created credentials must include access and one-time secret: %#v", created)
 	}
-	if created.Role != string(auth.RoleUserPlus) {
-		t.Fatalf("role = %q, want %q", created.Role, auth.RoleUserPlus)
+	if created.Role != string(auth.RoleUser) {
+		t.Fatalf("role = %q, want %q", created.Role, auth.RoleUser)
 	}
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/s3-users", nil)

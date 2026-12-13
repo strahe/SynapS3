@@ -75,3 +75,36 @@ test('S3 stall timeout settings are saved and read back', async ({ page }) => {
     expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
   }
 })
+
+test('per-user bucket limit is reviewed, saved and read back', async ({ page }) => {
+  const settingsServer = await startServer('1s')
+  try {
+    await page.goto(settingsServer.adminURL)
+    await page.getByLabel('Username').fill('admin')
+    await page.getByLabel('Password').fill('system-test-admin-password')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.getByRole('link', { name: 'Settings', exact: true }).click()
+    const bucketLimit = page
+      .getByRole('group')
+      .filter({ has: page.getByText('Max buckets per user', { exact: true }) })
+      .getByRole('spinbutton')
+    await expect(bucketLimit).toHaveValue('10')
+    await bucketLimit.fill('20')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    const settingsReview = page.getByRole('alertdialog', { name: 'Save reviewed settings' })
+    await expect(
+      settingsReview.getByText('Lets each User+ S3 user create more buckets, which spend wallet funds.', {
+        exact: true,
+      })
+    ).toBeVisible()
+    const savedSettings = page.waitForResponse(
+      (response) => response.url().endsWith('/api/v1/settings') && response.request().method() === 'PUT'
+    )
+    await settingsReview.getByRole('button', { name: 'Save settings', exact: true }).click()
+    expect((await savedSettings).status()).toBe(200)
+    await page.reload()
+    await expect(bucketLimit).toHaveValue('20')
+  } finally {
+    expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
+  }
+})

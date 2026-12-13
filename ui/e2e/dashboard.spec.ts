@@ -426,6 +426,8 @@ test('S3 user name appears in user and owner flows while copying the full access
   await page.getByRole('button', { name: 'Create S3 user' }).click()
   const createDialog = page.getByRole('dialog', { name: 'Create S3 user' })
   await createDialog.getByLabel('Name').fill('E2E backup client')
+  await createDialog.getByLabel('Role').click()
+  await page.getByRole('option', { name: 'User+', exact: true }).click()
   const createdResponse = page.waitForResponse(
     (response) => response.url().endsWith('/api/v1/s3-users') && response.request().method() === 'POST'
   )

@@ -81,9 +81,9 @@ make docker-up
 make docker-verify
 ```
 
-`docker-verify` checks the local `/healthz` endpoint. With Admin HTTPS, it also checks the certificate, the public `/healthz`, and the HTTP-to-HTTPS redirect. Serve S3 traffic only when the status is `ok`; see [Health and Metrics](../operations/health-metrics.md#health) for other statuses.
+`docker-verify` checks the local `/healthz` endpoint. With Admin HTTPS, it also checks the certificate, the public `/healthz`, and the HTTP-to-HTTPS redirect. Serve S3 traffic only when the status is `ok` or `warning`; see [Health and Metrics](../operations/health-metrics.md#health) for other statuses.
 
-With Admin HTTPS, `https://admin.example.com/healthz` answers without credentials, and an `unhealthy` response names the failing check. If that must not be public, use local Admin through an SSH tunnel instead.
+With Admin HTTPS, `https://admin.example.com/healthz` answers without credentials, and an `unhealthy` or `warning` response names what is wrong. If that must not be public, use local Admin through an SSH tunnel instead.
 
 Print the initial Admin password in a private terminal and store it in a password manager. The username is `admin`.
 
@@ -97,7 +97,7 @@ To reach local Admin from another machine, forward the port and browse to `http:
 ssh -L 9090:127.0.0.1:9090 user@server
 ```
 
-In the dashboard, open **Wallet**, deposit USDFC with **Fund**, then select **Approve FWSS**. Uploads need both.
+In the dashboard, open **Wallet**, deposit USDFC with **Fund**, then select **Approve FWSS**. Uploads need both. The approval gives FWSS an unlimited allowance to spend from the payment account.
 
 Run Admin CLI commands inside the container:
 

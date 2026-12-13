@@ -56,6 +56,7 @@ type walletContractsDTO struct {
 type paymentAccountDTO struct {
 	Funds               *string `json:"funds"`
 	AvailableFunds      *string `json:"available_funds"`
+	WithdrawableFunds   *string `json:"withdrawable_funds"`
 	LockupCurrent       *string `json:"lockup_current"`
 	LockupRate          *string `json:"lockup_rate"`
 	LockupLastSettledAt *string `json:"lockup_last_settled_at"`
@@ -306,6 +307,7 @@ func convertPaymentAccountDTO(acct *synapse.PaymentAccountInfo) *paymentAccountD
 	return &paymentAccountDTO{
 		Funds:               bigIntToString(acct.Funds),
 		AvailableFunds:      bigIntToString(acct.AvailableFunds),
+		WithdrawableFunds:   bigIntToString(acct.WithdrawableFunds),
 		LockupCurrent:       bigIntToString(acct.LockupCurrent),
 		LockupRate:          bigIntToString(acct.LockupRate),
 		LockupLastSettledAt: bigIntToString(acct.LockupLastSettledAt),

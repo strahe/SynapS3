@@ -1093,6 +1093,7 @@ func (m *MemoryFilecoin) GetWalletInfo(context.Context) (*synapse.WalletInfo, er
 		PaymentAccount: &synapse.PaymentAccountInfo{
 			Funds: big.NewInt(1_000_000_000_000_000_000), AvailableFunds: big.NewInt(1_000_000_000_000_000_000),
 			LockupCurrent: new(big.Int), LockupRate: new(big.Int), NoActiveSpend: true,
+			LockupRatePerDay: new(big.Int), LockupRatePerMonth: new(big.Int),
 		},
 		Errors: map[string]string{},
 	}, nil

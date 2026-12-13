@@ -174,8 +174,11 @@ type WalletInfo struct {
 
 // PaymentAccountInfo holds USDFC payment contract account state.
 type PaymentAccountInfo struct {
-	Funds               *big.Int
-	AvailableFunds      *big.Int
+	Funds          *big.Int
+	AvailableFunds *big.Int
+	// WithdrawableFunds is what can be withdrawn while leaving 30 days of runway.
+	// Nil means unknown.
+	WithdrawableFunds   *big.Int
 	LockupCurrent       *big.Int
 	LockupRate          *big.Int
 	LockupLastSettledAt *big.Int

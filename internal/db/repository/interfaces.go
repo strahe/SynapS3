@@ -207,8 +207,6 @@ type ObjectRepository interface {
 	// RecordContentCacheCommit marks a cache file present and advances its
 	// recency in the same write.
 	RecordContentCacheCommit(ctx context.Context, contentID int64, accessedAt time.Time) error
-	// CountByState returns object counts grouped by state.
-	CountByState(ctx context.Context) ([]ObjectStateCount, error)
 	OverviewSnapshot(ctx context.Context) (ObjectOverviewSnapshot, error)
 	// CountByBucket returns the number of current objects in a bucket.
 	CountByBucket(ctx context.Context, bucketID int64) (int64, error)
@@ -1014,12 +1012,6 @@ type TaskPipelineCount struct {
 	Pipeline string `bun:"pipeline"`
 	Status   string `bun:"status"`
 	Count    int64  `bun:"count"`
-}
-
-// ObjectStateCount holds an object count grouped by state.
-type ObjectStateCount struct {
-	State string `bun:"state"`
-	Count int64  `bun:"count"`
 }
 
 // ObjectStateAggregate holds object count and total size grouped by state.

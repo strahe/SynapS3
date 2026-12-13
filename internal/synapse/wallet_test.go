@@ -266,3 +266,25 @@ func accountStateWithRate(funds, lockupCurrent, lockupRate int64) *payments.Acco
 		FundedUntilEpoch:    big.NewInt(0),
 	}
 }
+
+func TestWithdrawableFundsKeepsThirtyDaysOfPayments(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		availableFunds, monthlySpend *big.Int
+		noActiveSpend                bool
+		want                         *big.Int
+	}{
+		{name: "keeps a month of payments", availableFunds: big.NewInt(100), monthlySpend: big.NewInt(30), want: big.NewInt(70)},
+		{name: "nothing left to withdraw", availableFunds: big.NewInt(20), monthlySpend: big.NewInt(30), want: big.NewInt(0)},
+		{name: "nothing is being paid", availableFunds: big.NewInt(100), monthlySpend: big.NewInt(0), noActiveSpend: true, want: big.NewInt(100)},
+		{name: "available funds unknown", monthlySpend: big.NewInt(30)},
+		{name: "spend unknown", availableFunds: big.NewInt(100)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := withdrawableFunds(tc.availableFunds, tc.monthlySpend, tc.noActiveSpend)
+			if (got == nil) != (tc.want == nil) || (got != nil && got.Cmp(tc.want) != 0) {
+				t.Fatalf("withdrawableFunds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

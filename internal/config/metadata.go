@@ -72,6 +72,12 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 		Env:         "SYNAPS3_S3_REGION",
 		Editable:    true,
 	},
+	"s3.max_buckets_per_user": {
+		Label:       "Max buckets per user",
+		Description: "Buckets an S3 user with the User+ role may own before CreateBucket is refused. Buckets cannot be deleted, so this is a lifetime allowance. Restart required.",
+		Env:         "SYNAPS3_S3_MAX_BUCKETS_PER_USER",
+		Editable:    true,
+	},
 	"filecoin.network": {
 		Label:       "Network",
 		Description: "Filecoin network used by synapse-go.",

@@ -18,6 +18,7 @@ import { Banner } from '@/components/app/Banner'
 import { CopyableValue } from '@/components/app/CopyableValue'
 import { DataTableFrame, tableHeaderRowClassName } from '@/components/app/DataTable'
 import { DetailTextDialog } from '@/components/app/DetailTextDialog'
+import { ObjectFeeEstimate } from '@/components/app/ObjectFeeEstimate'
 import { PageHeader, RefreshButton } from '@/components/app/PageHeader'
 import { EmptyState, PageError } from '@/components/app/PageState'
 import { RelativeTime } from '@/components/app/RelativeTime'
@@ -40,6 +41,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   useFilecoinReadiness,
+  useSettings,
   useWallet,
   useWalletApprove,
   useWalletFund,
@@ -87,6 +89,7 @@ function WalletPage() {
   const queryClient = useQueryClient()
   const { data, isLoading, error, refetch, isFetching } = useWallet()
   const readiness = useFilecoinReadiness(Boolean(data?.configured))
+  const { data: settings } = useSettings()
   const [operationsLimit, setOperationsLimit] = useState(walletOperationsDefaultLimit)
   const { data: operationsData } = useWalletOperations(operationsLimit)
   const nextOperationsLimit = walletOperationsLimitOptions.find((limit) => limit > operationsLimit)
@@ -186,8 +189,8 @@ function WalletPage() {
   }
 
   const withdrawMax = () => {
-    if (!paymentAccount?.available_funds) return
-    setWithdrawAmount(baseUnitsToDecimal(paymentAccount.available_funds, decimals))
+    if (paymentAccount?.withdrawable_funds == null) return
+    setWithdrawAmount(baseUnitsToDecimal(paymentAccount.withdrawable_funds, decimals))
     setFormError(null)
   }
 
@@ -217,7 +220,13 @@ function WalletPage() {
     fundMutation.reset()
     withdrawMutation.reset()
     approveMutation.reset()
-    const draft = createWalletOperationDraft({ type, amountBaseUnits: amount, decimals, requestPrefix })
+    const draft = createWalletOperationDraft({
+      type,
+      amountBaseUnits: amount,
+      decimals,
+      requestPrefix,
+      withdrawableBaseUnits: paymentAccount?.withdrawable_funds,
+    })
     setPendingOperation({ ...draft, clearInput })
     setNotice(null)
     setFormError(null)
@@ -312,6 +321,7 @@ function WalletPage() {
           {paymentAccount ? (
             <>
               <PaymentAccountStats account={paymentAccount} decimals={decimals} />
+              <ObjectFeeEstimate copies={settings?.runtime_filecoin_default_copies} />
               <div className="grid gap-4 lg:grid-cols-2">
                 <OperationBox
                   label="Fund"
@@ -333,7 +343,7 @@ function WalletPage() {
                       type="button"
                       variant="outline"
                       onClick={withdrawMax}
-                      disabled={!paymentAccount.available_funds || isMutating}
+                      disabled={paymentAccount.withdrawable_funds == null || isMutating}
                     >
                       Max
                     </Button>
@@ -447,6 +457,11 @@ function WalletPage() {
             <div className="text-xs text-muted-foreground">Amount</div>
             <div className="mt-1 font-mono text-sm">{pendingOperation?.confirmation.amount ?? '—'}</div>
           </div>
+          {pendingOperation?.confirmation.warning && (
+            <Banner tone="warning" icon={AlertTriangle}>
+              {pendingOperation.confirmation.warning}
+            </Banner>
+          )}
           {mutationError && (
             <Alert variant="destructive">
               <AlertDescription>{mutationError}</AlertDescription>
@@ -602,6 +617,11 @@ function PaymentAccountStats({ account, decimals }: { account: PaymentAccountDat
         label="Available"
         value={formatTokenAmount(account.available_funds, decimals, 'USDFC')}
         highlight
+      />
+      <AccountMetric
+        label="Withdrawable"
+        value={formatTokenAmount(account.withdrawable_funds, decimals, 'USDFC')}
+        caption={account.no_active_spend ? undefined : 'Leaves 30 days of runway, where the low-funds warning starts'}
       />
       <AccountMetric label="Locked" value={formatTokenAmount(account.lockup_current, decimals, 'USDFC')} />
       <AccountMetric label="Runway" value={runwayDisplay} tone={riskTone} caption={riskCaption} />

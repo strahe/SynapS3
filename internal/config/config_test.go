@@ -304,6 +304,10 @@ func TestValidate_EditableSettingsFields(t *testing.T) {
 			},
 		},
 		{
+			name: "max buckets per user", field: "s3.max_buckets_per_user",
+			mutate: func(cfg *Config) { cfg.S3.MaxBucketsPerUser = 0 },
+		},
+		{
 			name:  "filecoin rpc url",
 			field: "filecoin.rpc_url",
 			mutate: func(cfg *Config) {

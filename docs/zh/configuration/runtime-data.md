@@ -37,7 +37,7 @@ Docker 部署可以直接使用[备份 Docker 数据](../getting-started/docker.
 3. 用 `pg_dump` 或数据库快照备份数据库。
 4. 打包配置文件和缓存目录。
 5. 给数据库备份和打包文件标记同一个恢复点，记录校验和，并逐一验证。
-6. 启动 SynapS3，确认 `/healthz` 返回 `{"status":"ok"}`。
+6. 启动 SynapS3，确认 `/healthz` 的状态为 `ok` 或 `warning`。
 
 ## 恢复顺序
 

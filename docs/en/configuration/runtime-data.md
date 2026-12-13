@@ -37,7 +37,7 @@ Docker deployments can use the commands in [Back Up Docker Data](../getting-star
 3. Back up the database with `pg_dump` or a database snapshot.
 4. Archive the configuration file and the cache directory.
 5. Label the database backup and the archive with the same recovery point, record checksums, and verify both.
-6. Start SynapS3 and confirm that `/healthz` returns `{"status":"ok"}`.
+6. Start SynapS3 and confirm that the `/healthz` status is `ok` or `warning`.
 
 ## Restore Order
 

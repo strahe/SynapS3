@@ -78,17 +78,6 @@ func TestObjectRepo_OverviewCountsDatabaseVersions(t *testing.T) {
 	if snapshot.Attention.NeedsAttention != 0 || snapshot.Attention.Unavailable != 0 {
 		t.Fatalf("overview attention = %#v, want none", snapshot.Attention)
 	}
-
-	counts, err := repos.Objects.CountByState(ctx)
-	if err != nil {
-		t.Fatalf("CountByState: %v", err)
-	}
-	for _, count := range counts {
-		if count.State == string(model.ObjectStateDatabase) && count.Count == 2 {
-			return
-		}
-	}
-	t.Fatalf("CountByState = %#v, want 2 database objects", counts)
 }
 
 func TestObjectRepo_RestoreComparesDatabaseVersionBytes(t *testing.T) {

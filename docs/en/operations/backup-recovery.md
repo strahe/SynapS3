@@ -15,7 +15,7 @@ synaps3 admin settings get
 synaps3 admin task stats
 ```
 
-Health is `ok`, the settings match the deployment, and tasks resume without new failures. Read a known object through the S3 API before you restore normal traffic.
+Health is `ok` or `warning`, the settings match the deployment, and tasks resume without new failures. Read a known object through the S3 API before you restore normal traffic.
 
 ## If the Database Is Incompatible
 

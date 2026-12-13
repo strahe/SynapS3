@@ -11,6 +11,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/providerselect"
 	taskengine "github.com/strahe/synaps3/internal/worker"
+	"github.com/versity/versitygw/auth"
 )
 
 // Service coordinates bucket lifecycle operations shared by multiple entrypoints.
@@ -30,6 +31,7 @@ var (
 	ErrBucketNotEmpty     = errors.New("bucket not empty")
 	ErrDeleteNotSupported = errors.New("bucket deletion is not supported")
 	ErrOwnerNotFound      = errors.New("bucket owner not found")
+	ErrBucketLimitReached = errors.New("bucket limit reached")
 )
 
 type CreateOptions struct {
@@ -39,6 +41,9 @@ type CreateOptions struct {
 	DefaultCopies             *int
 	MinimumDurableCopies      *int
 	ProviderSelectionStrategy providerselect.Strategy
+	// OwnerBucketLimit caps the buckets a userplus owner may hold, counting the
+	// one being created. Zero means no cap.
+	OwnerBucketLimit int
 }
 
 type DeleteOptions struct {
@@ -104,8 +109,10 @@ func (s *Service) CreateWithOptions(ctx context.Context, options CreateOptions) 
 	}
 
 	if err := s.repos.WithTx(ctx, func(txRepos *repository.Repositories) error {
+		var owner *model.S3Account
 		if options.OwnerAccessKey != nil {
-			owner, err := txRepos.S3Accounts.LockByAccessKey(ctx, *options.OwnerAccessKey)
+			var err error
+			owner, err = txRepos.S3Accounts.LockByAccessKey(ctx, *options.OwnerAccessKey)
 			if err != nil {
 				return err
 			}
@@ -115,6 +122,17 @@ func (s *Service) CreateWithOptions(ctx context.Context, options CreateOptions) 
 		}
 		if err := txRepos.Buckets.Create(ctx, bucket); err != nil {
 			return err
+		}
+		// Counting after the insert lets a duplicate name fail as already-exists
+		// before an owner at the cap is told the cap was reached.
+		if owner != nil && options.OwnerBucketLimit > 0 && owner.Role == auth.RoleUserPlus {
+			count, err := txRepos.Buckets.CountByOwner(ctx, owner.AccessKey)
+			if err != nil {
+				return err
+			}
+			if count > options.OwnerBucketLimit {
+				return ErrBucketLimitReached
+			}
 		}
 		_, _, err := s.tasks.EnqueueInTransaction(ctx, txRepos, taskengine.EnqueueRequest{
 			Type:  model.TaskTypeBucketProvision,

@@ -559,6 +559,11 @@ test_verify_contract() {
       DOCKER_COMPOSE="$bin_dir/docker-compose" CURL="$bin_dir/curl" DOCKER_VERIFY_DELAY=0 >"$output_log"
   assert_contains "$output_log" "Local Admin is ready at http://127.0.0.1:9090/"
 
+  SYNAPS3_TEST_COMPOSE_LOG="$compose_log" SYNAPS3_TEST_HEALTH_STATUS=warning SYNAPS3_TEST_DOMAIN=admin.example.test \
+    make --no-print-directory -C "$case_dir" docker-verify \
+      DOCKER_COMPOSE="$bin_dir/docker-compose" CURL="$bin_dir/curl" DOCKER_VERIFY_DELAY=0 >"$output_log"
+  assert_contains "$output_log" "Local Admin is ready at http://127.0.0.1:9090/, with the warnings shown above"
+
   if SYNAPS3_TEST_COMPOSE_LOG="$compose_log" SYNAPS3_TEST_HEALTH_STATUS=unhealthy SYNAPS3_TEST_DOMAIN=admin.example.test \
     make --no-print-directory -C "$case_dir" docker-verify \
       DOCKER_COMPOSE="$bin_dir/docker-compose" CURL="$bin_dir/curl" DOCKER_VERIFY_DELAY=0 >"$output_log" 2>"$error_log"; then
@@ -582,6 +587,11 @@ test_verify_contract() {
     make --no-print-directory -C "$https_dir" docker-verify \
       DOCKER_COMPOSE="$https_bin_dir/docker-compose" CURL="$https_bin_dir/curl" DOCKER_VERIFY_DELAY=0 >"$output_log"
   assert_contains "$output_log" "SynapS3 Admin HTTPS is ready at https://admin.example.test/"
+
+  SYNAPS3_TEST_COMPOSE_LOG="$https_compose_log" SYNAPS3_TEST_HEALTH_STATUS=warning SYNAPS3_TEST_DOMAIN=admin.example.test \
+    make --no-print-directory -C "$https_dir" docker-verify \
+      DOCKER_COMPOSE="$https_bin_dir/docker-compose" CURL="$https_bin_dir/curl" DOCKER_VERIFY_DELAY=0 >"$output_log"
+  assert_contains "$output_log" "SynapS3 Admin HTTPS is ready at https://admin.example.test/, with the warnings shown above"
 
   if SYNAPS3_TEST_COMPOSE_LOG="$https_compose_log" SYNAPS3_TEST_HTTPS_READY=0 SYNAPS3_TEST_DOMAIN=admin.example.test \
     make --no-print-directory -C "$https_dir" docker-verify \

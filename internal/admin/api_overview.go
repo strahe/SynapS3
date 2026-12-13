@@ -105,7 +105,7 @@ func (s *Server) handleAPIOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Objects
-	objectSnapshot, err := s.repos.Objects.OverviewSnapshot(ctx)
+	objectSnapshot, err := s.objects.Get(ctx)
 	if err != nil {
 		s.logger.Warn("overview: failed to aggregate objects", "error", err)
 	} else {

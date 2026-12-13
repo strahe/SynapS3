@@ -43,7 +43,7 @@ export const Route = createFileRoute('/s3-users')({
   component: S3UsersPage,
 })
 
-const s3UserRoles: S3UserRole[] = ['userplus', 'user', 'admin']
+const s3UserRoles: S3UserRole[] = ['user', 'userplus', 'admin']
 
 function S3UsersPage() {
   const queryClient = useQueryClient()
@@ -244,13 +244,13 @@ function CreateS3UserDialog({
 }) {
   const createUser = useCreateS3User()
   const [name, setName] = useState('')
-  const [role, setRole] = useState<S3UserRole>('userplus')
+  const [role, setRole] = useState<S3UserRole>('user')
   const [reviewing, setReviewing] = useState(false)
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       setName('')
-      setRole('userplus')
+      setRole('user')
       setReviewing(false)
       createUser.reset()
     }
@@ -341,7 +341,7 @@ function EditS3UserDialog({ user, onClose }: { user: S3User | null; onClose: () 
   const updateUser = useUpdateS3User()
   const open = user !== null
   const [name, setName] = useState(user?.name ?? '')
-  const [role, setRole] = useState<S3UserRole>(user?.role ?? 'userplus')
+  const [role, setRole] = useState<S3UserRole>(user?.role ?? 'user')
   const [reviewing, setReviewing] = useState(false)
   const trimmedName = name.trim()
   const nameChanged = user !== null && trimmedName !== user.name

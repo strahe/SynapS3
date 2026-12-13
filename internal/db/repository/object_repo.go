@@ -886,18 +886,6 @@ func (r *BunObjectRepo) recordContentCacheAccess(ctx context.Context, contentID 
 	})
 }
 
-func (r *BunObjectRepo) CountByState(ctx context.Context) ([]ObjectStateCount, error) {
-	rows, err := r.aggregateCurrentObjects(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	counts := make([]ObjectStateCount, 0, len(rows))
-	for _, row := range rows {
-		counts = append(counts, ObjectStateCount{State: row.State, Count: row.Count})
-	}
-	return counts, nil
-}
-
 // CountByBucket returns the number of current objects in a bucket.
 func (r *BunObjectRepo) CountByBucket(ctx context.Context, bucketID int64) (int64, error) {
 	count, err := r.db.NewSelect().

@@ -55,10 +55,6 @@ func TestObjectAggregatesCountReadableReplicaSlotsAcrossGenerations(t *testing.T
 		snapshot.Attention.NeedsAttention != 0 || snapshot.Attention.Unavailable != 0 {
 		t.Fatalf("overview with two generations in one slot = %#v, %v", snapshot, err)
 	}
-	counts, err := f.repos.Objects.CountByState(ctx)
-	if err != nil || len(counts) != 1 || counts[0].State != string(version.State) || counts[0].Count != 1 {
-		t.Fatalf("state counts with two generations in one slot = %#v, %v", counts, err)
-	}
 }
 
 func TestPostgresOverviewAggregatesCopyFactsOncePerSharedContent(t *testing.T) {

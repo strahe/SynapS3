@@ -13,7 +13,7 @@ Complete [Docker Deployment](./docker.md) or [Build from Source](./source.md) fi
 curl http://127.0.0.1:9090/healthz
 ```
 
-Continue when the response is `{"status":"ok"}`. For `setup` or `unhealthy`, see [Troubleshooting](../operations/troubleshooting.md).
+Continue when the status is `ok` or `warning`. For `setup` or `unhealthy`, see [Troubleshooting](../operations/troubleshooting.md).
 
 To open the dashboard on a remote host without Admin HTTPS, forward the Admin port and browse to `http://127.0.0.1:9090`:
 
@@ -23,10 +23,10 @@ ssh -L 9090:127.0.0.1:9090 user@server
 
 ## Create an S3 User
 
-In the dashboard, open **S3 users** and select **Create S3 user**, or run:
+The example below creates a bucket, which needs the **User+** role. In the dashboard, open **S3 users**, select **Create S3 user**, and choose **User+**, or run:
 
 ```bash
-synaps3 admin s3-user create
+synaps3 admin s3-user create --role userplus
 ```
 
 The secret key is shown only once. Store it in a client configuration file with mode `0600`.

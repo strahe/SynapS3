@@ -15,7 +15,7 @@ synaps3 admin settings get
 synaps3 admin task stats
 ```
 
-健康状态为 `ok`，设置与部署一致，任务继续运行且没有新的失败。恢复正常流量前，通过 S3 API 读取一个已知对象。
+健康状态为 `ok` 或 `warning`，设置与部署一致，任务继续运行且没有新的失败。恢复正常流量前，通过 S3 API 读取一个已知对象。
 
 ## 数据库不兼容时
 

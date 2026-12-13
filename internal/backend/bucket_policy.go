@@ -42,9 +42,14 @@ func (b *SynapseBackend) PutBucketAcl(ctx context.Context, bucket string, data [
 		return s3err.GetAPIError(s3err.ErrNoSuchBucket)
 	}
 
-	if owner, err := ownerFromACL(data); err != nil {
+	acl, err := parseBucketACL(data)
+	if err != nil {
 		return invalidArgument("ACL")
-	} else if owner != "" {
+	}
+	if acl.IsPublic(auth.PermissionWrite) {
+		return s3err.GetAPIError(s3err.ErrAccessDenied)
+	}
+	if owner := acl.Owner; owner != "" {
 		if err := b.repos.WithTx(ctx, func(txRepos *repository.Repositories) error {
 			account, err := txRepos.S3Accounts.LockByAccessKey(ctx, owner)
 			if err != nil {
@@ -64,11 +69,11 @@ func (b *SynapseBackend) PutBucketAcl(ctx context.Context, bucket string, data [
 	}
 
 	if bkt.OwnerAccessKey != nil && *bkt.OwnerAccessKey != "" {
-		acl, err := aclPreservingOwner(data, *bkt.OwnerAccessKey)
+		preserved, err := aclPreservingOwner(data, *bkt.OwnerAccessKey)
 		if err != nil {
 			return invalidArgument("ACL")
 		}
-		data = acl
+		data = preserved
 	}
 	return b.repos.Buckets.SetACL(ctx, bucket, data)
 }

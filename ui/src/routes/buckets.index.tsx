@@ -9,6 +9,7 @@ import { Banner } from '@/components/app/Banner'
 import { BucketOwnerSelect } from '@/components/app/BucketOwnerSelect'
 import { CopyableValue } from '@/components/app/CopyableValue'
 import { clickableRowProps, DataTableFrame, TableSkeleton, tableHeaderRowClassName } from '@/components/app/DataTable'
+import { ObjectFeeEstimate } from '@/components/app/ObjectFeeEstimate'
 import { PageHeader, RefreshButton } from '@/components/app/PageHeader'
 import { EmptyState, PageError } from '@/components/app/PageState'
 import { RelativeTime } from '@/components/app/RelativeTime'
@@ -250,6 +251,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
               </FieldDescription>
             </Field>
           </FieldGroup>
+          <ObjectFeeEstimate copies={targetCopies} />
           <Banner tone="info" icon={Info} title="Storage preparation">
             You can create this bucket while provider tests run; uploads become available when storage is ready.
           </Banner>

@@ -447,6 +447,37 @@ func TestAdminStatusHandlesReadySetupAndUnhealthy(t *testing.T) {
 		}
 	})
 
+	t.Run("warning status shows the node and its warnings", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/healthz":
+				writeAdminTestJSON(t, w, http.StatusOK, map[string]any{
+					"status":   "warning",
+					"warnings": []string{"funds: payment runway is under 30 days"},
+				})
+			case "/api/v1/system/info":
+				writeAdminTestJSON(t, w, http.StatusOK, map[string]any{"version": "test-version", "commit": "abc", "build_date": "today", "uptime_seconds": 12})
+			case "/api/v1/workers":
+				writeAdminTestJSON(t, w, http.StatusOK, map[string]any{"workers": map[string]bool{"upload": true}})
+			case "/api/v1/cache/stats":
+				writeAdminTestJSON(t, w, http.StatusOK, map[string]any{"used_bytes": 1, "max_bytes": 2})
+			default:
+				t.Fatalf("unexpected path %s", r.URL.Path)
+			}
+		}))
+		defer ts.Close()
+
+		out, err := runAdminCommand(t, []string{"synaps3", "admin", "--admin-url", ts.URL, "status"})
+		if err != nil {
+			t.Fatalf("admin status: %v\n%s", err, out)
+		}
+		for _, want := range []string{"warning", "test-version", "funds: payment runway is under 30 days"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("warning status output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
 	t.Run("unhealthy status returns an error", func(t *testing.T) {
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/healthz" {

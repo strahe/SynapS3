@@ -17,6 +17,7 @@ const metadata: Record<string, SettingsFieldMetadata> = {
   'server.max_connections': meta('Max Connections'),
   'server.max_requests': meta('Max Requests'),
   's3.region': meta('Region'),
+  's3.max_buckets_per_user': meta('Max Buckets Per User'),
   'filecoin.network': meta('Filecoin Network'),
   'filecoin.rpc_url': meta('Filecoin RPC URL'),
   'filecoin.allow_private_networks': meta('Allow Private Networks'),
@@ -56,6 +57,7 @@ function baseConfig(): SettingsEditableConfig {
     },
     s3: {
       region: 'us-east-1',
+      max_buckets_per_user: 10,
     },
     filecoin: {
       network: 'calibration',
@@ -150,6 +152,7 @@ test('settings risk collection reports review-level infrastructure changes', () 
   next.server.max_connections = 8192
   next.server.max_requests = 1024
   next.s3.region = 'us-west-2'
+  next.s3.max_buckets_per_user = 20
   next.filecoin.rpc_url = 'https://rpc.example.invalid'
   next.filecoin.default_copies = 3
   next.cache.dir = '/data/cache'
@@ -176,6 +179,7 @@ test('settings risk collection reports review-level infrastructure changes', () 
       ['server.max_connections', 'Max Connections', '4096', '8192', 'medium'],
       ['server.max_requests', 'Max Requests', '512', '1024', 'medium'],
       ['s3.region', 'Region', 'us-east-1', 'us-west-2', 'medium'],
+      ['s3.max_buckets_per_user', 'Max Buckets Per User', '10', '20', 'medium'],
       [
         'filecoin.rpc_url',
         'Filecoin RPC URL',

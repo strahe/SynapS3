@@ -15,6 +15,7 @@ import (
 
 type walletPaymentOperator interface {
 	Fund(ctx context.Context, amount *big.Int, opts ...payments.WriteOption) (*sdktypes.WriteResult, error)
+	DepositWithPermit(ctx context.Context, token, to common.Address, amount, deadline *big.Int, opts ...payments.WriteOption) (*sdktypes.WriteResult, error)
 	Withdraw(ctx context.Context, token common.Address, amount *big.Int, opts ...payments.WriteOption) (*sdktypes.WriteResult, error)
 }
 
@@ -31,8 +32,10 @@ func NewWalletOperator(paySvc *payments.Service, usdfc common.Address, identity 
 
 func (o *walletOperator) WalletIdentity() walletoperation.ExecutionIdentity { return o.identity }
 
+// FundUSDFC deposits without touching the FWSS approval; ApproveFWSS is the
+// only operation that grants it.
 func (o *walletOperator) FundUSDFC(ctx context.Context, amount *big.Int) (WalletSubmission, error) {
-	res, err := o.payments.Fund(ctx, amount)
+	res, err := o.payments.DepositWithPermit(ctx, o.usdfc, common.Address{}, amount, nil)
 	return WalletSubmissionFromWriteResult(res, err, "fund USDFC")
 }
 

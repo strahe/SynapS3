@@ -126,6 +126,7 @@ func convertAccountState(acct *payments.AccountState, c chain.Chain, currentEpoc
 	out.LockupRatePerMonth = multiplyBigInt(out.LockupRate, chain.EpochsPerMonth)
 
 	out.NoActiveSpend = noActivePaymentSpend(out.LockupRate, out.FundedUntilEpoch)
+	out.WithdrawableFunds = withdrawableFunds(out.AvailableFunds, out.LockupRatePerMonth, out.NoActiveSpend)
 	if out.NoActiveSpend {
 		return out
 	}
@@ -137,6 +138,23 @@ func convertAccountState(acct *payments.AccountState, c chain.Chain, currentEpoc
 		out.RunwaySeconds = &seconds
 	}
 	return out
+}
+
+func withdrawableFunds(availableFunds, monthlySpend *big.Int, noActiveSpend bool) *big.Int {
+	if availableFunds == nil {
+		return nil
+	}
+	if noActiveSpend {
+		return new(big.Int).Set(availableFunds)
+	}
+	if monthlySpend == nil {
+		return nil
+	}
+	withdrawable := new(big.Int).Sub(availableFunds, monthlySpend)
+	if withdrawable.Sign() < 0 {
+		return new(big.Int)
+	}
+	return withdrawable
 }
 
 func multiplyBigInt(v *big.Int, n int64) *big.Int {

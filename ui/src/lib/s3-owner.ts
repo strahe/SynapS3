@@ -30,7 +30,7 @@ export function s3UserRoleDescription(role: string) {
     case 'user':
       return 'Can access buckets it owns, but cannot create new buckets.'
     case 'userplus':
-      return 'Can create buckets and access buckets it owns.'
+      return 'Can create buckets, which spend wallet funds, and access buckets it owns.'
     default:
       return 'Unknown S3 role.'
   }

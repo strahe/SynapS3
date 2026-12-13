@@ -581,7 +581,7 @@ func runWalletDeposit(ctx context.Context, cfg *config.Config, amount *big.Int, 
 	}
 	defer func() { _ = client.Close() }()
 
-	res, err := client.Payments().FundSync(ctx, amount, payments.WithWait(timeout))
+	res, err := client.Payments().FundSync(ctx, amount, payments.WithWait(timeout), payments.WithFundNeedsFwssApproval(false))
 	submission, err := synapse.WalletSubmissionFromWriteResult(res, err, "depositing USDFC")
 	result := walletDepositResult{TxHash: submission.TxHash}
 	if res != nil {

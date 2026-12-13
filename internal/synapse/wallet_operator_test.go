@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -77,5 +78,48 @@ func TestWalletSubmissionRetainsTransactionEvidenceAndError(t *testing.T) {
 				t.Fatal("error exposes signed transaction bytes")
 			}
 		})
+	}
+}
+
+type recordingWalletPayments struct {
+	calls  []string
+	token  common.Address
+	amount *big.Int
+}
+
+func (p *recordingWalletPayments) record(call string, token common.Address, amount *big.Int) (*sdktypes.WriteResult, error) {
+	p.calls, p.token, p.amount = append(p.calls, call), token, amount
+	return &sdktypes.WriteResult{Hash: common.HexToHash("0x1")}, nil
+}
+
+func (p *recordingWalletPayments) Fund(_ context.Context, amount *big.Int, _ ...payments.WriteOption) (*sdktypes.WriteResult, error) {
+	return p.record("Fund", common.Address{}, amount)
+}
+
+func (p *recordingWalletPayments) DepositWithPermit(_ context.Context, token, _ common.Address, amount, _ *big.Int, _ ...payments.WriteOption) (*sdktypes.WriteResult, error) {
+	return p.record("DepositWithPermit", token, amount)
+}
+
+func (p *recordingWalletPayments) Withdraw(_ context.Context, token common.Address, amount *big.Int, _ ...payments.WriteOption) (*sdktypes.WriteResult, error) {
+	return p.record("Withdraw", token, amount)
+}
+
+func TestFundUSDFCDepositsWithoutGrantingApproval(t *testing.T) {
+	usdfc := common.HexToAddress("0x00000000000000000000000000000000000000fc")
+	pay := &recordingWalletPayments{}
+	operator := &walletOperator{payments: pay, usdfc: usdfc}
+
+	if _, err := operator.FundUSDFC(t.Context(), big.NewInt(42)); err != nil {
+		t.Fatalf("FundUSDFC: %v", err)
+	}
+	if len(pay.calls) != 1 || pay.calls[0] != "DepositWithPermit" || pay.token != usdfc || pay.amount.Int64() != 42 {
+		t.Fatalf("FundUSDFC calls = %v token=%s amount=%s, want one USDFC deposit of 42", pay.calls, pay.token, pay.amount)
+	}
+
+	if _, err := operator.ApproveFWSS(t.Context()); err != nil {
+		t.Fatalf("ApproveFWSS: %v", err)
+	}
+	if len(pay.calls) != 2 || pay.calls[1] != "Fund" || pay.amount.Sign() != 0 {
+		t.Fatalf("ApproveFWSS calls = %v amount=%s, want an approval-only Fund", pay.calls, pay.amount)
 	}
 }

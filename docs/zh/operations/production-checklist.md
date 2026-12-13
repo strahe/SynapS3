@@ -14,7 +14,7 @@ description: 承接生产流量前，检查网络暴露、数据、密钥、钱�
 | S3 API（`server.port`，默认 `:8080`） | 通过 TLS 提供服务，使用原生 TLS 或你自己的代理。走明文 HTTP 时，网络路径上的任何人都能读到上传的数据，并且可能替换它。只对需要的客户端开放。 |
 | 仪表盘和 Admin API（`admin.addr`，默认 `127.0.0.1:9090`） | 保持在回环地址。远程访问时使用 SSH 隧道、Docker 部署的 Admin HTTPS 选项，或带访问控制的 HTTPS 反向代理。不要绑定到公网接口。 |
 | `/metrics` | 需要 Admin 认证。从同一主机或私有网络抓取。 |
-| `/healthz` | 无需认证。`unhealthy` 响应会列出失败的检查项。 |
+| `/healthz` | 无需认证。`unhealthy` 和 `warning` 响应会列出问题所在，不含金额。 |
 
 Admin API 可以修改数据、S3 凭据和钱包资金。保持 `admin.auth.enabled = true`。位于反向代理之后时，只有代理会清除客户端发送的转发标头，才把代理地址填入 `admin.trusted_proxies`。
 
@@ -31,7 +31,7 @@ SynapS3 需要能出站访问 `filecoin.rpc_url` 和存储提供方的服务 URL
 
 - `SYNAPS3_FILECOIN_PRIVATE_KEY` 放在主机环境、`.env` 或密钥管理系统中。
 - Admin 密码存入密码管理器。丢失或泄露时，运行 `synaps3 admin-auth reset-password --config <path>` 并重启 SynapS3；所有浏览器会话也会随之退出登录。
-- 上传前为钱包准备资金：保留用于 gas 的 FIL，在 **Wallet** 页面或用 CLI 存入 USDFC 并批准 FWSS：
+- 上传前为钱包准备资金：保留用于 gas 的 FIL，在 **Wallet** 页面或用 CLI 存入 USDFC 并批准 FWSS（额度不设上限）：
 
   ```bash
   synaps3 wallet deposit 2 # 2 USDFC
@@ -60,6 +60,7 @@ synaps3 admin settings get
 
 - `/healthz` 的 `status` 字段，而不只是 HTTP 状态码；
 - `synaps3_cache_used_bytes` 相对 `cache.max_size_gb` 的比例；
+- `synaps3_payment_account_runway_seconds` 和 `synaps3_wallet_fil_balance`；
 - `synaps3_task_queue_depth`，以及 `synaps3 admin task stats` 中的失败任务数；
 - 仪表盘中存储提供方和数据集的健康状态。
 

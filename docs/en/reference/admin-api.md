@@ -240,12 +240,14 @@ curl -s -u admin "http://127.0.0.1:9090/api/v1/tasks/acknowledge/preview?type=st
 | `GET` | `/api/v1/wallet` | Wallet address, balances, payment account, and FWSS approval. |
 | `POST` | `/api/v1/wallet/fund` | Deposit USDFC into the payment account. Body: `client_request_id`, `amount`. |
 | `POST` | `/api/v1/wallet/withdraw` | Withdraw USDFC from the payment account. Body: `client_request_id`, `amount`. |
-| `POST` | `/api/v1/wallet/approve` | Approve FWSS. Body: `client_request_id` only. |
+| `POST` | `/api/v1/wallet/approve` | Give FWSS an unlimited allowance to spend from the payment account. Body: `client_request_id` only. |
 | `GET` | `/api/v1/wallet/operations` | Recent wallet operations. |
 | `GET` | `/api/v1/filecoin/readiness` | Filecoin readiness checks. |
 | `POST` | `/api/v1/filecoin/readiness/preflight` | Check Filecoin settings before saving them. |
 
 `amount` is a decimal string in USDFC base units. These endpoints send on-chain transactions that spend wallet funds.
+
+In the wallet response, `payment_account.withdrawable_funds` is the most that can be withdrawn while leaving 30 days of runway, or `null` when it is unknown. The dashboard's **Max** uses it. A larger withdrawal is still accepted.
 
 ### Settings and S3 Users
 
@@ -262,7 +264,7 @@ curl -s -u admin "http://127.0.0.1:9090/api/v1/tasks/acknowledge/preview?type=st
 
 `GET /api/v1/settings` also returns `runtime_filecoin_default_copies`, the default replica target the running process uses; `config.filecoin.default_copies` is the saved value for the next restart.
 
-`POST /api/v1/s3-users` accepts `role` (`user`, `userplus`, `admin`; default `userplus`) and an optional `name`. `PUT` accepts either field; `"name": ""` clears the name. Names are at most 128 characters, contain no control characters, and are unique (case-sensitive); a duplicate returns `409`. The create and rotate responses contain the secret key, which is not shown again.
+`POST /api/v1/s3-users` accepts `role` (`user`, `userplus`, `admin`; default `user`) and an optional `name`. `PUT` accepts either field; `"name": ""` clears the name. Names are at most 128 characters, contain no control characters, and are unique (case-sensitive); a duplicate returns `409`. The create and rotate responses contain the secret key, which is not shown again.
 
 ```bash
 curl -X POST http://127.0.0.1:9090/api/v1/s3-users \

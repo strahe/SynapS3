@@ -9,10 +9,10 @@ SynapS3 要求使用 path-style 寻址。示例使用 `http://localhost:8080`；
 
 ## 创建凭据
 
-在仪表盘的 **S3 users** 页面创建 S3 用户，或者使用 CLI：
+在仪表盘的 **S3 users** 页面创建 **User+** 角色的 S3 用户，或者使用 CLI：
 
 ```bash
-synaps3 admin s3-user create
+synaps3 admin s3-user create --role userplus
 synaps3 admin s3-user list
 ```
 
@@ -20,8 +20,8 @@ CLI 需要 Admin 密码，见 [Admin 命令](../reference/cli.md#admin-命令)�
 
 | 角色 | 仪表盘标签 | 权限 |
 | --- | --- | --- |
-| `userplus`（默认） | **User+** | 可以创建存储桶，并访问自己拥有的存储桶。 |
-| `user` | **User** | 可以访问自己拥有的存储桶，不能创建存储桶。 |
+| `user`（默认） | **User** | 可以访问自己拥有的存储桶，不能创建存储桶。 |
+| `userplus` | **User+** | 可以创建存储桶，直到拥有 `s3.max_buckets_per_user` 个；存储桶会动用钱包资金，且不能删除。可以访问自己拥有的存储桶。 |
 | `admin` | **Admin** | 可以访问所有存储桶，并管理 S3 API 操作。 |
 
 存储桶名称会写入 Filecoin 数据集元数据，在链上公开可见。不要在存储桶名称中包含敏感信息。
@@ -94,7 +94,8 @@ mc cat synaps3/demo/hello.txt
 
 | 现象 | 处理 |
 | --- | --- |
-| `AccessDenied` | 检查 access key 和 secret key。创建存储桶需要 `userplus` 或 `admin` 角色。 |
+| `AccessDenied` | 检查 access key 和 secret key。创建存储桶需要 `userplus` 或 `admin` 角色。存储桶不能设为 `public-read-write`。 |
+| `TooManyBuckets` | 该用户拥有的存储桶已达到 `s3.max_buckets_per_user` 的上限。调高上限，或在仪表盘替该用户创建存储桶。 |
 | 客户端使用 virtual-hosted 风格的存储桶 URL | 启用 path-style 寻址。 |
 | `503 SlowDown` | 查看错误消息，并参考 [S3 请求返回 SlowDown](../operations/troubleshooting.md#s3-请求返回-slowdown)。 |
 | 对象大小被拒绝 | 对象大小不超过 1,065,353,216 字节。 |

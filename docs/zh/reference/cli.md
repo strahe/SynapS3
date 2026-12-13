@@ -35,8 +35,8 @@ synaps3 wallet approve
 | --- | --- |
 | `generate` | `Address: <address>` 和 `Private key: <key>`。请在私密终端中运行。 |
 | `fund-testnet` | 领取 Calibration 测试 FIL 和 USDFC。成功时输出 `CalibnetUSDFC: <hash>` 和 `CalibnetFIL: <hash>`。 |
-| `deposit` | 向支付账户存入 USDFC。输出 `Transaction: <hash>` 和 `Status: confirmed`。 |
-| `approve` | 批准 FWSS 从支付账户扣款。输出 `Transaction: <hash>` 和 `Status: confirmed`，或 `FWSS approval: already approved`。 |
+| `deposit` | 向支付账户存入 USDFC，不会批准 FWSS。输出 `Transaction: <hash>` 和 `Status: confirmed`。 |
+| `approve` | 批准 FWSS 从支付账户扣款，额度不设上限。输出 `Transaction: <hash>` 和 `Status: confirmed`，或 `FWSS approval: already approved`。 |
 
 所有钱包命令都支持 `--json`。`deposit` 和 `approve` 最多等待 `--timeout`（默认 `5m`）获取交易回执；超时则输出 `Status: submitted`。广播报错时，有交易 hash 就会输出，并以错误状态退出；再次付款前，先到链上核对该交易。
 
@@ -93,7 +93,7 @@ synaps3 admin storage-confirmation list
 
 ### S3 用户
 
-- 角色有 `user`、`userplus`（默认）和 `admin`，见[创建凭据](../getting-started/s3-clients.md#创建凭据)。
+- 角色有 `user`（默认）、`userplus` 和 `admin`，见[创建凭据](../getting-started/s3-clients.md#创建凭据)。
 - `create` 和 `rotate-secret` 只输出一次 secret key。
 - 创建 `admin` 用户、授予 `admin` 角色和删除用户都需要 `--yes`。
 - 名称可选，且不能重复。`update <access-key> --name ''` 清除名称。
@@ -101,7 +101,7 @@ synaps3 admin storage-confirmation list
 ### 设置
 
 - `settings get` 输出全部设置；指定字段时只输出该字段。
-- `settings set` 保存 `field=value` 键值对。由环境变量设置的字段会被拒绝。调高 `server.max_connections` 或 `server.max_requests`、修改 `filecoin.network`、启用 `filecoin.allow_private_networks` 时需要 `--yes`。
+- `settings set` 保存 `field=value` 键值对。由环境变量设置的字段会被拒绝。调高 `server.max_connections`、`server.max_requests` 或 `s3.max_buckets_per_user`、修改 `filecoin.network`、启用 `filecoin.allow_private_networks` 时需要 `--yes`。
 - 保存的设置在重启后生效。
 
 ### 任务
