@@ -217,35 +217,63 @@ func configSourceExplicitlyProvided(cmd *cli.Command) bool {
 	return explicit
 }
 
-// loadConfigAndDB is the shared setup used by serve and migrate.
-// It loads config and opens the database but does NOT run full config validation,
+// loadConfigAndDB is the shared setup used by every command that opens the
+// database. It loads config, opens the database and makes this process the
+// only SynapS3 process using it, but does NOT run full config validation,
 // so that commands like "migrate" only need DB-related config (not S3 credentials etc.).
-func loadConfigAndDB(ctx context.Context, src config.Source) (*config.Config, *bun.DB, error) {
+// The returned context ends with cause db.ErrInstanceLockLost when another
+// SynapS3 process takes the database over, and the pool is then closed at once.
+// closeDB closes the pool, then lets other processes use the database.
+func loadConfigAndDB(ctx context.Context, src config.Source) (_ context.Context, _ *config.Config, _ *bun.DB, closeDB func(), _ error) {
 	cfg, err := config.LoadSource(src)
 	if err != nil {
-		return nil, nil, fmt.Errorf("loading config: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("loading config: %w", err)
 	}
 	errtext.Configure(cfg.Filecoin.RPCURL, cfg.Filecoin.PrivateKey, cfg.Admin.Auth.SessionSecret, cfg.Admin.Auth.PasswordHash)
 
 	database, err := db.New(cfg.Database)
 	if err != nil {
-		return nil, nil, fmt.Errorf("opening database: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("opening database: %w", err)
 	}
 
-	if err := db.Ping(ctx, database); err != nil {
+	lockCtx, release, err := db.LockInstance(ctx, cfg.Database)
+	if err != nil {
 		_ = database.Close()
-		return nil, nil, fmt.Errorf("pinging database: %w", err)
+		return nil, nil, nil, nil, err
+	}
+	context.AfterFunc(lockCtx, func() {
+		if errors.Is(context.Cause(lockCtx), db.ErrInstanceLockLost) {
+			_ = database.Close()
+		}
+	})
+	closeDB = func() {
+		_ = database.Close()
+		release()
 	}
 
-	return cfg, database, nil
+	if err := db.Ping(lockCtx, database); err != nil {
+		closeDB()
+		return nil, nil, nil, nil, fmt.Errorf("pinging database: %w", err)
+	}
+
+	return lockCtx, cfg, database, closeDB, nil
 }
 
-func runMigrate(ctx context.Context, src config.Source) error {
-	_, database, err := loadConfigAndDB(ctx, src)
+// reportLockLoss makes a command whose database another SynapS3 process took
+// over return db.ErrInstanceLockLost.
+func reportLockLoss(lockCtx context.Context, err *error) {
+	if errors.Is(context.Cause(lockCtx), db.ErrInstanceLockLost) && !errors.Is(*err, db.ErrInstanceLockLost) {
+		*err = errors.Join(db.ErrInstanceLockLost, *err)
+	}
+}
+
+func runMigrate(ctx context.Context, src config.Source) (retErr error) {
+	ctx, _, database, closeDB, err := loadConfigAndDB(ctx, src)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = database.Close() }()
+	defer closeDB()
+	defer reportLockLoss(ctx, &retErr)
 
 	slog.Info("running database migrations")
 	if err := db.RunMigrations(ctx, database); err != nil {
@@ -255,12 +283,13 @@ func runMigrate(ctx context.Context, src config.Source) error {
 	return nil
 }
 
-func runForceUnlock(ctx context.Context, src config.Source) error {
-	_, database, err := loadConfigAndDB(ctx, src)
+func runForceUnlock(ctx context.Context, src config.Source) (retErr error) {
+	ctx, _, database, closeDB, err := loadConfigAndDB(ctx, src)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = database.Close() }()
+	defer closeDB()
+	defer reportLockLoss(ctx, &retErr)
 
 	if err := db.ForceUnlockMigrations(ctx, database); err != nil {
 		return err
@@ -269,12 +298,13 @@ func runForceUnlock(ctx context.Context, src config.Source) error {
 	return nil
 }
 
-func runServe(ctx context.Context, src config.Source) error {
-	cfg, database, err := loadConfigAndDB(ctx, src)
+func runServe(ctx context.Context, src config.Source) (retErr error) {
+	ctx, cfg, database, closeDB, err := loadConfigAndDB(ctx, src)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = database.Close() }()
+	defer closeDB()
+	defer reportLockLoss(ctx, &retErr)
 
 	settingsSvc, err := admin.NewSettingsService(cfg, src)
 	if err != nil {

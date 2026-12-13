@@ -47,13 +47,14 @@ type Harness struct {
 	AdminURL string
 	s3Socket string
 
-	runtime    *app.Runtime
-	db         *bun.DB
-	dropSchema func(context.Context) error
-	tempDir    string
-	cancel     context.CancelFunc
-	done       chan struct{}
-	runErr     error
+	runtime     *app.Runtime
+	db          *bun.DB
+	releaseLock func()
+	dropSchema  func(context.Context) error
+	tempDir     string
+	cancel      context.CancelFunc
+	done        chan struct{}
+	runErr      error
 
 	cleanupOnce sync.Once
 	cleanupErr  error
@@ -179,16 +180,23 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	if err != nil {
 		return nil, fmt.Errorf("opening systemtest database: %w", err)
 	}
+	releaseLock := func() {}
 	cleanupDB := true
 	defer func() {
 		if cleanupDB {
 			_ = database.Close()
+			releaseLock()
 		}
 	}()
-	if err := db.Ping(ctx, database); err != nil {
+	lockCtx, release, err := db.LockInstance(ctx, cfg.Database)
+	if err != nil {
+		return nil, fmt.Errorf("locking systemtest database: %w", err)
+	}
+	releaseLock = release
+	if err := db.Ping(lockCtx, database); err != nil {
 		return nil, fmt.Errorf("pinging systemtest database: %w", err)
 	}
-	if err := db.RunMigrations(ctx, database); err != nil {
+	if err := db.RunMigrations(lockCtx, database); err != nil {
 		return nil, fmt.Errorf("migrating systemtest database: %w", err)
 	}
 
@@ -207,7 +215,7 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	if len(options) > 0 && options[0].Storage != nil {
 		storageClient = options[0].Storage
 	}
-	runtime, err := app.NewRuntime(ctx, app.RuntimeOptions{
+	runtime, err := app.NewRuntime(lockCtx, app.RuntimeOptions{
 		Config: cfg, Database: database, Settings: settings, Logger: logger,
 		DecorateTaskHandler: func(handler taskengine.Handler) taskengine.Handler {
 			definition := handler.Definition()
@@ -232,10 +240,10 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 		return nil, fmt.Errorf("creating systemtest S3 owner: %w", err)
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancel(lockCtx)
 	harness := &Harness{
 		AdminURL: "http://" + runtime.AdminAddr(), s3Socket: socketPath,
-		runtime: runtime, db: database, dropSchema: dropSchema, tempDir: tempDir, cancel: cancel, done: make(chan struct{}),
+		runtime: runtime, db: database, releaseLock: release, dropSchema: dropSchema, tempDir: tempDir, cancel: cancel, done: make(chan struct{}),
 	}
 	go func() {
 		harness.runErr = runtime.Run(runCtx)
@@ -348,6 +356,7 @@ func (h *Harness) Close(ctx context.Context) error {
 			socketErr = nil
 		}
 		dbErr := h.db.Close()
+		h.releaseLock()
 		h.cleanupErr = errors.Join(dbErr, h.dropSchema(ctx), socketErr, os.RemoveAll(h.tempDir))
 	})
 	return errors.Join(h.runErr, h.cleanupErr)
