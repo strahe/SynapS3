@@ -157,6 +157,13 @@ func TestCacheTakeoverReportsLossAndRebinds(t *testing.T) {
 	if again := readTakeoverState(t, database); !again.equal(after) {
 		t.Fatalf("state after a second rebind = %+v, want %+v", again, after)
 	}
+
+	if err := repos.DeploymentIdentity.ConfirmCacheBinding(ctx, cacheID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repos.DeploymentIdentity.BindOrVerify(ctx, repository.BindDeploymentIdentityInput{Payer: payer, ChainID: 314159, CacheMarker: cacheID}); err != nil {
+		t.Fatalf("starting with the empty directory after the takeover: %v", err)
+	}
 }
 
 type takeoverState struct {

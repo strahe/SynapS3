@@ -31,6 +31,7 @@ The most common cause is a missing wallet private key. Set `SYNAPS3_FILECOIN_PRI
 | `another SynapS3 process is using this database` | Stop the other process, including a running `synaps3 migrate` or `synaps3 cache takeover`, then start again. After a host or network failure, the database frees the other process's claim within about a minute on a direct connection; through a connection pooler, when the pooler closes that connection. |
 | `another SynapS3 process started using this database` | SynapS3 stopped because a second SynapS3 process took over the database. Keep one process per database: stop the other one before you start this one again. |
 | `the database is new but the cache directory already holds data` | `database.dsn` points at an empty database. Point it at the database this cache belongs to, or point `cache.dir` at an empty directory. |
+| `the cache directory is empty but has the identity file of another database` | Make sure that no other SynapS3 deployment uses this directory; a running deployment's cache can be empty. Then remove `.synaps3-cache-id` from it and start again, or point `cache.dir` at another empty directory. After an interrupted `synaps3 cache takeover --yes`, run the takeover again instead. |
 | `the cache directory belongs to another database` | Use the database and cache directory of the same deployment or recovery point. See [Cache Identity](../configuration/runtime-data.md#cache-identity). |
 | `the cache directory does not hold this database's cache` | Check that `cache.dir` points at the mounted cache volume. If the cached data is there but its identity file is missing, see [Cache Identity](../configuration/runtime-data.md#cache-identity). If the cache is lost, see [If the Cache Disk Is Lost](./backup-recovery.md#if-the-cache-disk-is-lost). |
 | `the cache directory's identity file is damaged` | If the cached data is intact, replace the file as described in [Cache Identity](../configuration/runtime-data.md#cache-identity). If the cache is lost, see [If the Cache Disk Is Lost](./backup-recovery.md#if-the-cache-disk-is-lost). |
@@ -113,7 +114,7 @@ After you review a failure, select **Acknowledge** or run `synaps3 admin task ac
 
 A `warning` status with `funds: payment runway is under 30 days` means the payment account runs out within 30 days at the current spend; `funds: payment runway has expired` means it already has. SynapS3 keeps serving. After the runway expires, new uploads wait in the cache and new buckets wait in preparation until the account is funded.
 
-Deposit USDFC on the **Wallet** page or with `synaps3 wallet deposit <amount>`. SynapS3 rechecks the runway every five minutes.
+Deposit USDFC on the **Wallet** page, or with `synaps3 wallet deposit <amount>` while SynapS3 is stopped. SynapS3 rechecks the runway every five minutes.
 
 ## Wallet Operations
 
@@ -127,7 +128,7 @@ Check the balances and FWSS approval on the **Wallet** page, or with:
 curl -u admin http://127.0.0.1:9090/api/v1/wallet
 ```
 
-On Calibration, claim test funds again, then deposit and approve:
+On Calibration, claim test funds again, then deposit and approve on the **Wallet** page, or with the CLI while SynapS3 is stopped:
 
 ```bash
 synaps3 wallet fund-testnet 0x...

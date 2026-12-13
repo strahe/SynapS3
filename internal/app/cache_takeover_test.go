@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/testutil"
@@ -119,35 +120,41 @@ func TestTakeOverCacheBindsTheNewDirectory(t *testing.T) {
 
 func TestTakeOverCacheCompletesAfterACrash(t *testing.T) {
 	identity := testutil.DefaultContextIdentity
+	start := func(ctx context.Context, database *bun.DB, dir string) error {
+		return bindCacheDirectory(ctx, repository.NewRepositories(database).DeploymentIdentity, dir, identity.Payer.Hex(), int64(identity.ChainID))
+	}
+	takeOverAgain := func(ctx context.Context, database *bun.DB, dir string) error {
+		_, err := TakeOverCache(ctx, CacheTakeoverOptions{
+			Database: database, CacheDir: dir,
+			Confirm: func(*repository.CacheLossReport) (bool, error) { return true, nil },
+		})
+		return err
+	}
 	tests := []struct {
-		name   string
-		finish func(ctx context.Context, database *bun.DB, dir string) error
+		name            string
+		oldIdentityFile bool
+		finish          func(ctx context.Context, database *bun.DB, dir string) error
 	}{
-		{
-			name: "takeover again",
-			finish: func(ctx context.Context, database *bun.DB, dir string) error {
-				_, err := TakeOverCache(ctx, CacheTakeoverOptions{
-					Database: database, CacheDir: dir,
-					Confirm: func(*repository.CacheLossReport) (bool, error) { return true, nil },
-				})
-				return err
-			},
-		},
-		{
-			name: "start",
-			finish: func(ctx context.Context, database *bun.DB, dir string) error {
-				return bindCacheDirectory(ctx, repository.NewRepositories(database).DeploymentIdentity, dir, identity.Payer.Hex(), int64(identity.ChainID))
-			},
-		},
+		{name: "takeover again", finish: takeOverAgain},
+		{name: "start", finish: start},
+		{name: "old identity file left, start refused, takeover again", oldIdentityFile: true, finish: takeOverAgain},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			database := testutil.NewTestDB(t)
-			bindDatabaseWithCachedContent(t, database)
+			oldCacheID := bindDatabaseWithCachedContent(t, database)
 			if err := repository.NewRepositories(database).CacheTakeover.Rebind(t.Context(), uuid.NewString()); err != nil {
 				t.Fatal(err)
 			}
 			dir := filepath.Join(t.TempDir(), "cache")
+			if tt.oldIdentityFile {
+				if err := cache.WriteIdentity(dir, oldCacheID); err != nil {
+					t.Fatal(err)
+				}
+				if err := start(t.Context(), database, dir); !errors.Is(err, repository.ErrCacheClaimed) {
+					t.Fatalf("start = %v, want %v", err, repository.ErrCacheClaimed)
+				}
+			}
 
 			if err := tt.finish(t.Context(), database, dir); err != nil {
 				t.Fatal(err)

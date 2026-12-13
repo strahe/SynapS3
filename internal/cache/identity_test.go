@@ -188,6 +188,54 @@ func TestWriteIdentityCreatesRootAndReplacesFile(t *testing.T) {
 	}
 }
 
+var rootCreators = []struct {
+	name   string
+	create func(root string) error
+}{
+	{name: "identity", create: func(root string) error { return WriteIdentity(root, testCacheID) }},
+	{name: "filesystem", create: func(root string) error {
+		_, err := NewFilesystem(root, 0)
+		return err
+	}},
+}
+
+func TestCreatingRootSyncsEveryNewLevelIntoItsParent(t *testing.T) {
+	for _, creator := range rootCreators {
+		t.Run(creator.name, func(t *testing.T) {
+			base := t.TempDir()
+			upper := filepath.Join(base, "data")
+			middle := filepath.Join(upper, "synaps3")
+			root := filepath.Join(middle, "cache")
+			synced := recordDirectorySyncs(t)
+
+			if err := creator.create(root); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := synced(), []string{base, upper, middle, root}; !slices.Equal(got, want) {
+				t.Fatalf("directories synced = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestCreatingRootFailsWhenANewLevelCannotBeSynced(t *testing.T) {
+	for _, creator := range rootCreators {
+		t.Run(creator.name, func(t *testing.T) {
+			base := t.TempDir()
+			upper := filepath.Join(base, "data")
+			root := filepath.Join(upper, "synaps3", "cache")
+			syncErr := failDirectorySyncOf(t, base)
+
+			if err := creator.create(root); !errors.Is(err, syncErr) {
+				t.Fatalf("creating the root err = %v, want %v", err, syncErr)
+			}
+			if _, err := os.Stat(upper); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("unsynced directory %s remains: %v", upper, err)
+			}
+		})
+	}
+}
+
 func TestIdentityFileIsNotCacheContent(t *testing.T) {
 	root := t.TempDir()
 	if err := WriteIdentity(root, testCacheID); err != nil {

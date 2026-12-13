@@ -3,6 +3,8 @@ package repository
 // cacheBindingFacts describe the database and the cache directory at startup.
 // NewDatabase holds while no business records exist, with or without an
 // identity row. Bound and CacheID describe the identity row when HasIdentity.
+// RecordsCachedContent holds while the database records cached content,
+// including a part of a multipart upload in progress.
 type cacheBindingFacts struct {
 	HasIdentity          bool
 	NewDatabase          bool
@@ -23,7 +25,7 @@ const (
 )
 
 // decideCacheBinding decides whether the cache directory may be used with the
-// database. Every error leaves both unchanged.
+// database.
 func decideCacheBinding(f cacheBindingFacts) (cacheBindingAction, error) {
 	if !f.HasIdentity {
 		switch {
@@ -31,6 +33,8 @@ func decideCacheBinding(f cacheBindingFacts) (cacheBindingAction, error) {
 			return 0, ErrDeploymentIdentityMissing
 		case f.DirHasContent:
 			return 0, ErrCacheNotEmpty
+		case f.DirMarker != "":
+			return 0, ErrCacheClaimed
 		default:
 			return cacheBindingCreatePending, nil
 		}
@@ -57,6 +61,8 @@ func decideCacheBinding(f cacheBindingFacts) (cacheBindingAction, error) {
 		return 0, ErrCacheNotEmpty
 	case f.DirHasContent && f.DirMarker != "":
 		return 0, ErrCacheMismatch
+	case f.DirMarker != "":
+		return 0, ErrCacheClaimed
 	default:
 		return cacheBindingLeavePending, nil
 	}

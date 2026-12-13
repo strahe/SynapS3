@@ -133,19 +133,24 @@ func TestDeploymentIdentityCacheBindingRefusalsChangeNothing(t *testing.T) {
 		state         identityState
 		records       bool
 		cachedContent bool
+		uploadPart    model.MultipartStatus
 		ownMarker     bool
 		marker        string
 		content       bool
 		wantErr       error
 	}{
 		{name: "new database, directory with content", content: true, wantErr: repository.ErrCacheNotEmpty},
+		{name: "new database, empty directory with another marker", marker: otherCacheID, wantErr: repository.ErrCacheClaimed},
 		{name: "records without identity", records: true, content: true, wantErr: repository.ErrDeploymentIdentityMissing},
 		{name: "pending, still new, directory with content", state: pendingIdentity, content: true, wantErr: repository.ErrCacheNotEmpty},
 		{name: "pending, directory with content and another marker", state: pendingIdentity, records: true, marker: otherCacheID, content: true, wantErr: repository.ErrCacheMismatch},
 		{name: "pending, empty directory, cached content recorded", state: pendingIdentity, cachedContent: true, wantErr: repository.ErrCacheMissing},
+		{name: "pending, empty directory, part of an initiated upload recorded", state: pendingIdentity, uploadPart: model.MultipartStatusInitiated, wantErr: repository.ErrCacheMissing},
+		{name: "pending, empty directory with another marker", state: pendingIdentity, records: true, marker: otherCacheID, wantErr: repository.ErrCacheClaimed},
 		{name: "bound, no marker", state: boundIdentity, records: true, content: true, wantErr: repository.ErrCacheMissing},
 		{name: "bound, another marker", state: boundIdentity, records: true, marker: otherCacheID, content: true, wantErr: repository.ErrCacheMismatch},
 		{name: "bound, own marker, empty directory, cached content recorded", state: boundIdentity, cachedContent: true, ownMarker: true, wantErr: repository.ErrCacheMissing},
+		{name: "bound, own marker, empty directory, part of a completing upload recorded", state: boundIdentity, uploadPart: model.MultipartStatusCompleting, ownMarker: true, wantErr: repository.ErrCacheMissing},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,6 +183,9 @@ func TestDeploymentIdentityCacheBindingRefusalsChangeNothing(t *testing.T) {
 				if _, err := database.NewInsert().Model(cached).Exec(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tt.uploadPart != "" {
+				seedMultipartUpload(t, repos, seedBucket(t, database, "upload-part").ID, tt.uploadPart, 1)
 			}
 			if tt.marker != "" {
 				input.CacheMarker = tt.marker
@@ -219,15 +227,64 @@ func TestDeploymentIdentityCacheBindingIgnoresEvictedCacheRecords(t *testing.T) 
 	}
 }
 
+func TestDeploymentIdentityCacheBindingIgnoresUploadsWithoutCachedParts(t *testing.T) {
+	tests := []struct {
+		name   string
+		status model.MultipartStatus
+		parts  int
+	}{
+		{name: "aborted upload with parts left", status: model.MultipartStatusAborted, parts: 1},
+		{name: "completed upload with its parts", status: model.MultipartStatusCompleted, parts: 1},
+		{name: "initiated upload without parts", status: model.MultipartStatusInitiated},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			database := testDB(t)
+			repos := repository.NewRepositories(database)
+			input := repository.BindDeploymentIdentityInput{Payer: "0x00000000000000000000000000000000000000a1", ChainID: 314159}
+			identity, err := repos.DeploymentIdentity.BindOrVerify(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repos.DeploymentIdentity.ConfirmCacheBinding(t.Context(), identity.CacheID); err != nil {
+				t.Fatal(err)
+			}
+			seedMultipartUpload(t, repos, seedBucket(t, database, "uploads").ID, tt.status, tt.parts)
+			before := readIdentityRow(t, database)
+
+			input.CacheMarker = identity.CacheID
+			got, err := repos.DeploymentIdentity.BindOrVerify(t.Context(), input)
+			if err != nil || got.CacheID != identity.CacheID || got.CacheBoundAt == nil {
+				t.Fatalf("BindOrVerify = %#v, %v; want the bound identity", got, err)
+			}
+			if after := readIdentityRow(t, database); !after.equal(before) {
+				t.Fatalf("identity = %+v, want %+v", after, before)
+			}
+		})
+	}
+}
+
+func seedMultipartUpload(t *testing.T, repos *repository.Repositories, bucketID int64, status model.MultipartStatus, parts int) {
+	t.Helper()
+	if err := repos.Multiparts.Create(t.Context(), &model.MultipartUpload{UploadID: "upload", BucketID: bucketID, Key: "upload", Status: status}); err != nil {
+		t.Fatal(err)
+	}
+	for number := 1; number <= parts; number++ {
+		if err := repos.Multiparts.CreatePart(t.Context(), &model.MultipartPart{UploadID: "upload", PartNumber: number, Size: 5, ETag: "etag"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDeploymentIdentityCacheBindingConfirmsOnce(t *testing.T) {
 	database := testDB(t)
 	repos := repository.NewRepositories(database)
-	input := repository.BindDeploymentIdentityInput{Payer: "0x00000000000000000000000000000000000000a1", ChainID: 314159, CacheMarker: otherCacheID}
+	input := repository.BindDeploymentIdentityInput{Payer: "0x00000000000000000000000000000000000000a1", ChainID: 314159}
 	pending, err := repos.DeploymentIdentity.BindOrVerify(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !canonicalCacheID.MatchString(pending.CacheID) || pending.CacheID == otherCacheID || pending.CacheBoundAt != nil {
+	if !canonicalCacheID.MatchString(pending.CacheID) || pending.CacheBoundAt != nil {
 		t.Fatalf("new identity = %#v", pending)
 	}
 	if row := readIdentityRow(t, database); row.count != 1 || row.cacheID != pending.CacheID || row.boundAt != nil {

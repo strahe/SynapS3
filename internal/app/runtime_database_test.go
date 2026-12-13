@@ -102,27 +102,44 @@ func TestRuntimeRefusesUnboundCacheDirectory(t *testing.T) {
 		".multipart/u/1":       "part",
 		"bucket/.quarantine/7": "quarantined",
 	}
+	onlyIdentityFile := map[string]string{".synaps3-cache-id": otherCacheID + "\n"}
+	type databaseState int
+	const (
+		emptyDatabase databaseState = iota
+		pendingDatabase
+		boundDatabase
+	)
 	tests := []struct {
-		name    string
-		bound   bool
-		files   map[string]string
-		wantErr error
+		name     string
+		database databaseState
+		files    map[string]string
+		wantErr  error
 	}{
-		{name: "empty database, populated directory", files: populated, wantErr: repository.ErrCacheNotEmpty},
+		{name: "empty database, populated directory", database: emptyDatabase, files: populated, wantErr: repository.ErrCacheNotEmpty},
+		{name: "empty database, directory with only another database's identity file", database: emptyDatabase, files: onlyIdentityFile, wantErr: repository.ErrCacheClaimed},
+		{name: "pending database, directory with only another database's identity file", database: pendingDatabase, files: onlyIdentityFile, wantErr: repository.ErrCacheClaimed},
 		{
-			name:    "bound database, directory of another database",
-			bound:   true,
-			files:   map[string]string{".synaps3-cache-id": otherCacheID + "\n", "bucket/.contents/1": "content", ".multipart/u/1": "part"},
-			wantErr: repository.ErrCacheMismatch,
+			name:     "bound database, directory of another database",
+			database: boundDatabase,
+			files:    map[string]string{".synaps3-cache-id": otherCacheID + "\n", "bucket/.contents/1": "content", ".multipart/u/1": "part"},
+			wantErr:  repository.ErrCacheMismatch,
 		},
-		{name: "bound database, emptied directory", bound: true, wantErr: repository.ErrCacheMissing},
+		{name: "bound database, emptied directory", database: boundDatabase, wantErr: repository.ErrCacheMissing},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			database := testutil.NewTestDB(t)
-			if tt.bound {
-				identity := testutil.DefaultContextIdentity
-				if err := bindCacheDirectory(t.Context(), repository.NewRepositories(database).DeploymentIdentity,
+			identities := repository.NewRepositories(database).DeploymentIdentity
+			identity := testutil.DefaultContextIdentity
+			switch tt.database {
+			case pendingDatabase:
+				if _, err := identities.BindOrVerify(t.Context(), repository.BindDeploymentIdentityInput{
+					Payer: identity.Payer.Hex(), ChainID: int64(identity.ChainID),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case boundDatabase:
+				if err := bindCacheDirectory(t.Context(), identities,
 					filepath.Join(t.TempDir(), "original"), identity.Payer.Hex(), int64(identity.ChainID)); err != nil {
 					t.Fatal(err)
 				}
@@ -141,6 +158,11 @@ func TestRuntimeRefusesUnboundCacheDirectory(t *testing.T) {
 			}
 			if after := cacheDirSizes(t, cacheDir); !maps.Equal(beforeFiles, after) {
 				t.Fatalf("cache directory after refusal = %v, want %v", after, beforeFiles)
+			}
+			if want, ok := tt.files[".synaps3-cache-id"]; ok {
+				if after, err := os.ReadFile(filepath.Join(cacheDir, ".synaps3-cache-id")); err != nil || string(after) != want {
+					t.Fatalf("identity file after refusal = %q, %v; want %q", after, err, want)
+				}
 			}
 			if after := deploymentIdentityRows(t, database); !slices.EqualFunc(beforeRows, after, sameDeploymentIdentity) {
 				t.Fatalf("deployment identity after refusal = %+v, want %+v", after, beforeRows)

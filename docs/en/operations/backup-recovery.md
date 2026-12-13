@@ -33,7 +33,7 @@ When the cache directory is lost and the database is intact, startup reports `th
 
 1. Stop SynapS3.
 2. Point `cache.dir` at an empty directory, or remove everything in the cache directory, including hidden files.
-3. Run `synaps3 cache takeover` with the same configuration as SynapS3. It lists what the takeover loses and changes no data.
+3. Run `synaps3 cache takeover` with the same configuration as SynapS3. It applies pending database migrations and lists what the takeover loses, without taking over the directory.
 4. Read the list, then run `synaps3 cache takeover --yes`. A takeover cannot be undone.
 5. Start SynapS3 and [verify it](#verify-after-a-restart).
 
@@ -46,7 +46,7 @@ The takeover loses the data of objects that existed only in the cache, and cance
 When the database is lost and the cache directory is intact:
 
 1. Stop SynapS3 and keep S3 traffic off.
-2. Restore the most recent database backup into an empty database.
+2. Verify the most recent database backup, then restore it into an empty database.
 3. Start SynapS3 with the existing configuration and cache directory, then [verify it](#verify-after-a-restart).
 
 Docker commands are in [Restore a Lost Database](../getting-started/docker.md#restore-a-lost-database).

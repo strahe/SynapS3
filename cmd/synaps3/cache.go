@@ -71,7 +71,7 @@ func runCacheTakeover(ctx context.Context, src config.Source, w io.Writer, confi
 		return writeAdminJSON(w, newCacheTakeoverOutput(cfg.Cache.Dir, report, applied))
 	}
 	if !applied {
-		_, err = fmt.Fprintln(w, "No data was changed. A takeover cannot be undone, so check that cache.dir is the directory you want to use, then run this command again with --yes.")
+		_, err = fmt.Fprintln(w, "The cache was not taken over. A takeover cannot be undone, so check that cache.dir is the directory you want to use, then run this command again with --yes.")
 		return err
 	}
 	_, err = fmt.Fprintf(w, "The database now uses %s as its cache directory. Start SynapS3.\n", cfg.Cache.Dir)

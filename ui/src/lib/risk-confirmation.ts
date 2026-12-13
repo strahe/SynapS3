@@ -124,7 +124,13 @@ export function collectSettingsRiskChanges(
     'Changes the default Filecoin replica target for buckets without their own replica policy.'
   )
 
-  addChanged('cache.dir', initial.cache.dir, next.cache.dir, 'medium', 'Changes where cached object data is stored.')
+  addChanged(
+    'cache.dir',
+    initial.cache.dir,
+    next.cache.dir,
+    'medium',
+    'Changes where cached object data is stored. Before restarting, move the current directory there with everything in it, including hidden files; otherwise SynapS3 will not start.'
+  )
   if (next.cache.max_size_gb < initial.cache.max_size_gb) {
     addChanged(
       'cache.max_size_gb',

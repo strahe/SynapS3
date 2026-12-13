@@ -14,6 +14,8 @@ import (
 // ErrNoCacheToTakeOver reports a database with no recorded cache directory.
 var ErrNoCacheToTakeOver = errors.New("this database has no recorded cache directory, so there is nothing to take over")
 
+var multipartInProgressStatuses = []model.MultipartStatus{model.MultipartStatusInitiated, model.MultipartStatusCompleting}
+
 // CacheLossReport lists what replacing a lost cache directory loses.
 type CacheLossReport struct {
 	Payer    string
@@ -93,10 +95,10 @@ func (r *BunCacheTakeoverRepo) LossReport(ctx context.Context) (*CacheLossReport
 		FROM multipart_uploads AS open_upload
 		JOIN buckets AS upload_bucket ON upload_bucket.id = open_upload.bucket_id
 		LEFT JOIN multipart_parts AS upload_part ON upload_part.upload_id = open_upload.upload_id
-		WHERE open_upload.status IN (?, ?)
+		WHERE open_upload.status IN (?)
 		GROUP BY upload_bucket.id, open_upload.upload_id
 		ORDER BY upload_bucket.name, open_upload.key, open_upload.upload_id`,
-		model.MultipartStatusInitiated, model.MultipartStatusCompleting).Scan(ctx, &report.Uploads)
+		bun.List(multipartInProgressStatuses)).Scan(ctx, &report.Uploads)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("listing multipart uploads in progress: %w", err)
 	}
@@ -129,11 +131,11 @@ func (r *BunCacheTakeoverRepo) Rebind(ctx context.Context, cacheID string) error
 		}
 		if _, err := db.NewRaw(`WITH aborted AS (
 				UPDATE multipart_uploads SET status = ?, updated_at = ?
-				WHERE status IN (?, ?)
+				WHERE status IN (?)
 				RETURNING upload_id
 			)
 			DELETE FROM multipart_parts WHERE upload_id IN (SELECT upload_id FROM aborted)`,
-			model.MultipartStatusAborted, now, model.MultipartStatusInitiated, model.MultipartStatusCompleting).Exec(ctx); err != nil {
+			model.MultipartStatusAborted, now, bun.List(multipartInProgressStatuses)).Exec(ctx); err != nil {
 			return fmt.Errorf("aborting multipart uploads: %w", err)
 		}
 		return nil

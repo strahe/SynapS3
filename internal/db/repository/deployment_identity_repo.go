@@ -19,6 +19,7 @@ var (
 	ErrDeploymentIdentityMismatch = errors.New("database belongs to another Filecoin wallet or network")
 	ErrCacheNotEmpty              = errors.New("the database is new but the cache directory already holds data; point database.dsn at the database this cache belongs to, or point cache.dir at an empty directory")
 	ErrCacheMismatch              = errors.New("the cache directory belongs to another database; use the database and cache directory of the same deployment or backup")
+	ErrCacheClaimed               = errors.New("the cache directory is empty but has the identity file of another database; if no other SynapS3 deployment uses this directory, remove the file .synaps3-cache-id from it and start SynapS3 again")
 	ErrCacheMissing               = errors.New("the cache directory does not hold this database's cache; check that cache.dir points at the mounted cache volume, and only if the cache is lost, stop SynapS3 and run `synaps3 cache takeover`, which cannot be undone")
 )
 
@@ -92,7 +93,12 @@ func bindOrVerifyDeploymentIdentity(ctx context.Context, db bun.IDB, input BindD
 			facts.CacheID = identity.CacheID
 		}
 		if err := db.NewRaw(`SELECT `+newDatabaseSQL+`,
-			EXISTS (SELECT 1 FROM object_cache WHERE in_cache)`).
+			EXISTS (SELECT 1 FROM object_cache WHERE in_cache)
+			OR EXISTS (
+				SELECT 1 FROM multipart_uploads AS open_upload
+				JOIN multipart_parts AS upload_part ON upload_part.upload_id = open_upload.upload_id
+				WHERE open_upload.status IN (?)
+			)`, bun.List(multipartInProgressStatuses)).
 			Scan(ctx, &facts.NewDatabase, &facts.RecordsCachedContent); err != nil {
 			return nil, fmt.Errorf("reading database records: %w", err)
 		}

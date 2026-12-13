@@ -115,14 +115,8 @@ func WriteIdentity(dir, id string) error {
 	if err != nil {
 		return err
 	}
-	_, statErr := os.Stat(root)
-	if err := ensurePrivateDir(root); err != nil {
+	if err := ensureRootDir(root); err != nil {
 		return err
-	}
-	if errors.Is(statErr, fs.ErrNotExist) {
-		if err := syncDir(filepath.Dir(root)); err != nil {
-			return fmt.Errorf("syncing the parent of %s: %w", root, err)
-		}
 	}
 	file, err := os.CreateTemp(root, ".synaps3-*.tmp")
 	if err != nil {

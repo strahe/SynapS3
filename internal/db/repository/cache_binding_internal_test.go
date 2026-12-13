@@ -23,10 +23,11 @@ func TestDecideCacheBinding(t *testing.T) {
 		wantErr error
 	}{
 		{name: "new database, missing or empty directory", facts: cacheBindingFacts{NewDatabase: true}, want: cacheBindingCreatePending},
-		{name: "new database, empty directory with a stale marker", facts: cacheBindingFacts{NewDatabase: true, DirMarker: other}, want: cacheBindingCreatePending},
+		{name: "new database, empty directory with another marker", facts: cacheBindingFacts{NewDatabase: true, DirMarker: other}, wantErr: ErrCacheClaimed},
 		{name: "new database, directory with content", facts: cacheBindingFacts{NewDatabase: true, DirHasContent: true}, wantErr: ErrCacheNotEmpty},
 		{name: "new database, marked directory with content", facts: cacheBindingFacts{NewDatabase: true, DirHasContent: true, DirMarker: other}, wantErr: ErrCacheNotEmpty},
 		{name: "records without identity", facts: cacheBindingFacts{}, wantErr: ErrDeploymentIdentityMissing},
+		{name: "records without identity, empty directory with another marker", facts: cacheBindingFacts{DirMarker: other}, wantErr: ErrDeploymentIdentityMissing},
 		{name: "records without identity, directory with content", facts: cacheBindingFacts{DirHasContent: true, DirMarker: other}, wantErr: ErrDeploymentIdentityMissing},
 
 		{name: "pending, own marker", facts: pending(cacheBindingFacts{DirMarker: own, DirHasContent: true}), want: cacheBindingConfirm},
@@ -42,7 +43,8 @@ func TestDecideCacheBinding(t *testing.T) {
 		{name: "pending, empty directory with another marker, cached content recorded", facts: pending(cacheBindingFacts{RecordsCachedContent: true, DirMarker: other}), wantErr: ErrCacheMissing},
 		{name: "pending, empty directory", facts: pending(cacheBindingFacts{}), want: cacheBindingLeavePending},
 		{name: "pending, still new, empty directory", facts: pending(cacheBindingFacts{NewDatabase: true}), want: cacheBindingLeavePending},
-		{name: "pending, empty directory with another marker", facts: pending(cacheBindingFacts{DirMarker: other}), want: cacheBindingLeavePending},
+		{name: "pending, empty directory with another marker", facts: pending(cacheBindingFacts{DirMarker: other}), wantErr: ErrCacheClaimed},
+		{name: "pending, still new, empty directory with another marker", facts: pending(cacheBindingFacts{NewDatabase: true, DirMarker: other}), wantErr: ErrCacheClaimed},
 
 		{name: "bound, own marker", facts: bound(cacheBindingFacts{DirMarker: own, DirHasContent: true, RecordsCachedContent: true}), want: cacheBindingProceed},
 		{name: "bound, own marker, empty directory", facts: bound(cacheBindingFacts{DirMarker: own}), want: cacheBindingProceed},

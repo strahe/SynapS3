@@ -66,6 +66,9 @@ func adminAuthCommand() *cli.Command {
 						return err
 					}
 					if err := saveAdminAuthSettings(src.Path, cfg, presence); err != nil {
+						if _, replaced := errors.AsType[*config.DirSyncError](err); replaced {
+							return fmt.Errorf("the config now uses the new Admin password, which is in %s, but the config change could not be confirmed as saved to disk: %w", passwordPath, err)
+						}
 						if restoreErr := restoreAdminInitialPasswordFile(passwordPath, backup); restoreErr != nil {
 							return fmt.Errorf("saving config: %w; restoring admin initial password file: %v", err, restoreErr)
 						}

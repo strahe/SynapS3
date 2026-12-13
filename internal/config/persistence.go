@@ -455,9 +455,17 @@ var (
 	syncDir  = fsyncDir
 )
 
+// DirSyncError reports a file that was renamed into place while syncing its
+// directory failed, so the new file may not survive a power loss.
+type DirSyncError struct{ Err error }
+
+func (e *DirSyncError) Error() string { return e.Err.Error() }
+
+func (e *DirSyncError) Unwrap() error { return e.Err }
+
 // replaceFile atomically replaces path with data, syncing the file before the
 // rename and its directory after. tempPattern names the temporary file as in
-// os.CreateTemp.
+// os.CreateTemp. A failed directory sync returns a *DirSyncError.
 func replaceFile(path, tempPattern string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, tempPattern)
@@ -490,7 +498,7 @@ func replaceFile(path, tempPattern string, data []byte, mode os.FileMode) error 
 	}
 	renamed = true
 	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("syncing directory %s: %w", dir, err)
+		return &DirSyncError{Err: fmt.Errorf("syncing directory %s: %w", dir, err)}
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -541,6 +542,37 @@ func TestSettingsPUTPersistsNonSecretFieldsAndReturnsRestartRequired(t *testing.
 	}
 	if loaded.Logging.S3Access.Enabled || loaded.Logging.S3Access.Level != "debug" {
 		t.Fatalf("saved logging.s3_access = %#v, want disabled debug", loaded.Logging.S3Access)
+	}
+}
+
+func TestSettingsUpdateShowsSavedValuesWhenConfigDirectorySyncFails(t *testing.T) {
+	cfg := validSettingsConfig(t)
+	source := config.Source{Path: filepath.Join(t.TempDir(), "config.toml")}
+	if err := config.Save(source.Path, cfg); err != nil {
+		t.Fatalf("Save initial config: %v", err)
+	}
+	source.Exists = true
+	svc, err := NewSettingsService(cfg, source)
+	if err != nil {
+		t.Fatalf("NewSettingsService: %v", err)
+	}
+	syncErr := errors.New("forced directory sync failure")
+	origSave := saveSettings
+	saveSettings = func(path string, cfg *config.Config, presence config.PersistedFieldPresence) error {
+		if err := origSave(path, cfg, presence); err != nil {
+			return err
+		}
+		return &config.DirSyncError{Err: syncErr}
+	}
+	t.Cleanup(func() { saveSettings = origSave })
+
+	port := ":8088"
+	if _, _, err := svc.Update(settingsUpdateRequest{Server: &settingsServerUpdate{Port: &port}}, true); !errors.Is(err, syncErr) {
+		t.Fatalf("Update error = %v, want %v", err, syncErr)
+	}
+	snapshot := svc.Snapshot(true)
+	if snapshot.Config.Server.Port != port || !snapshot.RestartRequired {
+		t.Fatalf("snapshot server.port = %q, restart required = %t, want %q and true", snapshot.Config.Server.Port, snapshot.RestartRequired, port)
 	}
 }
 

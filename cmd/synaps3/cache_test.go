@@ -29,7 +29,7 @@ func TestCacheTakeoverAppliesOnlyWithYes(t *testing.T) {
 	before := readCacheTakeoverState(t, database)
 
 	report := runCacheCommand(t, src, "cache", "takeover")
-	for _, want := range []string{"lost.bin", "parts.bin", "No data was changed"} {
+	for _, want := range []string{"lost.bin", "parts.bin", "The cache was not taken over"} {
 		if !strings.Contains(report, want) {
 			t.Fatalf("output without --yes does not mention %q:\n%s", want, report)
 		}

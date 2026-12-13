@@ -25,7 +25,22 @@ Docker 部署中，这些文件位于 `synaps3-data` 卷的 `/var/lib/synaps3/`�
 
 标识文件把缓存目录和它的数据库绑定在一起。缓存目录属于另一个数据库，或缺少该数据库的缓存数据时，SynapS3 拒绝启动，见[启动失败](../operations/troubleshooting.md#启动失败)。归档或移动缓存目录时要保留这个文件。缓存数据完好但文件丢失或损坏时，从原目录，或从最近一次缓存接管之后打包的缓存归档中复制该文件，再启动 SynapS3。
 
-在缓存目录有这个文件之前，或最近一次缓存接管之前备份的数据库，不能与该目录一起恢复：SynapS3 拒绝启动，只有配合空的缓存目录，通过[缓存接管](../operations/backup-recovery.md#缓存磁盘丢失时)才会接受这份备份。文件一出现就要备份数据库，每次缓存接管之后也要备份。
+没有副本时，从数据库重建该文件，不要接管缓存，否则只存在于缓存中的数据会被丢弃。停止 SynapS3，确认该目录就是本部署的缓存，然后以运行 SynapS3 的账户执行下面的命令；`SYNAPS3_DATABASE_DSN` 设为 `database.dsn` 的值，`cache.dir` 不是 `~/.synaps3/cache` 时替换该路径：
+
+```bash
+cache_id=$(psql "$SYNAPS3_DATABASE_DSN" --tuples-only --no-align --command='SELECT cache_id FROM deployment_identity') &&
+  test -n "$cache_id" &&
+  printf '%s\n' "$cache_id" > ~/.synaps3/cache/.synaps3-cache-id
+```
+
+然后启动 SynapS3。Docker 命令见[重建缓存标识文件](../getting-started/docker.md#重建缓存标识文件)。
+
+数据库备份早于缓存目录的标识文件时，启动会拒绝并报告 `the cache directory belongs to another database`：
+
+- 备份取自最近一次缓存接管之前时，把 `cache.dir` 指向空目录，再执行[缓存接管](../operations/backup-recovery.md#缓存磁盘丢失时)。
+- 备份取自缓存目录有这个文件之前时，从本部署的缓存目录中删除该文件，再启动 SynapS3。SynapS3 会把该目录绑定到恢复的数据库，并按[数据库丢失时](../operations/backup-recovery.md#数据库丢失时)所述处理缓存。改用空的缓存目录时，SynapS3 直接启动；启动报告 `the cache directory does not hold this database's cache` 时，需要执行缓存接管。
+
+文件一出现就要备份数据库，每次缓存接管之后也要备份。
 
 ## 备份
 

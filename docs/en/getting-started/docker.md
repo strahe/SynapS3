@@ -136,7 +136,11 @@ make docker-down
 
 Passwords are never rotated automatically. To change the application password, change it for the `synaps3` role in PostgreSQL, update `POSTGRES_APP_PASSWORD` in `.env`, then run `make docker-up`. To change the PostgreSQL port, edit `POSTGRES_PORT` in `.env` and run `make docker-up`.
 
-PostgreSQL creates the database and the `synaps3` role only when its volume is empty. If that first start fails, read `make docker-logs DOCKER_SERVICE=postgres`, fix the cause, remove the `synaps3-postgres-data` volume, and run `make docker-up` again. Remove the volume only after a first start that failed before any data existed: when `synaps3-data` holds cached data, SynapS3 refuses to start on an empty database.
+PostgreSQL creates the database and the `synaps3` role only when its volume is empty. If that first start fails, read `make docker-logs DOCKER_SERVICE=postgres`, fix the cause, remove the `synaps3-postgres-data` volume, and run `make docker-up` again. Remove the volume only after a first start that failed before any data existed: when `synaps3-data` holds cached data, SynapS3 refuses to start on an empty database. If SynapS3 started before, also remove the cache directory's identity file, or the next start is refused:
+
+```bash
+docker run --rm -v synaps3-data:/data alpine:3 rm -f /data/cache/.synaps3-cache-id
+```
 
 ## HTTPS Troubleshooting
 
@@ -243,18 +247,52 @@ Follow [If the Cache Disk Is Lost](../operations/backup-recovery.md#if-the-cache
    make docker-verify
    ```
 
+## Recreate the Cache Identity File
+
+Follow [Cache Identity](../configuration/runtime-data.md#cache-identity) with these commands:
+
+1. Stop SynapS3 and leave PostgreSQL running:
+
+   ```bash
+   docker compose stop synaps3
+   ```
+
+2. Write the database's cache ID to the identity file:
+
+   ```bash
+   cache_id=$(docker compose exec -T postgres psql --username=synaps3 --dbname=synaps3 --tuples-only --no-align --command='SELECT cache_id FROM deployment_identity') &&
+     test -n "$cache_id" &&
+     docker run --rm -e CACHE_ID="$cache_id" -v synaps3-data:/data alpine:3 \
+       sh -c 'printf "%s\n" "$CACHE_ID" > /data/cache/.synaps3-cache-id'
+   ```
+
+3. Start and verify:
+
+   ```bash
+   make docker-up
+   make docker-verify
+   ```
+
 ## Restore a Lost Database
 
 Follow [If the Database Is Lost](../operations/backup-recovery.md#if-the-database-is-lost) with these commands. They keep the `synaps3-data` volume.
 
-1. Stop the deployment and remove what is left of the database volume:
+1. Read the dump through to check it:
+
+   ```bash
+   docker run --rm -i postgres:18 pg_restore --file=/dev/null < synaps3-db.dump
+   ```
+
+   If the command fails, keep the database volume and use another dump.
+
+2. Stop the deployment and remove what is left of the database volume:
 
    ```bash
    docker compose down
    docker volume rm synaps3-postgres-data
    ```
 
-2. Restore the most recent database dump, then start and verify:
+3. Restore the most recent database dump, then start and verify:
 
    ```bash
    docker compose up -d --wait postgres &&

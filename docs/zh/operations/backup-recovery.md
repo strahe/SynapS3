@@ -33,7 +33,7 @@ synaps3 admin task stats
 
 1. 停止 SynapS3。
 2. 把 `cache.dir` 指向一个空目录，或删除缓存目录中的全部内容，包括隐藏文件。
-3. 用与 SynapS3 相同的配置运行 `synaps3 cache takeover`。它列出接管会丢失的内容，不修改任何数据。
+3. 用与 SynapS3 相同的配置运行 `synaps3 cache takeover`。它执行待处理的数据库迁移，列出接管会丢失的内容，但不接管该目录。
 4. 读完列表，再运行 `synaps3 cache takeover --yes`。接管不能撤销。
 5. 启动 SynapS3 并[验证](#重启后验证)。
 
@@ -46,7 +46,7 @@ Docker 命令见[替换丢失的缓存](../getting-started/docker.md#替换丢�
 数据库丢失而缓存目录完好时：
 
 1. 停止 SynapS3，并保持 S3 流量关闭。
-2. 把最近一次数据库备份恢复到空数据库。
+2. 验证最近一次数据库备份，再把它恢复到空数据库。
 3. 用现有配置和缓存目录启动 SynapS3，然后[验证](#重启后验证)。
 
 Docker 命令见[恢复丢失的数据库](../getting-started/docker.md#恢复丢失的数据库)。

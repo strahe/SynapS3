@@ -33,9 +33,8 @@ type gateShard struct {
 }
 
 // Gate serializes cache opens and commits with physical deletion for the same
-// content cache key. Deletion takes a key only when nothing holds it and never
-// waits. Idle entries are removed as soon as their last user exits. A caller
-// holding both takes the upload permit before the content permit.
+// content cache key. Idle entries are removed as soon as their last user exits.
+// A caller holding both takes the upload permit before the content permit.
 type Gate struct {
 	shards [gateShardCount]gateShard
 }

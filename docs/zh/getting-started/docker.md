@@ -136,7 +136,11 @@ make docker-down
 
 密码不会自动轮换。要修改应用密码，先在 PostgreSQL 中修改 `synaps3` 角色的密码，再更新 `.env` 中的 `POSTGRES_APP_PASSWORD`，然后运行 `make docker-up`。要修改 PostgreSQL 端口，编辑 `.env` 中的 `POSTGRES_PORT` 并运行 `make docker-up`。
 
-PostgreSQL 只在数据卷为空时创建数据库和 `synaps3` 角色。如果首次启动失败，查看 `make docker-logs DOCKER_SERVICE=postgres`，修复原因后删除 `synaps3-postgres-data` 卷，再运行 `make docker-up`。只有首次启动在写入任何数据之前就失败时才能删除该卷：`synaps3-data` 中有缓存数据时，SynapS3 拒绝在空数据库上启动。
+PostgreSQL 只在数据卷为空时创建数据库和 `synaps3` 角色。如果首次启动失败，查看 `make docker-logs DOCKER_SERVICE=postgres`，修复原因后删除 `synaps3-postgres-data` 卷，再运行 `make docker-up`。只有首次启动在写入任何数据之前就失败时才能删除该卷：`synaps3-data` 中有缓存数据时，SynapS3 拒绝在空数据库上启动。如果 SynapS3 已经启动过，还要删除缓存目录的标识文件，否则下次启动会被拒绝：
+
+```bash
+docker run --rm -v synaps3-data:/data alpine:3 rm -f /data/cache/.synaps3-cache-id
+```
 
 ## HTTPS 故障排查
 
@@ -243,18 +247,52 @@ docker compose up -d --wait postgres &&
    make docker-verify
    ```
 
+## 重建缓存标识文件
+
+按[缓存标识](../configuration/runtime-data.md#缓存标识)操作，使用下面的命令：
+
+1. 停止 SynapS3，保持 PostgreSQL 运行：
+
+   ```bash
+   docker compose stop synaps3
+   ```
+
+2. 把数据库中的缓存 ID 写入标识文件：
+
+   ```bash
+   cache_id=$(docker compose exec -T postgres psql --username=synaps3 --dbname=synaps3 --tuples-only --no-align --command='SELECT cache_id FROM deployment_identity') &&
+     test -n "$cache_id" &&
+     docker run --rm -e CACHE_ID="$cache_id" -v synaps3-data:/data alpine:3 \
+       sh -c 'printf "%s\n" "$CACHE_ID" > /data/cache/.synaps3-cache-id'
+   ```
+
+3. 启动并验证：
+
+   ```bash
+   make docker-up
+   make docker-verify
+   ```
+
 ## 恢复丢失的数据库
 
 按[数据库丢失时](../operations/backup-recovery.md#数据库丢失时)操作，使用下面的命令。这些命令保留 `synaps3-data` 卷。
 
-1. 停止部署，并删除残留的数据库卷：
+1. 完整读取一遍转储，检查它是否可用：
+
+   ```bash
+   docker run --rm -i postgres:18 pg_restore --file=/dev/null < synaps3-db.dump
+   ```
+
+   命令失败时，保留数据库卷，改用另一份转储。
+
+2. 停止部署，并删除残留的数据库卷：
 
    ```bash
    docker compose down
    docker volume rm synaps3-postgres-data
    ```
 
-2. 恢复最近一次数据库转储，然后启动并验证：
+3. 恢复最近一次数据库转储，然后启动并验证：
 
    ```bash
    docker compose up -d --wait postgres &&

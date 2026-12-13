@@ -617,8 +617,12 @@ func testReplaceSyncOrder(t *testing.T, setup func(*testing.T) (path, tempGlob s
 			if wantErr == nil {
 				wantErr = tt.dirErr
 			}
-			if err := write(); !errors.Is(err, wantErr) {
+			err := write()
+			if !errors.Is(err, wantErr) {
 				t.Fatalf("write error = %v, want %v", err, wantErr)
+			}
+			if _, replaced := errors.AsType[*DirSyncError](err); replaced != (tt.dirErr != nil) {
+				t.Fatalf("write error %v reports the file replaced = %t", err, replaced)
 			}
 			current := string(mustReadFile(t, path))
 			want := []syncStep{{target: "file", contents: previous}}

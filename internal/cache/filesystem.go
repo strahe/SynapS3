@@ -129,7 +129,7 @@ func NewFilesystem(dir string, maxBytes int64) (*Filesystem, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving cache root %s: %w", dir, err)
 	}
-	if err := ensurePrivateDir(absRoot); err != nil {
+	if err := ensureRootDir(absRoot); err != nil {
 		return nil, fmt.Errorf("creating cache root %s: %w", absRoot, err)
 	}
 	if err := syncDir(absRoot); err != nil {
@@ -237,8 +237,8 @@ func checkPrivateDir(path string) error {
 	return nil
 }
 
-// ensureDir creates the missing levels of dir below the cache root, syncing
-// each new level into its parent before the next, and keeps dir private.
+// ensureDir creates the missing levels of dir below the cache root as
+// createDirs does and keeps dir private.
 func (f *Filesystem) ensureDir(dir string) error {
 	f.dirMu.RLock()
 	err := checkPrivateDir(dir)
@@ -256,7 +256,43 @@ func (f *Filesystem) ensureDir(dir string) error {
 
 	f.dirMu.Lock()
 	defer f.dirMu.Unlock()
-	parent := f.root
+	if err := createDirs(f.root, rel); err != nil {
+		return err
+	}
+	return checkPrivateDir(dir)
+}
+
+// ensureRootDir creates the missing levels of the absolute path root as
+// createDirs does and keeps root private.
+func ensureRootDir(root string) error {
+	existing := root
+	for {
+		_, err := os.Stat(existing)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(existing)
+		if !errors.Is(err, fs.ErrNotExist) || parent == existing {
+			return err
+		}
+		existing = parent
+	}
+	if existing != root {
+		rel, err := filepath.Rel(existing, root)
+		if err != nil {
+			return err
+		}
+		if err := createDirs(existing, rel); err != nil {
+			return err
+		}
+	}
+	return checkPrivateDir(root)
+}
+
+// createDirs creates the missing levels of rel below the directory parent one
+// at a time and syncs each new level into its parent before the next. A new
+// level whose parent cannot be synced is removed again.
+func createDirs(parent, rel string) error {
 	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		path := filepath.Join(parent, name)
 		if err := os.Mkdir(path, privateDirMode); err != nil {
@@ -264,15 +300,15 @@ func (f *Filesystem) ensureDir(dir string) error {
 				return err
 			}
 		} else if err := syncDir(parent); err != nil {
-			syncErr := fmt.Errorf("syncing cache directory %s: %w", parent, err)
+			syncErr := fmt.Errorf("syncing directory %s: %w", parent, err)
 			if rmErr := os.Remove(path); rmErr != nil {
-				return errors.Join(syncErr, fmt.Errorf("removing unsynced cache directory %s: %w", path, rmErr))
+				return errors.Join(syncErr, fmt.Errorf("removing unsynced directory %s: %w", path, rmErr))
 			}
 			return syncErr
 		}
 		parent = path
 	}
-	return checkPrivateDir(dir)
+	return nil
 }
 
 // RootDir returns the absolute path of the cache root directory.

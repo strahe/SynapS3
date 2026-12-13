@@ -25,7 +25,22 @@ Keep `config.toml`, `admin-initial-password`, `.env`, and backups readable only 
 
 The identity file ties the cache directory to its database. SynapS3 refuses to start with a cache directory that belongs to another database, or one that is missing the database's cached data; see [Startup Fails](../operations/troubleshooting.md#startup-fails). Keep the file when you archive or move the directory. If the cached data is intact but the file is missing or damaged, copy the file from the original directory or from a cache archive taken after the last cache takeover, then start SynapS3 again.
 
-A database backup taken before the cache directory had this file, or before the last cache takeover, cannot be restored with that directory: SynapS3 refuses to start, and accepts the backup only with an empty cache directory, through a [cache takeover](../operations/backup-recovery.md#if-the-cache-disk-is-lost). Back up the database as soon as the file exists, and after every cache takeover.
+If no copy exists, recreate the file from the database instead of taking over the cache, which would discard the data that exists only in the cache. Stop SynapS3, confirm that the directory is this deployment's cache, then run this as the account that runs SynapS3, with `SYNAPS3_DATABASE_DSN` set to `database.dsn` and `~/.synaps3/cache` replaced by `cache.dir` if it differs:
+
+```bash
+cache_id=$(psql "$SYNAPS3_DATABASE_DSN" --tuples-only --no-align --command='SELECT cache_id FROM deployment_identity') &&
+  test -n "$cache_id" &&
+  printf '%s\n' "$cache_id" > ~/.synaps3/cache/.synaps3-cache-id
+```
+
+Then start SynapS3. Docker commands are in [Recreate the Cache Identity File](../getting-started/docker.md#recreate-the-cache-identity-file).
+
+Startup refuses a database backup that is older than the cache directory's identity file with `the cache directory belongs to another database`:
+
+- For a backup taken before the last cache takeover, point `cache.dir` at an empty directory and run a [cache takeover](../operations/backup-recovery.md#if-the-cache-disk-is-lost).
+- For a backup taken before the cache directory had this file, remove the file from this deployment's cache directory and start SynapS3. SynapS3 ties the directory to the restored database and treats the cache as described in [If the Database Is Lost](../operations/backup-recovery.md#if-the-database-is-lost). With an empty cache directory instead, SynapS3 starts directly, or needs a cache takeover when startup reports `the cache directory does not hold this database's cache`.
+
+Back up the database as soon as the file exists, and after every cache takeover.
 
 ## Back Up
 
