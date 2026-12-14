@@ -72,6 +72,7 @@ type ProvenanceResponse struct {
 	Status          string           `json:"status"`
 	RequestedCopies int              `json:"requested_copies"`
 	SuccessCopies   int              `json:"success_copies"`
+	PieceCID        string           `json:"piece_cid"`
 	Copies          []ProvenanceCopy `json:"copies"`
 }
 

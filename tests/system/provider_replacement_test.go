@@ -52,8 +52,13 @@ type bucketReplacementView struct {
 // A whole approved replacement, driven only through the public Admin and S3
 // surfaces: confirm, migrate, retire, with reads working throughout.
 func TestSystemProviderReplacement(t *testing.T) {
+	t.Run("bucket not encrypted", func(t *testing.T) { testSystemProviderReplacement(t, false) })
+	t.Run("encrypted bucket", func(t *testing.T) { testSystemProviderReplacement(t, true) })
+}
+
+func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{})
+	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{EncryptNewBuckets: encrypted})
 	if err != nil {
 		t.Fatalf("NewHarness: %v", err)
 	}
@@ -276,4 +281,16 @@ func TestSystemProviderReplacement(t *testing.T) {
 		t.Fatalf("PutObject after replacement: %v", err)
 	}
 	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, newKey, newContent, newChecksum)
+
+	// Every data set, the successor's included, names the bucket's key exactly
+	// when the bucket is encrypted.
+	metadata := harness.Filecoin().DataSetMetadata()
+	if len(metadata) != len(final.DataSets) {
+		t.Fatalf("providers hold %d data sets, want %d", len(metadata), len(final.DataSets))
+	}
+	for id, items := range metadata {
+		if named := items["foc/gkid"] != "" && items["foc/kc"] != ""; named != encrypted {
+			t.Fatalf("data set %s metadata = %v, want the bucket's key: %t", id, items, encrypted)
+		}
+	}
 }

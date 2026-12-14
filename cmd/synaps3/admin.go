@@ -921,6 +921,7 @@ type adminSettingsTLSConfig struct {
 type adminSettingsS3Config struct {
 	Region            string `json:"region"`
 	MaxBucketsPerUser int    `json:"max_buckets_per_user"`
+	EncryptNewBuckets bool   `json:"encrypt_new_buckets"`
 }
 
 type adminSettingsFilecoinConfig struct {
@@ -1059,6 +1060,7 @@ var adminEditableSettings = map[string]adminSettingSpec{
 	"server.tls.key_file":                        {path: []string{"server", "tls", "key_file"}, kind: adminSettingString},
 	"s3.region":                                  {path: []string{"s3", "region"}, kind: adminSettingString},
 	"s3.max_buckets_per_user":                    {path: []string{"s3", "max_buckets_per_user"}, kind: adminSettingInt},
+	"s3.encrypt_new_buckets":                     {path: []string{"s3", "encrypt_new_buckets"}, kind: adminSettingBool},
 	"filecoin.network":                           {path: []string{"filecoin", "network"}, kind: adminSettingString},
 	"filecoin.rpc_url":                           {path: []string{"filecoin", "rpc_url"}, kind: adminSettingString},
 	"filecoin.with_cdn":                          {path: []string{"filecoin", "with_cdn"}, kind: adminSettingBool},
@@ -1175,6 +1177,9 @@ func reviewRequiredSettingsChanges(current adminSettingsResponse, values map[str
 	}
 	if value, ok := values["s3.max_buckets_per_user"].(int); ok && value > current.Config.S3.MaxBucketsPerUser {
 		fields = append(fields, "s3.max_buckets_per_user")
+	}
+	if value, ok := values["s3.encrypt_new_buckets"].(bool); ok && !value && current.Config.S3.EncryptNewBuckets {
+		fields = append(fields, "s3.encrypt_new_buckets")
 	}
 	if value, ok := values["filecoin.network"].(string); ok &&
 		!strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(current.Config.Filecoin.Network)) {
@@ -1454,6 +1459,7 @@ func writeAdminSettingsSummary(w io.Writer, settings adminSettingsResponse) erro
 			rows: []adminOutputRow{
 				{Name: "s3.region", Value: settings.Config.S3.Region},
 				{Name: "s3.max_buckets_per_user", Value: strconv.Itoa(settings.Config.S3.MaxBucketsPerUser)},
+				{Name: "s3.encrypt_new_buckets", Value: formatAdminYesNo(settings.Config.S3.EncryptNewBuckets)},
 			},
 		},
 		{

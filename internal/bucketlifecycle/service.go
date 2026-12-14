@@ -9,6 +9,7 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/providerselect"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/versity/versitygw/auth"
@@ -22,8 +23,10 @@ type Service struct {
 	// defaultCopies is the configured replica target a bucket materialises when
 	// the caller does not name one. A bucket's policy is stored, not inherited,
 	// so later config changes leave existing buckets alone.
-	defaultCopies int
-	logger        *slog.Logger
+	defaultCopies     int
+	crypt             *objectcrypt.Service
+	encryptNewBuckets bool
+	logger            *slog.Logger
 }
 
 var (
@@ -44,6 +47,9 @@ type CreateOptions struct {
 	// OwnerBucketLimit caps the buckets a userplus owner may hold, counting the
 	// one being created. Zero means no cap.
 	OwnerBucketLimit int
+	// Encrypted chooses whether the bucket is encrypted. Nil takes the
+	// configured default.
+	Encrypted *bool
 }
 
 type DeleteOptions struct {
@@ -52,6 +58,16 @@ type DeleteOptions struct {
 
 func (s *Service) SetTaskService(service *taskengine.Service) {
 	s.tasks = service
+}
+
+// SetObjectCrypt sets the service that creates the keys of encrypted buckets.
+func (s *Service) SetObjectCrypt(crypt *objectcrypt.Service) {
+	s.crypt = crypt
+}
+
+// SetEncryptNewBuckets sets the default of CreateOptions.Encrypted.
+func (s *Service) SetEncryptNewBuckets(encrypt bool) {
+	s.encryptNewBuckets = encrypt
 }
 
 func New(repos *repository.Repositories, c cache.Cache, defaultCopies int, logger *slog.Logger) *Service {
@@ -106,6 +122,20 @@ func (s *Service) CreateWithOptions(ctx context.Context, options CreateOptions) 
 		DefaultCopies:             defaultCopies,
 		MinimumDurableCopies:      minimumDurableCopies,
 		Status:                    model.BucketStatusProvisioning,
+	}
+	encrypted := s.encryptNewBuckets
+	if options.Encrypted != nil {
+		encrypted = *options.Encrypted
+	}
+	if encrypted {
+		if s.crypt == nil {
+			return nil, errors.New("bucket lifecycle requires an object encryption service")
+		}
+		key, err := s.crypt.NewBucketKey()
+		if err != nil {
+			return nil, fmt.Errorf("creating bucket %q: %w", options.Name, err)
+		}
+		bucket.EncryptionGroupKeyID, bucket.EncryptionCommitment = &key.GroupKeyID, &key.Commitment
 	}
 
 	if err := s.repos.WithTx(ctx, func(txRepos *repository.Repositories) error {

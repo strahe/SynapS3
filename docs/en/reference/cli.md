@@ -104,7 +104,7 @@ synaps3 admin storage-confirmation list
 ### Settings
 
 - `settings get` prints all settings, or one field when you name it.
-- `settings set` saves `field=value` pairs. It refuses fields set by environment variables. Raising `server.max_connections`, `server.max_requests`, or `s3.max_buckets_per_user`, changing `filecoin.network`, and enabling `filecoin.allow_private_networks` require `--yes`.
+- `settings set` saves `field=value` pairs. It refuses fields set by environment variables. Raising `server.max_connections`, `server.max_requests`, or `s3.max_buckets_per_user`, changing `filecoin.network`, enabling `filecoin.allow_private_networks`, and turning off `s3.encrypt_new_buckets` require `--yes`.
 - Saved settings apply after a restart.
 
 ### Tasks

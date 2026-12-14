@@ -22,6 +22,7 @@ SynapS3 需要能出站访问 `filecoin.rpc_url` 和存储提供方的服务 URL
 
 ## 数据与备份
 
+- 创建存储桶之前决定哪些要加密。未加密存储桶中的对象任何人都能下载，存储桶也不能转换。见[数据可见性](../concepts/data-visibility.md)。
 - 把 SynapS3 数据目录（`~/.synaps3` 或 `/var/lib/synaps3`）和 PostgreSQL 放在持久存储上，并监控两者的剩余空间。
 - 数据库及其备份中有明文的 S3 secret key。按照 S3 凭据的标准限制访问。
 - 按[备份](../configuration/runtime-data.md#备份)选定数据库和缓存的备份方式，并演练一次恢复。
@@ -30,7 +31,7 @@ SynapS3 需要能出站访问 `filecoin.rpc_url` 和存储提供方的服务 URL
 
 ## 密钥与钱包
 
-- `SYNAPS3_FILECOIN_PRIVATE_KEY` 放在主机环境、`.env` 或密钥管理系统中。
+- `SYNAPS3_FILECOIN_PRIVATE_KEY` 放在主机环境、`.env` 或密钥管理系统中，并做好备份。它也用于解密加密存储桶：没有它就无法读取其中的对象，拿到它的人也能读取这些对象。
 - Admin 密码存入密码管理器。丢失或泄露时，运行 `synaps3 admin-auth reset-password --config <path>` 并重启 SynapS3；所有浏览器会话也会随之退出登录。
 - 上传前为钱包准备资金：保留用于 gas 的 FIL，存入 USDFC 并批准 FWSS（额度不设上限）。SynapS3 运行期间用 **Wallet** 页面，否则用 CLI：
 
@@ -52,6 +53,7 @@ synaps3 admin settings get
 | `admin.auth.enabled` | `true`。 |
 | `filecoin.network`、`filecoin.rpc_url` | 目标网络；每个网络使用单独的数据库。 |
 | `filecoin.allow_private_networks` | `false`，除非信任私有网络中的存储提供方。 |
+| `s3.encrypt_new_buckets` | `true`，除非 S3 客户端创建的存储桶可以公开。 |
 | `cache.max_size_gb` | 足够容纳尚未存到 Filecoin 的上传积压。 |
 | `logging.format` | 接入日志采集时用 `json`。内置默认值是 `text`；Docker 部署设为 `json`。 |
 

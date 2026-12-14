@@ -176,6 +176,7 @@ export function useCreateBucket() {
       defaultCopies: number | null
       minimumDurableCopies: number | null
       providerSelectionStrategy: ProviderSelectionStrategy
+      encrypted: boolean | undefined
     }) =>
       api.createBucket({
         name: payload.name,
@@ -183,6 +184,7 @@ export function useCreateBucket() {
         default_copies: payload.defaultCopies,
         minimum_durable_copies: payload.minimumDurableCopies,
         provider_selection_strategy: payload.providerSelectionStrategy,
+        encrypted: payload.encrypted,
       }),
     onSuccess: (bucket) => {
       qc.invalidateQueries({ queryKey: ['buckets'] })

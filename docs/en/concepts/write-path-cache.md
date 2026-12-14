@@ -11,7 +11,7 @@ SynapS3 returns success for an S3 write only after the object data is stored in 
 
 - A write that uses the cache reserves cache capacity for its declared size before SynapS3 reads the body. If the cache cannot hold it, the write fails with `503 SlowDown` and nothing is stored.
 - The response carries an S3-compatible ETag; multipart uploads return the S3 multipart ETag.
-- Writing bytes that the bucket already holds creates a new version without another Filecoin upload.
+- Writing bytes that the bucket already holds creates a new version without another Filecoin upload, unless the bucket is [encrypted](./data-visibility.md#encrypted-buckets).
 - Multipart parts stay in the local cache until the upload is completed or aborted. Completing an upload needs free cache capacity for the assembled object in addition to its parts.
 - An object smaller than 127 bytes does not use the cache, so it is accepted even when the cache is full. Parts of a multipart upload use the cache whatever the size of the completed object.
 

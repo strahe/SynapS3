@@ -51,6 +51,10 @@ func (s *StagedObject) CommitAs(bucket, key string) error { return s.commitAs(bu
 // Safe to call multiple times and after Commit (no-op if already committed).
 func (s *StagedObject) Rollback() error { return s.rollback() }
 
+// StoredForm turns an object into the bytes the cache stores for it. size is
+// the length of object, and maxStored the most bytes stored yields.
+type StoredForm func(object io.Reader, size int64) (stored io.ReadCloser, maxStored int64, err error)
+
 // CapacitySnapshot uses the same committed and reserved bytes as write admission.
 type CapacitySnapshot struct {
 	UsedBytes     int64
@@ -116,11 +120,12 @@ type Cache interface {
 
 	// AssemblePartsStaged concatenates the specified parts in order into a
 	// staged file next to bucket/key, plus the ordered list of individual part
-	// MD5 hex digests. The caller names the final destination through Commit or
-	// CommitAs once the assembled checksum has resolved a content row. The part
-	// files are NOT deleted; call DeleteUpload. Capacity for the assembled size
-	// is held before assembly starts.
-	AssemblePartsStaged(ctx context.Context, bucket, key, uploadID string, partNumbers []int) (*StagedObject, []string, error)
+	// MD5 hex digests. With a form, the staged file holds the stored form of
+	// the concatenated parts. The caller names the final destination through
+	// Commit or CommitAs once the staged checksum has resolved a content row.
+	// The part files are NOT deleted; call DeleteUpload. Capacity for the
+	// staged size is held before assembly starts.
+	AssemblePartsStaged(ctx context.Context, bucket, key, uploadID string, partNumbers []int, form StoredForm) (*StagedObject, []string, error)
 
 	// DeleteUpload removes all part files for the given upload ID.
 	DeleteUpload(ctx context.Context, uploadID string) error

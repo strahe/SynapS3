@@ -822,6 +822,16 @@ test('object upload rejects a file above the size limit before XHR', async () =>
       }),
       /EntityTooLarge/
     )
+    const bucketLimit = maxFOCUploadSize - 1_048_576
+    const aboveBucketLimit = new File(['x'], 'above-bucket-limit.bin')
+    Object.defineProperty(aboveBucketLimit, 'size', { value: bucketLimit + 1 })
+    const aboveBucketLimitUpload = api.uploadBucketObject('bucket-a', {
+      key: 'above-bucket-limit.bin',
+      file: aboveBucketLimit,
+      maxObjectSize: bucketLimit,
+    })
+    assert.equal(FakeXMLHttpRequest.instances.length, 0)
+    await assert.rejects(aboveBucketLimitUpload, new RegExp(`no more than ${bucketLimit} bytes`))
 
     assert.equal(validateFOCUploadSize(0), null)
     assert.equal(FakeXMLHttpRequest.instances.length, 0)

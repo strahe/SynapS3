@@ -160,7 +160,7 @@ func writeCacheLossReport(w io.Writer, cacheDir string, report *repository.Cache
 		if err := tw.Flush(); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintln(w, "These versions stay listed and show as unavailable. Uploading the same content to the same bucket again restores a version, and a normal delete hides it. They cannot be permanently deleted while their upload work is pending."); err != nil {
+		if _, err := fmt.Fprintln(w, "These versions stay listed and show as unavailable. Uploading the same content to the same bucket again restores a version unless the bucket is encrypted; a normal delete hides it. They cannot be permanently deleted while their upload work is pending."); err != nil {
 			return err
 		}
 		if parked > 0 {

@@ -40,10 +40,15 @@ class CompatibilityReportTest(unittest.TestCase):
             )
 
     @staticmethod
-    def write_results(path, root, children, changed=None, package="pass", elapsed=None, root_action="pass"):
+    def write_results(
+        path, root, children, changed=None, package="pass", elapsed=None, root_action="pass", encrypted_action="pass",
+    ):
         changed = changed or {}
         events = [{"Action": changed.get(child, "pass"), "Test": f"{root}/{child}"} for child in children]
-        events += [{"Action": root_action, "Test": root}, {"Action": package}]
+        events += [{"Action": root_action, "Test": root}]
+        if encrypted_action:
+            events += [{"Action": encrypted_action, "Test": root + report.ENCRYPTED_SUFFIX}]
+        events += [{"Action": package}]
         for event in events:
             test = event.get("Test")
             if elapsed is not None and test:
@@ -168,6 +173,21 @@ class CompatibilityReportTest(unittest.TestCase):
                 self.assertIn("Operation suite", issues)
                 if duplicate:
                     self.assertIn("⚠️ Invalid", issues)
+
+    def test_encrypted_suites_must_run_and_pass(self):
+        for json_path, root, check in (
+            (self.matrix_json, report.MATRIX_ROOT, "Operation suite, encrypted buckets"),
+            (self.clients_json, report.CLIENT_ROOT, "Client suite, encrypted buckets"),
+        ):
+            children = ["GetObject"] if root == report.MATRIX_ROOT else list(report.CLIENTS)
+            for action, finding in (("fail", "❌ Failed"), (None, "⚪ Missing")):
+                with self.subTest(root=root, action=action):
+                    self.write_results(json_path, root, children, encrypted_action=action)
+                    summary, errors = self.run_report()
+                    self.assertTrue(errors)
+                    issues = summary.split("## Issues\n", 1)[1].split("## S3 operations\n", 1)[0]
+                    self.assertIn(f"| {check} | {finding} |", issues)
+            self.write_results(json_path, root, children)
 
     def test_unavailable_matrix_has_no_zero_denominator(self):
         for unreadable in (False, True):

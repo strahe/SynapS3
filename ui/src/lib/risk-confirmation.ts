@@ -92,6 +92,15 @@ export function collectSettingsRiskChanges(
       'Lets each User+ S3 user create more buckets, which spend wallet funds.'
     )
   }
+  if (initial.s3.encrypt_new_buckets && !next.s3.encrypt_new_buckets) {
+    addChanged(
+      's3.encrypt_new_buckets',
+      true,
+      false,
+      'medium',
+      'Buckets that S3 clients create will not be encrypted and cannot be encrypted later.'
+    )
+  }
 
   addChanged(
     'filecoin.network',

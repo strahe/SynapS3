@@ -24,6 +24,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectdeletion"
 	"github.com/strahe/synaps3/internal/objectkey"
+	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/providerbenchmark"
@@ -56,6 +57,8 @@ type bucketListItem struct {
 	DefaultCopies             int                                `json:"default_copies"`
 	MinimumDurableCopies      int                                `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy            `json:"provider_selection_strategy"`
+	Encrypted                 bool                               `json:"encrypted"`
+	MaxObjectSize             int64                              `json:"max_object_size"`
 	Status                    string                             `json:"status"`
 	SetupMessage              string                             `json:"setup_message,omitempty"`
 	ObjectCount               int64                              `json:"object_count"`
@@ -70,6 +73,7 @@ type bucketCreateRequest struct {
 	DefaultCopies             *int                    `json:"default_copies"`
 	MinimumDurableCopies      *int                    `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy `json:"provider_selection_strategy"`
+	Encrypted                 *bool                   `json:"encrypted"`
 }
 
 type bucketMutationResponse struct {
@@ -79,6 +83,8 @@ type bucketMutationResponse struct {
 	DefaultCopies             int                     `json:"default_copies"`
 	MinimumDurableCopies      int                     `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy `json:"provider_selection_strategy"`
+	Encrypted                 bool                    `json:"encrypted"`
+	MaxObjectSize             int64                   `json:"max_object_size"`
 	Status                    string                  `json:"status"`
 }
 
@@ -89,6 +95,8 @@ type bucketDetailResponse struct {
 	DefaultCopies             int                                `json:"default_copies"`
 	MinimumDurableCopies      int                                `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy            `json:"provider_selection_strategy"`
+	Encrypted                 bool                               `json:"encrypted"`
+	MaxObjectSize             int64                              `json:"max_object_size"`
 	Status                    string                             `json:"status"`
 	SetupMessage              string                             `json:"setup_message,omitempty"`
 	ObjectCount               int64                              `json:"object_count"`
@@ -226,6 +234,8 @@ func (s *Server) handleAPIListBuckets(w http.ResponseWriter, r *http.Request) {
 			DefaultCopies:             b.DefaultCopies,
 			MinimumDurableCopies:      b.MinimumDurableCopies,
 			ProviderSelectionStrategy: b.ProviderSelectionStrategy,
+			Encrypted:                 b.Encrypted(),
+			MaxObjectSize:             objectlimits.MaxObjectSize(b.Encrypted()),
 			Status:                    string(b.Status),
 			SetupMessage:              setupMessages[b.ID],
 			ObjectCount:               stats.Count,
@@ -342,6 +352,7 @@ func (s *Server) handleAPICreateBucket(w http.ResponseWriter, r *http.Request) {
 		DefaultCopies:             req.DefaultCopies,
 		MinimumDurableCopies:      req.MinimumDurableCopies,
 		ProviderSelectionStrategy: req.ProviderSelectionStrategy,
+		Encrypted:                 req.Encrypted,
 	})
 	if err != nil {
 		if errors.Is(err, repository.ErrAlreadyExists) {
@@ -363,6 +374,8 @@ func (s *Server) handleAPICreateBucket(w http.ResponseWriter, r *http.Request) {
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 	})
 }
@@ -412,6 +425,8 @@ func (s *Server) handleAPIGetBucket(w http.ResponseWriter, r *http.Request) {
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 		SetupMessage:              setupMessages[bucket.ID],
 		ObjectCount:               stats.Count,
@@ -488,6 +503,8 @@ func (s *Server) handleAPIUpdateBucketOwner(w http.ResponseWriter, r *http.Reque
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 	})
 }
@@ -591,6 +608,8 @@ func (s *Server) handleAPIUpdateBucketCopyPolicy(w http.ResponseWriter, r *http.
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 	})
 }
@@ -2171,6 +2190,7 @@ func (s *Server) handleAPIDownloadObject(w http.ResponseWriter, r *http.Request)
 			s.cacheGate,
 			s.cacheAccessTracker,
 			s.evictionPolicy,
+			s.objectCrypt,
 			s.logger,
 		)
 	}

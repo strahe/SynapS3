@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/strahe/synaps3/internal/config"
 )
 
 func TestAdminURLResolution(t *testing.T) {
@@ -676,6 +678,14 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 		}
 	})
 
+	t.Run("every editable setting can be set", func(t *testing.T) {
+		for field, metadata := range config.FieldMetadataByPath() {
+			if _, known := adminEditableSettings[field]; known != metadata.Editable {
+				t.Errorf("setting %s: accepted by settings set = %t, editable = %t", field, known, metadata.Editable)
+			}
+		}
+	})
+
 	t.Run("field getter supports every editable setting", func(t *testing.T) {
 		var settings adminSettingsResponse
 		data, err := json.Marshal(adminTestSettings("calibration", false))
@@ -800,6 +810,25 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 		}
 		if !putCalled {
 			t.Fatal("PUT was not sent")
+		}
+	})
+
+	t.Run("only turning off encryption of new buckets requires yes", func(t *testing.T) {
+		for _, encrypting := range []bool{true, false} {
+			var putCalled bool
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				settings := adminTestSettings("calibration", false)
+				settings["config"].(map[string]any)["s3"].(map[string]any)["encrypt_new_buckets"] = encrypting
+				putCalled = putCalled || r.Method == http.MethodPut
+				writeAdminTestJSON(t, w, http.StatusOK, settings)
+			}))
+			_, err := runAdminCommand(t, []string{
+				"synaps3", "admin", "--admin-url", ts.URL, "settings", "set", fmt.Sprintf("s3.encrypt_new_buckets=%t", !encrypting),
+			})
+			ts.Close()
+			if refused := err != nil; refused != encrypting || putCalled == encrypting {
+				t.Fatalf("encrypting=%t: error = %v, PUT sent = %t; want only turning it off refused", encrypting, err, putCalled)
+			}
 		}
 	})
 

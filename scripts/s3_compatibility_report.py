@@ -16,6 +16,7 @@ from urllib.parse import quote, urlsplit
 
 MATRIX_ROOT = "TestS3CompatibilityMatrix"
 CLIENT_ROOT = "TestS3Clients"
+ENCRYPTED_SUFFIX = "Encrypted"
 CLIENTS = {"AWS_CLI": ("aws", "--version"), "rclone": ("rclone", "version"), "mc": ("mc", "--version")}
 CLIENT_NAMES = {"AWS_CLI": "AWS CLI", "rclone": "rclone", "mc": "MinIO Client"}
 RESULT_LABELS = {
@@ -216,11 +217,12 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
         ("matrix", matrix_tests, matrix_package, MATRIX_ROOT),
         ("clients", client_tests, client_package, CLIENT_ROOT),
     ):
-        result = result_status(tests, root_test)
         suite = "Operation suite" if label == "matrix" else "Client suite"
-        if result != "pass":
-            errors.append(f"{label} root test did not pass: {root_test}")
-            issues.append((suite, RESULT_LABELS[result]))
+        for root, check in ((root_test, suite), (root_test + ENCRYPTED_SUFFIX, f"{suite}, encrypted buckets")):
+            result = result_status(tests, root)
+            if result != "pass":
+                errors.append(f"{label} root test did not pass: {root}")
+                issues.append((check, RESULT_LABELS[result]))
         if package != ["pass"]:
             errors.append(f"{label} Go package did not pass")
             issues.append((suite, "Go package did not pass."))

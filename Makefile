@@ -16,7 +16,7 @@ DOCKER_DEPLOYMENT ?= sh docker/deployment.sh
 # concurrency is covered by the PostgreSQL tests, which the race detector
 # cannot observe.
 RACE_PACKAGES := ./internal/admin ./internal/app ./internal/backend ./internal/cache ./internal/cacheaccess ./internal/db \
-                 ./internal/objectreader ./internal/observability ./internal/provider ./internal/s3access \
+                 ./internal/objectcrypt ./internal/objectreader ./internal/observability ./internal/provider ./internal/s3access \
                  ./internal/s3listener ./internal/storagecommit ./internal/synapse ./internal/task \
                  ./internal/task/transfer ./internal/worker
 
@@ -79,10 +79,10 @@ test-system-support:
 	$(CGO) go test $(GOFLAGS) -tags='dev systemtest' -count=1 ./tests/testutil/... ./internal/systemtest
 
 test-s3-compatibility:
-	$(CGO) go test $(GOFLAGS) -tags='dev systemtest s3compat' -count=1 -run '^(TestS3CompatibilityMatrix|TestS3Clients)$$' ./tests/system
+	$(CGO) go test $(GOFLAGS) -tags='dev systemtest s3compat' -count=1 -run '^(TestS3CompatibilityMatrix|TestS3Clients)(Encrypted)?$$' ./tests/system
 
 test-s3-clients:
-	$(CGO) go test $(GOFLAGS) -tags='dev systemtest s3compat' -count=1 -run '^TestS3Clients$$' ./tests/system
+	$(CGO) go test $(GOFLAGS) -tags='dev systemtest s3compat' -count=1 -run '^TestS3Clients(Encrypted)?$$' ./tests/system
 
 test-integration: build-integration-server
 	$(CGO) go test -v $(GOFLAGS) -tags=integration -count=1 -timeout=45m ./tests/integration/...

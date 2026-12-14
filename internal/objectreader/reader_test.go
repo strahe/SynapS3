@@ -39,6 +39,7 @@ func newTestReader(
 		gate,
 		tracker,
 		"",
+		testutil.ObjectCrypt(),
 		logger,
 	)
 }
@@ -104,7 +105,7 @@ func TestOpenUsesProviderFallbackAndRehydratesCache(t *testing.T) {
 				},
 			}
 			tracker := cacheaccess.NewTracker(cacheaccess.DefaultPersistenceInterval, repos.Objects)
-			reader := New(repos, mc, storageClient, cacheaccess.NewGate(), tracker, tc.policy, slog.Default())
+			reader := New(repos, mc, storageClient, cacheaccess.NewGate(), tracker, tc.policy, nil, slog.Default())
 
 			got, err := reader.Open(ctx, "reader-bucket", "remote.txt", S3Visibility)
 			if err != nil {
@@ -558,7 +559,7 @@ func TestOpenCacheMissDoesNotOverwriteConcurrentCommitPresence(t *testing.T) {
 
 	gate := cacheaccess.NewGate()
 	tracker := cacheaccess.NewTracker(cacheaccess.DefaultPersistenceInterval, repos.Objects)
-	reader := New(repos, mc, nil, gate, tracker, "", slog.Default())
+	reader := New(repos, mc, nil, gate, tracker, "", nil, slog.Default())
 	openDone := make(chan error, 1)
 	go func() {
 		result, err := reader.Open(ctx, bucket.Name, version.Key, S3Visibility)

@@ -78,6 +78,12 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 		Env:         "SYNAPS3_S3_MAX_BUCKETS_PER_USER",
 		Editable:    true,
 	},
+	"s3.encrypt_new_buckets": {
+		Label:       "Encrypt new buckets",
+		Description: "Encrypts buckets created through S3, and is the default for buckets created in the dashboard. Anyone can download the objects of a bucket that is not encrypted from its storage providers. Existing buckets are unchanged. Restart required.",
+		Env:         "SYNAPS3_S3_ENCRYPT_NEW_BUCKETS",
+		Editable:    true,
+	},
 	"filecoin.network": {
 		Label:       "Network",
 		Description: "Filecoin network used by synapse-go.",
@@ -92,7 +98,7 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 	},
 	"filecoin.private_key": {
 		Label:       "Filecoin private key",
-		Description: "Wallet private key used for Filecoin payments and storage operations. Set it in the config file or environment.",
+		Description: "Wallet private key used for Filecoin payments, storage operations, and the encryption keys of encrypted buckets. Set it in the config file or environment.",
 		Env:         "SYNAPS3_FILECOIN_PRIVATE_KEY",
 		Secret:      true,
 	},

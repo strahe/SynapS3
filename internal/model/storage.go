@@ -74,11 +74,19 @@ const (
 type StorageContent struct {
 	bun.BaseModel `bun:"table:storage_contents"`
 
-	ID          int64   `bun:",pk,autoincrement,identity"`
-	BucketID    int64   `bun:",notnull"`
+	ID       int64 `bun:",pk,autoincrement,identity"`
+	BucketID int64 `bun:",notnull"`
+	// Checksum and ContentSize describe the stored bytes: the cache file and
+	// the piece.
 	Checksum    string  `bun:"type:text,notnull"`
 	ContentSize int64   `bun:",notnull"`
 	PieceCID    *string `bun:"type:text,nullzero"`
+	// PieceSalt, PlaintextChecksum and PlaintextSize are set together, only on
+	// encrypted content: PieceSalt names its piece key and the plaintext values
+	// describe the object.
+	PieceSalt         *string `bun:"type:text,nullzero"`
+	PlaintextChecksum *string `bun:"type:text,nullzero"`
+	PlaintextSize     *int64  `bun:",nullzero"`
 	// RequestedCopies is the durability target frozen when a version first
 	// names the content. Later bucket-policy changes do not rewrite this
 	// target, and a deduplicated write inherits it.

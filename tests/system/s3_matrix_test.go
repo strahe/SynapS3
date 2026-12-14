@@ -31,9 +31,14 @@ import (
 
 // Each subtest names an operation promised by the public S3 compatibility matrix.
 // The SDK sends signed HTTP requests to the real gateway over the harness socket.
-func TestS3CompatibilityMatrix(t *testing.T) {
+func TestS3CompatibilityMatrix(t *testing.T) { testS3CompatibilityMatrix(t, false) }
+
+// The same operations against buckets that encrypt their objects.
+func TestS3CompatibilityMatrixEncrypted(t *testing.T) { testS3CompatibilityMatrix(t, true) }
+
+func testS3CompatibilityMatrix(t *testing.T, encrypted bool) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{})
+	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{EncryptNewBuckets: encrypted})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +488,7 @@ func TestS3CompatibilityMatrix(t *testing.T) {
 		testMatrixDotSegmentKeys(t, harness, client, *bucket)
 	})
 	t.Run("SSECustomerEncryption", func(t *testing.T) {
-		testMatrixSSECustomerEncryption(t, logger)
+		testMatrixSSECustomerEncryption(t, logger, encrypted)
 	})
 }
 

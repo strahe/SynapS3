@@ -180,7 +180,7 @@ func assertRuntimeModelMatchesTable(t *testing.T, db *bun.DB, runtimeModel any) 
 			NotNull:    field.NotNull,
 			Default:    got.Default,
 			PrimaryKey: field.IsPK,
-			Generated:  field.AutoIncrement && field.Identity,
+			Identity:   field.AutoIncrement && field.Identity,
 		}
 		// A runtime default changes Bun insert behavior by omitting zero values.
 		// It is optional, but when present it must match the frozen DDL default.

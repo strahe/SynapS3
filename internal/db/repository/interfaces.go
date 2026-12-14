@@ -223,6 +223,16 @@ type EnsureContentInput struct {
 	ContentSize     int64
 	Checksum        string
 	RequestedCopies int
+	// Encryption is nil unless the bytes are an encrypted object.
+	Encryption *ContentEncryption
+}
+
+// ContentEncryption is the piece salt and the plaintext checksum and size of
+// encrypted content.
+type ContentEncryption struct {
+	PieceSalt         string
+	PlaintextChecksum string
+	PlaintextSize     int64
 }
 
 type BeginIngressStoreProgressInput struct {

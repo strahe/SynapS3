@@ -62,7 +62,18 @@ type Bucket struct {
 
 	ProviderSelectionStrategy providerselect.Strategy `bun:"type:text,notnull,default:'distribution'"`
 
+	// EncryptionGroupKeyID and EncryptionCommitment name the group key of an
+	// encrypted bucket. They are written when the bucket is created and never
+	// change; both are nil for a bucket that is not encrypted.
+	EncryptionGroupKeyID *string `bun:"type:text,nullzero"`
+	EncryptionCommitment *string `bun:"type:text,nullzero"`
+
 	Owner *S3Account `bun:"rel:belongs-to,join:owner_access_key=access_key,on_update:restrict,on_delete:restrict"`
+}
+
+// Encrypted reports whether the bucket stores its objects encrypted.
+func (b *Bucket) Encrypted() bool {
+	return b.EncryptionGroupKeyID != nil
 }
 
 // BucketReplicaSlotStatus tracks whether a slot still accepts new writes. A

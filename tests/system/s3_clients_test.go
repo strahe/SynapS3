@@ -23,7 +23,12 @@ import (
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
-func TestS3Clients(t *testing.T) {
+func TestS3Clients(t *testing.T) { testS3Clients(t, false) }
+
+// The same clients against a bucket that encrypts its objects.
+func TestS3ClientsEncrypted(t *testing.T) { testS3Clients(t, true) }
+
+func testS3Clients(t *testing.T, encrypted bool) {
 	for _, name := range []string{"aws", "rclone", "mc"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Fatalf("required S3 client %s is unavailable: %v", name, err)
@@ -31,7 +36,7 @@ func TestS3Clients(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{})
+	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{EncryptNewBuckets: encrypted})
 	if err != nil {
 		t.Fatal(err)
 	}

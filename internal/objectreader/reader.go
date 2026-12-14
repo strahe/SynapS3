@@ -17,6 +17,7 @@ import (
 	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synapse-go/storage"
 )
@@ -78,9 +79,11 @@ type Reader struct {
 	cacheGate     *cacheaccess.Gate
 	accessTracker *cacheaccess.Tracker
 	rehydrate     bool
+	crypt         *objectcrypt.Service
 	logger        *slog.Logger
 }
 
+// New returns a Reader. Without crypt it cannot read encrypted content.
 func New(
 	repos *repository.Repositories,
 	cache cache.Cache,
@@ -88,6 +91,7 @@ func New(
 	cacheGate *cacheaccess.Gate,
 	accessTracker *cacheaccess.Tracker,
 	evictionPolicy cache.EvictionPolicy,
+	crypt *objectcrypt.Service,
 	logger *slog.Logger,
 ) *Reader {
 	if cacheGate == nil {
@@ -106,9 +110,44 @@ func New(
 		cacheGate:     cacheGate,
 		accessTracker: accessTracker,
 		rehydrate:     evictionPolicy.RehydratesColdReads(),
+		crypt:         crypt,
 		logger:        logger,
 	}
 	return r
+}
+
+// storedBytes describes the stored bytes of a version: the bytes of its cache
+// file and its piece.
+type storedBytes struct {
+	size int64
+	// key and salt are set when reads decrypt the stored bytes.
+	key  *objectcrypt.BucketKey
+	salt string
+}
+
+// storedBytesOf reads how a version with content is stored. With raw the
+// stored bytes are read as they are, encrypted or not.
+func (r *Reader) storedBytesOf(ctx context.Context, bucket *model.Bucket, version *model.ObjectVersion, raw bool) (storedBytes, error) {
+	stored := storedBytes{size: version.Size}
+	if !bucket.Encrypted() || version.ContentID == nil {
+		return stored, nil
+	}
+	content, err := r.repos.Contents.GetByID(ctx, *version.ContentID)
+	if err != nil {
+		return storedBytes{}, fmt.Errorf("querying content: %w", err)
+	}
+	if content == nil || content.PieceSalt == nil {
+		return stored, nil
+	}
+	stored.size = content.ContentSize
+	if raw {
+		return stored, nil
+	}
+	if r.crypt == nil {
+		return storedBytes{}, errors.New("object reader: encrypted content cannot be read without the wallet key")
+	}
+	stored.key, stored.salt = objectcrypt.KeyOf(bucket), *content.PieceSalt
+	return stored, nil
 }
 
 func (r *Reader) Open(ctx context.Context, bucketName, key string, visible BucketVisibility, check ...func(*model.ObjectVersion) error) (*Result, error) {
@@ -116,15 +155,22 @@ func (r *Reader) Open(ctx context.Context, bucketName, key string, visible Bucke
 }
 
 func (r *Reader) OpenVersion(ctx context.Context, bucketName, key, versionID string, visible BucketVisibility, check ...func(*model.ObjectVersion) error) (*Result, error) {
-	return r.openVersion(ctx, bucketName, key, versionID, visible, true, check...)
+	return r.openVersion(ctx, bucketName, key, versionID, visible, true, false, check...)
 }
 
 // OpenVersionForCopy opens an explicit version without rehydrating a missing source cache entry.
 func (r *Reader) OpenVersionForCopy(ctx context.Context, bucketName, key, versionID string, visible BucketVisibility) (*Result, error) {
-	return r.openVersion(ctx, bucketName, key, versionID, visible, false)
+	return r.openVersion(ctx, bucketName, key, versionID, visible, false, false)
 }
 
-func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID string, visible BucketVisibility, rehydrate bool, check ...func(*model.ObjectVersion) error) (*Result, error) {
+// OpenStoredVersionForCopy is OpenVersionForCopy for the stored bytes of a
+// version with content: Body and Size are those of its cache file and piece,
+// which for encrypted content are not the object.
+func (r *Reader) OpenStoredVersionForCopy(ctx context.Context, bucketName, key, versionID string, visible BucketVisibility) (*Result, error) {
+	return r.openVersion(ctx, bucketName, key, versionID, visible, false, true)
+}
+
+func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID string, visible BucketVisibility, rehydrate, raw bool, check ...func(*model.ObjectVersion) error) (*Result, error) {
 	if versionID == "" {
 		return nil, ErrInvalidArgument
 	}
@@ -159,12 +205,26 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 		}
 	}
 	if version.InDatabase() {
+		if raw {
+			return nil, ErrInvalidArgument
+		}
 		return resultFromVersion(version, databaseBody(version), SourceDatabase, false), nil
 	}
+	stored, err := r.storedBytesOf(ctx, bucket, version, raw)
+	if err != nil {
+		return nil, err
+	}
+	result := func(body io.ReadCloser, source Source) *Result {
+		out := resultFromVersion(version, body, source, source == SourceProvider)
+		if raw {
+			out.Size = stored.size
+		}
+		return out
+	}
 
-	body, cacheErr := r.openCached(ctx, bucketName, version)
+	body, cacheErr := r.openCached(ctx, bucketName, version, stored)
 	if cacheErr == nil {
-		return resultFromVersion(version, body, SourceCache, false), nil
+		return result(body, SourceCache), nil
 	}
 	if !os.IsNotExist(cacheErr) {
 		return nil, fmt.Errorf("%w: %w", ErrCacheRead, cacheErr)
@@ -186,10 +246,15 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 			bucketName,
 			version.CacheKey(),
 			version.VersionID,
+			stored.size,
 			rc,
 		)
 	}
-	return resultFromVersion(version, body, SourceProvider, true), nil
+	body, err = r.providerObject(body, version, stored)
+	if err != nil {
+		return nil, cacheMissError(err)
+	}
+	return result(body, SourceProvider), nil
 }
 
 func (r *Reader) open(ctx context.Context, bucketName, key string, visible BucketVisibility, allowRestart bool, cacheMiss bool, check ...func(*model.ObjectVersion) error) (*Result, error) {
@@ -226,8 +291,12 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 	if version.InDatabase() {
 		return resultFromVersion(version, databaseBody(version), SourceDatabase, cacheMiss), nil
 	}
+	stored, err := r.storedBytesOf(ctx, bucket, version, false)
+	if err != nil {
+		return nil, err
+	}
 
-	body, cacheErr := r.openCached(ctx, bucketName, version)
+	body, cacheErr := r.openCached(ctx, bucketName, version, stored)
 	if cacheErr == nil {
 		return resultFromVersion(version, body, SourceCache, cacheMiss), nil
 	}
@@ -264,10 +333,31 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 			bucketName,
 			version.CacheKey(),
 			version.VersionID,
+			stored.size,
 			rc,
 		)
 	}
+	body, err = r.providerObject(body, version, stored)
+	if err != nil {
+		return nil, cacheMissError(err)
+	}
 	return resultFromVersion(version, body, SourceProvider, cacheMiss), nil
+}
+
+// providerObject turns a provider stream of stored bytes into the bytes a read
+// returns. The stream is read to its end, so piece verification decides
+// whether a read completes.
+func (r *Reader) providerObject(body io.ReadCloser, version *model.ObjectVersion, stored storedBytes) (io.ReadCloser, error) {
+	body = newRangeReadCloser(body, 0, stored.size, true)
+	if stored.key == nil {
+		return body, nil
+	}
+	object, err := r.crypt.Open(*stored.key, stored.salt, body)
+	if err != nil {
+		_ = body.Close()
+		return nil, fmt.Errorf("opening the encrypted object: %w", err)
+	}
+	return newRangeReadCloser(object, 0, version.Size, true), nil
 }
 
 // databaseBody serves a version held in the database from the row already
@@ -277,9 +367,6 @@ func databaseBody(version *model.ObjectVersion) io.ReadCloser {
 }
 
 func resultFromVersion(version *model.ObjectVersion, body io.ReadCloser, source Source, cacheMiss bool) *Result {
-	if source == SourceProvider {
-		body = newRangeReadCloser(body, 0, version.Size, true)
-	}
 	return &Result{
 		Body:           body,
 		Size:           version.Size,
@@ -335,6 +422,7 @@ func cacheMissError(err error) error {
 func (r *Reader) streamAndRehydrate(
 	ctx context.Context,
 	bucket, cacheKey, versionID string,
+	storedSize int64,
 	rc io.ReadCloser,
 ) io.ReadCloser {
 	pr, pw := io.Pipe()
@@ -366,7 +454,7 @@ func (r *Reader) streamAndRehydrate(
 					skipRehydration = true
 					return nil
 				}
-				_, err = r.cache.Put(ctx, bucket, cacheKey, pr, persistedVersion.Size)
+				_, err = r.cache.Put(ctx, bucket, cacheKey, pr, storedSize)
 				if err != nil {
 					return err
 				}
@@ -433,18 +521,28 @@ func (r *Reader) reconcileCacheMiss(ctx context.Context, bucketName string, vers
 	}
 }
 
-// openCached does not verify the cached bytes. Opening a file whose residency
-// is unrecorded records it, so local maintenance skips verifying it.
+// openCached does not check the cached bytes against their checksum. Opening a
+// file whose residency is unrecorded records it, so local maintenance skips
+// verifying it.
 func (r *Reader) openCached(
 	ctx context.Context,
 	bucketName string,
 	version *model.ObjectVersion,
+	stored storedBytes,
 ) (io.ReadCloser, error) {
 	opened, err := r.cacheGate.Open(
 		ctx,
 		version.CacheKey(),
 		func() (io.ReadCloser, *cache.ObjectInfo, error) {
-			return r.cache.Get(ctx, bucketName, version.CacheKey())
+			body, info, err := r.cache.Get(ctx, bucketName, version.CacheKey())
+			if err != nil || stored.key == nil {
+				return body, info, err
+			}
+			object, err := r.decryptCached(body, version, stored)
+			if err != nil {
+				return nil, nil, err
+			}
+			return object, info, nil
 		},
 	)
 	if err != nil {
@@ -470,6 +568,30 @@ func (r *Reader) openCached(
 		)
 	}
 	return opened.Body, nil
+}
+
+// decryptCached returns the object that the cache file body holds encrypted.
+// It closes body when it fails.
+func (r *Reader) decryptCached(body io.ReadCloser, version *model.ObjectVersion, stored storedBytes) (io.ReadCloser, error) {
+	file, ok := body.(io.ReaderAt)
+	if !ok {
+		object, err := r.crypt.Open(*stored.key, stored.salt, body)
+		if err != nil {
+			_ = body.Close()
+			return nil, err
+		}
+		return object, nil
+	}
+	object, err := r.crypt.OpenFile(*stored.key, stored.salt, file, stored.size, body)
+	if err != nil {
+		_ = body.Close()
+		return nil, err
+	}
+	if object.Size() != version.Size {
+		_ = object.Close()
+		return nil, fmt.Errorf("the cached object holds %d bytes, its version records %d", object.Size(), version.Size)
+	}
+	return object, nil
 }
 
 type teeReadCloser struct {

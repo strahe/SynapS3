@@ -47,7 +47,6 @@ type affectedVersionRow struct {
 	Key         string    `bun:"key"`
 	Size        int64     `bun:"size"`
 	ETag        string    `bun:"e_tag"`
-	Checksum    string    `bun:"checksum"`
 	ContentType string    `bun:"content_type"`
 	ContentID   *int64    `bun:"content_id"`
 	InCache     bool      `bun:"in_cache"`
@@ -138,7 +137,6 @@ func (r *BunStorageContentRepo) listBucketStorageHealthAffectedVersionRows(ctx c
 			object_version.key,
 			object_version.size,
 			object_version.e_tag,
-			COALESCE(risk_content.checksum, '') AS checksum,
 			object_version.content_type,
 			object_version.content_id,
 			COALESCE(risk_cache.in_cache, FALSE) AS in_cache,
@@ -326,7 +324,6 @@ func affectedVersionRowObjectVersion(row affectedVersionRow) model.ObjectVersion
 		Key:         row.Key,
 		Size:        row.Size,
 		ETag:        row.ETag,
-		Checksum:    row.Checksum,
 		ContentType: row.ContentType,
 		ContentID:   row.ContentID,
 		InCache:     row.InCache,

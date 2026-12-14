@@ -40,8 +40,6 @@ const (
 	AdminPassword = "system-test-admin-password"
 	OwnerAccess   = "SYSTEMTESTOWNER"
 	OwnerSecret   = "system-test-owner-secret"
-
-	offlinePrivateKeyPlaceholder = "system-test-private-key"
 )
 
 // Harness owns one complete application runtime and its external resources.
@@ -80,6 +78,8 @@ type HarnessOptions struct {
 	// ServerReadStallTimeout and ServerWriteStallTimeout replace the defaults when set.
 	ServerReadStallTimeout  time.Duration
 	ServerWriteStallTimeout time.Duration
+	// EncryptNewBuckets encrypts buckets created without a choice.
+	EncryptNewBuckets bool
 }
 
 // NewHarness creates and starts an isolated production runtime.
@@ -134,7 +134,9 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	}
 	cfg.Admin.Addr = "127.0.0.1:0"
 	cfg.Cache.Dir = filepath.Join(tempDir, "cache")
-	cfg.Cache.MaxSizeGB = 1
+	// A write of undeclared size reserves the largest object, so the cache
+	// holds one beside the objects not yet evicted.
+	cfg.Cache.MaxSizeGB = 2
 	cfg.Cache.EvictionPolicy = "after_upload"
 	baseDSN, err := testpg.BaseDSN()
 	if err != nil {
@@ -155,8 +157,7 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	// A private schema and a pool with several connections, as production uses.
 	cfg.Database = config.DatabaseConfig{Driver: "postgres", DSN: schemaDSN, MaxOpenConns: 8, MaxIdleConns: 2}
 	cfg.Filecoin.DefaultCopies = config.DefaultFilecoinCopies
-	// Settings validation requires a key even with offline chain services.
-	cfg.Filecoin.PrivateKey = offlinePrivateKeyPlaceholder
+	cfg.Filecoin.PrivateKey = testutil.WalletPrivateKey
 	cfg.Filecoin.Observability.Interval = 2 * time.Second
 	cfg.Filecoin.Observability.Timeout = time.Second
 	cfg.Filecoin.Observability.Concurrency = 3
@@ -178,6 +179,9 @@ func newHarness(ctx context.Context, logger *slog.Logger, s3Address string, opti
 	}
 	if len(options) > 0 && options[0].CommitMaxPieces != nil {
 		cfg.Worker.Tasks.CommitMaxPieces = *options[0].CommitMaxPieces
+	}
+	if len(options) > 0 {
+		cfg.S3.EncryptNewBuckets = options[0].EncryptNewBuckets
 	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(AdminPassword), bcrypt.MinCost)
 	if err != nil {
@@ -261,6 +265,7 @@ func (h *Harness) newRuntime() (*app.Runtime, error) {
 			Storage: h.storage, WalletQuery: h.filecoin, Wallet: h.filecoin, Receipts: h.filecoin,
 			Readiness: h.filecoin, Observability: h.filecoin,
 			Terminator: h.filecoin, Epochs: h.filecoin, CommitNonces: h.filecoin, ParkedPieces: h.filecoin, RemovalChain: h.filecoin,
+			ObjectCrypt: testutil.ObjectCrypt(),
 		},
 		S3Addresses: []string{h.s3Socket}, ShutdownTimeout: 5 * time.Second,
 	})
@@ -384,6 +389,9 @@ func (h *Harness) S3Client(accessKey, secretKey string) *awss3.Client {
 		options.UsePathStyle = true
 	})
 }
+
+// Filecoin returns the storage providers and chain the harness runs against.
+func (h *Harness) Filecoin() *MemoryFilecoin { return h.filecoin }
 
 // CacheDir returns the runtime's cache directory.
 func (h *Harness) CacheDir() string { return h.cfg.Cache.Dir }

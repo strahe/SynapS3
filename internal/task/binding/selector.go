@@ -9,6 +9,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/providerselect"
 	"github.com/strahe/synaps3/internal/synapse"
@@ -94,7 +95,7 @@ func (h *Selector) SelectBucketBindings(ctx context.Context, bucket *model.Bucke
 				continue
 			}
 		}
-		target, err := h.deps.Resolver.OpenBindingTarget(ctx, bucket.Name, binding)
+		target, err := h.deps.Resolver.OpenBindingTarget(ctx, bucket, binding)
 		if err != nil {
 			return nil, h.bindingContextError(ctx, bucket.ID, binding.ProviderID, targetCount, excluded, err)
 		}
@@ -202,7 +203,7 @@ func (h *Selector) SelectBucketBindings(ctx context.Context, bucket *model.Bucke
 			return nil, err
 		}
 		candidate := candidates[0]
-		target, openTargetErr := h.deps.Storage.OpenProviderTarget(ctx, candidate.ID.SDK(), storage.NewProviderContextOptions{DataSetMetadata: map[string]string{"bucket": bucket.Name}})
+		target, openTargetErr := h.deps.Storage.OpenProviderTarget(ctx, candidate.ID.SDK(), storage.NewProviderContextOptions{DataSetMetadata: objectcrypt.DataSetMetadata(bucket.Name, objectcrypt.KeyOf(bucket))})
 		if openTargetErr == nil && target == nil {
 			openTargetErr = errors.New("provider returned no context")
 		}

@@ -72,6 +72,7 @@ type TLSConfig struct {
 type S3Config struct {
 	Region            string `koanf:"region"`
 	MaxBucketsPerUser int    `koanf:"max_buckets_per_user"`
+	EncryptNewBuckets bool   `koanf:"encrypt_new_buckets"`
 }
 
 type FilecoinConfig struct {

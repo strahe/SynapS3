@@ -40,6 +40,9 @@ func (r *BunStorageContentRepo) EnsureContent(ctx context.Context, input EnsureC
 	if input.BucketID <= 0 || input.ContentSize < 0 || !validStorageContentChecksum(input.Checksum) {
 		return nil, fmt.Errorf("ensuring storage content: %w", ErrInvalidInput)
 	}
+	if e := input.Encryption; e != nil && (!validPieceSalt(e.PieceSalt) || e.PlaintextSize < 0 || e.PlaintextSize >= input.ContentSize || !validStorageContentChecksum(e.PlaintextChecksum)) {
+		return nil, fmt.Errorf("ensuring encrypted storage content: %w", ErrInvalidInput)
+	}
 	requestedCopies := input.RequestedCopies
 	if !model.ValidStorageCopies(requestedCopies) {
 		return nil, fmt.Errorf("requested copies must be between %d and %d, got %d", model.StorageCopiesMin, model.StorageCopiesMax, requestedCopies)
@@ -50,6 +53,12 @@ func (r *BunStorageContentRepo) EnsureContent(ctx context.Context, input EnsureC
 			Checksum:        input.Checksum,
 			ContentSize:     input.ContentSize,
 			RequestedCopies: requestedCopies,
+		}
+		if input.Encryption != nil {
+			encryption := *input.Encryption
+			content.PieceSalt = &encryption.PieceSalt
+			content.PlaintextChecksum = &encryption.PlaintextChecksum
+			content.PlaintextSize = &encryption.PlaintextSize
 		}
 		_, err := r.db.NewInsert().Model(content).Exec(ctx)
 		if err == nil {
@@ -63,18 +72,39 @@ func (r *BunStorageContentRepo) EnsureContent(ctx context.Context, input EnsureC
 			return nil, err
 		}
 		if existing != nil {
+			if !sameContentEncryption(existing, input.Encryption) {
+				return nil, fmt.Errorf("ensuring storage content: content %d records these bytes with other encryption values: %w", existing.ID, ErrConflict)
+			}
 			return existing, nil
 		}
 	}
 	return nil, fmt.Errorf("ensuring storage content: %w", ErrContentCleanupInProgress)
 }
 
+func sameContentEncryption(content *model.StorageContent, encryption *ContentEncryption) bool {
+	if content.PieceSalt == nil || encryption == nil {
+		return content.PieceSalt == nil && encryption == nil
+	}
+	return *content.PieceSalt == encryption.PieceSalt &&
+		*content.PlaintextChecksum == encryption.PlaintextChecksum &&
+		*content.PlaintextSize == encryption.PlaintextSize
+}
+
 func validStorageContentChecksum(checksum string) bool {
-	if len(checksum) != 64 {
+	return lowerHex(checksum, 64)
+}
+
+func validPieceSalt(salt string) bool {
+	return strings.HasPrefix(salt, "0x") && lowerHex(salt[2:], 32)
+}
+
+// lowerHex reports whether text is digits lowercase hex digits.
+func lowerHex(text string, digits int) bool {
+	if len(text) != digits {
 		return false
 	}
-	for i := range len(checksum) {
-		if (checksum[i] < '0' || checksum[i] > '9') && (checksum[i] < 'a' || checksum[i] > 'f') {
+	for i := range len(text) {
+		if (text[i] < '0' || text[i] > '9') && (text[i] < 'a' || text[i] > 'f') {
 			return false
 		}
 	}

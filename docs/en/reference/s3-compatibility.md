@@ -13,8 +13,8 @@ description: Look up which S3 operations SynapS3 supports, its object limits, an
 
 ## Stable Limits
 
-- Object size: at most 1,065,353,216 bytes. Larger objects are rejected with `EntityTooLarge`.
-- Objects smaller than 127 bytes are stored in the SynapS3 database, not on Filecoin. They have no replicas; their durability is that of your database backups.
+- Object size: at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an [encrypted bucket](../concepts/data-visibility.md#encrypted-buckets). Larger objects are rejected with `EntityTooLarge`.
+- Objects smaller than 127 bytes are stored in the SynapS3 database, not on Filecoin. They have no replicas, so their durability is that of your database backups, and they are not encrypted in an encrypted bucket.
 - Object keys: valid UTF-8, no NUL character, at most 1,024 bytes.
 - Multipart uploads: at most 10,000 parts. The completed object must also be within the object size limit.
 
@@ -56,7 +56,7 @@ description: Look up which S3 operations SynapS3 supports, its object limits, an
 | Multipart | `ListMultipartUploads` | Supported | |
 | Multipart | `ListParts` | Supported | |
 
-Server-side encryption is not supported; requests with customer-provided keys (SSE-C) return `501 NotImplemented`.
+The S3 server-side encryption headers are not supported; requests with customer-provided keys (SSE-C) return `501 NotImplemented`. To store objects encrypted, create an [encrypted bucket](../concepts/data-visibility.md#encrypted-buckets).
 
 ## Access Control
 
@@ -74,6 +74,6 @@ Buckets always keep versions.
 - `DeleteObject` with `versionId` deletes that version or delete marker immediately, or fails; it is never queued.
 - Deleting a data version fails with `400 InvalidRequest` while its storage work is active or a submitted Filecoin transaction awaits confirmation. Failed storage work that never submitted a transaction does not block it, and storage work never blocks deleting a delete marker. In `DeleteObjects`, the error applies only to that key.
 
-After a data version is deleted, SynapS3 removes the remote replicas that no other version uses, and asks each storage provider to delete its copy. A storage provider that does not support deletion keeps its copy. Until the removal finishes, usually within minutes, uploading the same bytes to that bucket returns `503 SlowDown`; a later upload stores them as new data.
+After a data version is deleted, SynapS3 removes the remote replicas that no other version uses, and asks each storage provider to delete its copy. A storage provider that does not support deletion keeps its copy. Until the removal finishes, usually within minutes, uploading the same bytes to that bucket returns `503 SlowDown` unless the bucket is encrypted; a later upload stores them as new data.
 
 Client setup examples are in [S3 Clients](../getting-started/s3-clients.md).

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net/http"
 	"os"
@@ -2158,7 +2159,16 @@ func TestCompetingCoordinatorsBindOnlyOneCopyTask(t *testing.T) {
 }
 
 func TestBucketProvisionCreatesDataSetsBeforeMarkingReady(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
+			testBucketProvisionCreatesDataSets(t, encrypted)
+		})
+	}
+}
+
+func testBucketProvisionCreatesDataSets(t *testing.T, encrypted bool) {
 	sequence := storedObjectSequence.Add(1)
+	var wantMetadata map[string]string
 	targets := make([]synapse.StorageTarget, 0, 2)
 	for i := range 2 {
 		providerID := testOnChainID(t, 12000+sequence*10+int64(i)).SDK()
@@ -2170,8 +2180,8 @@ func TestBucketProvisionCreatesDataSetsBeforeMarkingReady(t *testing.T) {
 	}
 	storageClient := &testutil.MockStorageClient{
 		OpenProviderTargetFunc: func(_ context.Context, id sdktypes.BigInt, opts storage.NewProviderContextOptions) (synapse.ProviderTarget, error) {
-			if opts.DataSetMetadata["bucket"] == "" {
-				t.Fatal("bucket metadata missing")
+			if !maps.Equal(opts.DataSetMetadata, wantMetadata) {
+				t.Errorf("data set metadata = %v, want %v", opts.DataSetMetadata, wantMetadata)
 			}
 			for _, target := range targets {
 				if target.ProviderID().Equal(id) {
@@ -2186,6 +2196,15 @@ func TestBucketProvisionCreatesDataSetsBeforeMarkingReady(t *testing.T) {
 	})
 	seedProviderSelection(t, runtime, targets[0].ProviderID(), targets[1].ProviderID())
 	bucket := &model.Bucket{Name: fmt.Sprintf("provision-%d", sequence), Status: model.BucketStatusProvisioning, DefaultCopies: 2, MinimumDurableCopies: 2}
+	wantMetadata = map[string]string{"bucket": bucket.Name}
+	if encrypted {
+		key, err := testutil.ObjectCrypt().NewBucketKey()
+		if err != nil {
+			t.Fatalf("NewBucketKey: %v", err)
+		}
+		bucket.EncryptionGroupKeyID, bucket.EncryptionCommitment = &key.GroupKeyID, &key.Commitment
+		wantMetadata["foc/gkid"], wantMetadata["foc/kc"] = key.GroupKeyID, key.Commitment
+	}
 	if err := runtime.repos.Buckets.Create(t.Context(), bucket); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}

@@ -163,6 +163,7 @@ func (s *SettingsService) settingsDraft(req settingsUpdateRequest) (*config.Conf
 	if req.S3 != nil {
 		setString("s3.region", &next.S3.Region, req.S3.Region)
 		setInt("s3.max_buckets_per_user", &next.S3.MaxBucketsPerUser, req.S3.MaxBucketsPerUser)
+		setBool("s3.encrypt_new_buckets", &next.S3.EncryptNewBuckets, req.S3.EncryptNewBuckets)
 	}
 	if req.Filecoin != nil {
 		setString("filecoin.network", &next.Filecoin.Network, req.Filecoin.Network)
@@ -357,6 +358,7 @@ type settingsResponse struct {
 	Writable                     bool                            `json:"writable"`
 	RuntimeAvailable             bool                            `json:"runtime_available"`
 	RuntimeFilecoinDefaultCopies *int                            `json:"runtime_filecoin_default_copies,omitempty"`
+	RuntimeEncryptNewBuckets     *bool                           `json:"runtime_encrypt_new_buckets,omitempty"`
 	RestartRequired              bool                            `json:"restart_required"`
 	S3Users                      settingsS3UsersStatus           `json:"s3_users"`
 	Config                       settingsEditableConfig          `json:"config"`
@@ -404,6 +406,7 @@ type settingsTLSConfig struct {
 type settingsS3Config struct {
 	Region            string `json:"region"`
 	MaxBucketsPerUser int    `json:"max_buckets_per_user"`
+	EncryptNewBuckets bool   `json:"encrypt_new_buckets"`
 }
 
 type settingsFilecoinConfig struct {
@@ -525,6 +528,7 @@ type settingsTLSUpdate struct {
 type settingsS3Update struct {
 	Region            *string `json:"region,omitempty"`
 	MaxBucketsPerUser *int    `json:"max_buckets_per_user,omitempty"`
+	EncryptNewBuckets *bool   `json:"encrypt_new_buckets,omitempty"`
 }
 
 type settingsFilecoinUpdate struct {
@@ -602,6 +606,7 @@ func toSettingsEditableConfig(cfg *config.Config) settingsEditableConfig {
 		S3: settingsS3Config{
 			Region:            cfg.S3.Region,
 			MaxBucketsPerUser: cfg.S3.MaxBucketsPerUser,
+			EncryptNewBuckets: cfg.S3.EncryptNewBuckets,
 		},
 		Filecoin: settingsFilecoinConfig{
 			Network:              cfg.Filecoin.Network,
@@ -693,6 +698,7 @@ func editableValidationErrors(cfg *config.Config) []config.FieldError {
 		"server.tls.key_file":                        {},
 		"s3.region":                                  {},
 		"s3.max_buckets_per_user":                    {},
+		"s3.encrypt_new_buckets":                     {},
 		"cache.dir":                                  {},
 		"cache.max_size_gb":                          {},
 		"cache.eviction_policy":                      {},
@@ -859,6 +865,8 @@ func (s *Server) decorateSettingsResponse(resp settingsResponse) settingsRespons
 	if resp.RuntimeAvailable {
 		copies := s.filecoinDefaultCopies
 		resp.RuntimeFilecoinDefaultCopies = &copies
+		encrypt := s.encryptNewBuckets
+		resp.RuntimeEncryptNewBuckets = &encrypt
 	}
 	return resp
 }

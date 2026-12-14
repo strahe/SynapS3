@@ -978,7 +978,7 @@ func withObjectVersionStorageColumns(q *bun.SelectQuery, alias string) *bun.Sele
 	return q.
 		ColumnExpr(alias + ".*").
 		ColumnExpr("CASE WHEN current_object.current_version_id = " + alias + ".version_id THEN TRUE ELSE FALSE END AS is_current").
-		ColumnExpr("COALESCE(storage_content.checksum, encode(sha256(" + alias + ".inline_data), 'hex'), '') AS checksum").
+		ColumnExpr("COALESCE(storage_content.plaintext_checksum, storage_content.checksum, encode(sha256(" + alias + ".inline_data), 'hex'), '') AS checksum").
 		ColumnExpr("storage_content.piece_cid AS piece_cid").
 		ColumnExpr("COALESCE(object_cache_entry.in_cache, FALSE) AS in_cache").
 		ColumnExpr("object_cache_entry.cache_accessed_at AS cache_accessed_at").
