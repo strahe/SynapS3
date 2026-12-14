@@ -190,11 +190,18 @@ func (b *SynapseBackend) UploadPartCopy(ctx context.Context, input *s3.UploadPar
 		return s3response.CopyPartResult{}, s3err.GetInvalidArgumentErr(s3err.InvalidArgCopySourceObject, *input.CopySource)
 	}
 
+	limit := objectlimits.MaxObjectSize(bucket.Encrypted())
 	check := func(version *model.ObjectVersion) error {
-		return evaluateReadConditions(version.ETag, version.CreatedAt, versitybackend.PreConditions{
+		if err := evaluateReadConditions(version.ETag, version.CreatedAt, versitybackend.PreConditions{
 			IfMatch: input.CopySourceIfMatch, IfNoneMatch: input.CopySourceIfNoneMatch,
 			IfModSince: input.CopySourceIfModifiedSince, IfUnmodeSince: input.CopySourceIfUnmodifiedSince,
-		}, true)
+		}, true); err != nil {
+			return err
+		}
+		if version.Size > limit {
+			return objectSizeAPIError(objectlimits.TooLarge(version.Size, limit))
+		}
+		return nil
 	}
 	var srcResult *objectreader.Result
 	if srcVersionID != "" {
@@ -207,7 +214,7 @@ func (b *SynapseBackend) UploadPartCopy(ctx context.Context, input *s3.UploadPar
 	}
 	defer func() { _ = srcResult.Body.Close() }()
 
-	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(srcResult.Body, objectlimits.MaxObjectSize(bucket.Encrypted())), srcResult.Size)
+	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(srcResult.Body, limit), srcResult.Size)
 	if err != nil {
 		if errors.Is(err, objectlimits.ErrTooLarge) {
 			return s3response.CopyPartResult{}, objectSizeAPIError(err)

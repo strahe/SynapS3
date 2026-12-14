@@ -47,12 +47,11 @@ import {
   showsMinimumDurableCopiesWarning,
 } from '@/lib/bucket-copy-policy'
 import {
+  bucketEncryptionChoice,
   bucketEncryptionChoiceNote,
   bucketEncryptionLabel,
   bucketEncryptionWarning,
   bucketEncryptionWarningTitle,
-  initialBucketEncryption,
-  requestedBucketEncryption,
 } from '@/lib/bucket-encryption'
 import type { BucketTab } from '@/lib/bucket-route-search'
 import {
@@ -77,7 +76,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const [encryptedOverride, setEncryptedOverride] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { data: users = [], isLoading: usersLoading, error: usersError } = useS3Users()
-  const { data: settings } = useSettings()
+  const { data: settings, error: settingsError } = useSettings()
   const createBucket = useCreateBucket()
   const navigate = useNavigate()
   const runtimeDefaultCopies = settings?.runtime_filecoin_default_copies
@@ -87,7 +86,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const targetCopies = selectedTargetCopies(copyPolicy)
   const minimumDurableCopies = minimumDurableCopiesOverride ?? targetCopies?.toString() ?? ''
   const minimumOptions = minimumDurableCopiesOptions(targetCopies)
-  const encrypted = encryptedOverride ?? initialBucketEncryption(settings?.runtime_encrypt_new_buckets)
+  const encrypted = bucketEncryptionChoice(encryptedOverride, settings?.runtime_encrypt_new_buckets)
 
   const reset = () => {
     setBucketName('')
@@ -116,6 +115,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
       setError('Bucket owner is required')
       return
     }
+    if (encrypted === undefined) return
 
     setError(null)
     const defaultCopies = targetCopies
@@ -127,7 +127,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
         defaultCopies,
         minimumDurableCopies: minimumCopies,
         providerSelectionStrategy,
-        encrypted: requestedBucketEncryption(encryptedOverride, settings?.runtime_encrypt_new_buckets),
+        encrypted,
       },
       {
         onSuccess: (bucket) => {
@@ -269,20 +269,23 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                 This can't be changed later.
               </FieldDescription>
             </Field>
-            <Field orientation="horizontal">
+            <Field orientation="horizontal" data-invalid={encrypted === undefined && Boolean(settingsError)}>
               <Switch
                 id="bucket-encryption"
-                checked={encrypted}
+                checked={encrypted === true}
                 onCheckedChange={setEncryptedOverride}
-                disabled={createBucket.isPending}
+                disabled={createBucket.isPending || encrypted === undefined}
               />
               <FieldContent>
                 <FieldLabel htmlFor="bucket-encryption">Encrypt objects</FieldLabel>
-                <FieldDescription>{bucketEncryptionChoiceNote(encrypted)}</FieldDescription>
+                <FieldDescription>{bucketEncryptionChoiceNote(encrypted === true)}</FieldDescription>
+                {encrypted === undefined && settingsError && (
+                  <FieldError>Could not load the encryption default: {settingsError.message}</FieldError>
+                )}
               </FieldContent>
             </Field>
           </FieldGroup>
-          {!encrypted && (
+          {encrypted === false && (
             <Banner tone="warning" icon={TriangleAlert} title={bucketEncryptionWarningTitle()}>
               {bucketEncryptionWarning()}
             </Banner>
@@ -310,7 +313,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={createBucket.isPending || usersLoading}>
+            <Button type="submit" disabled={createBucket.isPending || usersLoading || encrypted === undefined}>
               {createBucket.isPending && <Loader2 data-icon="inline-start" className="animate-spin" />}
               Create
             </Button>

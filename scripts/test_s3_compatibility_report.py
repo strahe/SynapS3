@@ -42,12 +42,16 @@ class CompatibilityReportTest(unittest.TestCase):
     @staticmethod
     def write_results(
         path, root, children, changed=None, package="pass", elapsed=None, root_action="pass", encrypted_action="pass",
+        encrypted_changed=None,
     ):
         changed = changed or {}
         events = [{"Action": changed.get(child, "pass"), "Test": f"{root}/{child}"} for child in children]
         events += [{"Action": root_action, "Test": root}]
         if encrypted_action:
-            events += [{"Action": encrypted_action, "Test": root + report.ENCRYPTED_SUFFIX}]
+            encrypted_root = root + report.ENCRYPTED_SUFFIX
+            encrypted = {child: "pass" for child in children} | (encrypted_changed or {})
+            events += [{"Action": action, "Test": f"{encrypted_root}/{child}"} for child, action in encrypted.items() if action]
+            events += [{"Action": encrypted_action, "Test": encrypted_root}]
         events += [{"Action": package}]
         for event in events:
             test = event.get("Test")
@@ -187,6 +191,23 @@ class CompatibilityReportTest(unittest.TestCase):
                     self.assertTrue(errors)
                     issues = summary.split("## Issues\n", 1)[1].split("## S3 operations\n", 1)[0]
                     self.assertIn(f"| {check} | {finding} |", issues)
+            self.write_results(json_path, root, children)
+
+    def test_each_encrypted_operation_and_client_must_pass(self):
+        for json_path, root, child, check in (
+            (self.matrix_json, report.MATRIX_ROOT, "GetObject", "GetObject, encrypted buckets"),
+            (self.clients_json, report.CLIENT_ROOT, "rclone", "rclone, encrypted buckets"),
+        ):
+            children = ["GetObject"] if root == report.MATRIX_ROOT else list(report.CLIENTS)
+            for action, finding in (("skip", "⏭ Skipped"), (None, "⚪ Missing")):
+                with self.subTest(root=root, action=action):
+                    self.write_results(json_path, root, children, encrypted_changed={child: action})
+                    summary, errors = self.run_report()
+                    self.assertTrue(errors)
+                    issues, tables = summary.split("## Issues\n", 1)[1].split("## S3 operations\n", 1)
+                    self.assertIn(f"| {check} | {finding} |", issues)
+                    self.assertIn(f"{'Skipped' if action else 'Missing'} **1**", summary)
+                    self.assertIn(finding, tables)
             self.write_results(json_path, root, children)
 
     def test_unavailable_matrix_has_no_zero_denominator(self):

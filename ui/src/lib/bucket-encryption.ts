@@ -1,11 +1,4 @@
-// The dialog pre-selects what the running server applies to a bucket created
-// without a choice.
-export function initialBucketEncryption(runtimeDefault: boolean | undefined) {
-  return runtimeDefault ?? false
-}
-
-// Undefined leaves the choice to the server, which applies its default.
-export function requestedBucketEncryption(choice: boolean | null, runtimeDefault: boolean | undefined) {
+export function bucketEncryptionChoice(choice: boolean | null, runtimeDefault: boolean | undefined) {
   return choice ?? runtimeDefault
 }
 

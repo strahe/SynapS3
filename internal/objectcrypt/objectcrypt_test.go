@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"testing/iotest"
@@ -451,6 +452,44 @@ func TestServiceIsSafeForConcurrentUse(t *testing.T) {
 	close(failures)
 	for err := range failures {
 		t.Error(err)
+	}
+}
+
+// The stored bytes were sealed with the wallet key above: one object of a
+// single chunk with its length in the envelope, and one of two chunks without
+// it. An object already stored must stay readable whatever versions of the key
+// derivation and the envelope this module builds with.
+func TestStoredObjectsDecrypt(t *testing.T) {
+	for _, tt := range []struct {
+		file, groupKeyID, commitment, salt, line string
+		lines                                    int
+	}{
+		{"sealed-object.bin", "0xa216d74c62f14da71bc2e125f7887e51", "v2.b36a5b215af1f725db331f363abb06f3", "0x30de26224919abe0be7c78737a7567db", "SynapS3 sealed object fixture.\n", 10},
+		{"sealed-stream.bin", "0x6b52673fad4fcd1c52a4c91094a0d3cd", "v2.b17a50dbe84dd6a5bdeedff4f84b1eb6", "0xd3824055e536ed6987c09e380286acbd", "SynapS3 sealed stream fixture.\n", 8458},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			stored, err := os.ReadFile("testdata/" + tt.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := newService(t)
+			key := objectcrypt.BucketKey{GroupKeyID: tt.groupKeyID, Commitment: tt.commitment}
+			want := []byte(strings.Repeat(tt.line, tt.lines))
+
+			plaintext, err := openStream(service, key, tt.salt, stored)
+			if err != nil || !bytes.Equal(plaintext, want) {
+				t.Fatalf("Open() read %d bytes, %v; want the %d of the object", len(plaintext), err, len(want))
+			}
+			file, err := service.OpenFile(key, tt.salt, bytes.NewReader(stored), int64(len(stored)), &closeRecorder{})
+			if err != nil {
+				t.Fatalf("OpenFile() error = %v", err)
+			}
+			defer func() { _ = file.Close() }()
+			plaintext, err = io.ReadAll(file)
+			if err != nil || !bytes.Equal(plaintext, want) || file.Size() != int64(len(want)) {
+				t.Fatalf("OpenFile() read %d bytes of %d, %v; want the %d of the object", len(plaintext), file.Size(), err, len(want))
+			}
+		})
 	}
 }
 

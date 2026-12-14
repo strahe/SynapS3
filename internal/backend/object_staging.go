@@ -21,10 +21,9 @@ import (
 type stagedWrite struct {
 	// file is the staged file. Its Info describes the stored bytes.
 	file *cache.StagedObject
-	// size, etag and checksum describe the object.
-	size     int64
-	etag     string
-	checksum string
+	// size and etag describe the object.
+	size int64
+	etag string
 	// encryption is set when the stored bytes are the encrypted object.
 	encryption *repository.ContentEncryption
 }
@@ -75,10 +74,9 @@ func (s *sealing) form(object io.Reader, size int64) (io.ReadCloser, int64, erro
 func (s *sealing) staged(file *cache.StagedObject) *stagedWrite {
 	checksum := s.object.checksum()
 	return &stagedWrite{
-		file:     file,
-		size:     s.object.size,
-		etag:     s.object.etag(),
-		checksum: checksum,
+		file: file,
+		size: s.object.size,
+		etag: s.object.etag(),
 		encryption: &repository.ContentEncryption{
 			PieceSalt:         s.salt,
 			PlaintextChecksum: checksum,
@@ -100,7 +98,7 @@ func (b *SynapseBackend) stageObject(ctx context.Context, bucket *model.Bucket, 
 		if err != nil {
 			return nil, err
 		}
-		return &stagedWrite{file: file, size: file.Info.Size, etag: file.Info.ETag, checksum: file.Info.Checksum}, nil
+		return &stagedWrite{file: file, size: file.Info.Size, etag: file.Info.ETag}, nil
 	}
 
 	seal := &sealing{crypt: b.crypt, key: *key}
@@ -181,10 +179,9 @@ func (b *SynapseBackend) verifyRestagedContent(file *cache.StagedObject, key *ob
 		return nil, errors.New("the decrypted object does not match its record")
 	}
 	return &stagedWrite{
-		file:     file,
-		size:     object.size,
-		etag:     object.etag(),
-		checksum: object.checksum(),
+		file: file,
+		size: object.size,
+		etag: object.etag(),
 		encryption: &repository.ContentEncryption{
 			PieceSalt:         *content.PieceSalt,
 			PlaintextChecksum: *content.PlaintextChecksum,

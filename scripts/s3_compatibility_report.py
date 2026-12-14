@@ -187,6 +187,19 @@ def source_links(source_sha, github_context):
     return commit
 
 
+def with_encrypted(result, tests, root, name, label, errors, issues):
+    """Returns the worse of result and the item's result in the encrypted suite."""
+    root += ENCRYPTED_SUFFIX
+    if result_status(tests, root) == "missing":
+        return result
+    encrypted = result_status(tests, f"{root}/{name}")
+    if encrypted == "pass":
+        return result
+    errors.append(f"{name} test on encrypted buckets is {encrypted}")
+    issues.append((f"{label}, encrypted buckets", RESULT_LABELS[encrypted]))
+    return encrypted if result == "pass" else result
+
+
 def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, github_context=None):
     errors = []
     issues = []
@@ -231,19 +244,19 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
     groups = {}
     for operation, (_, area) in promised.items():
         result = result_status(matrix_tests, f"{MATRIX_ROOT}/{operation}")
-        operations[operation] = result
         groups.setdefault(area, []).append(operation)
         if result != "pass":
             errors.append(f"{operation} test is {result}")
             issues.append((operation, RESULT_LABELS[result]))
+        operations[operation] = with_encrypted(result, matrix_tests, MATRIX_ROOT, operation, operation, errors, issues)
 
     clients = {}
     for name in CLIENTS:
         result = result_status(client_tests, f"{CLIENT_ROOT}/{name}")
-        clients[name] = result
         if result != "pass":
             errors.append(f"{name} client test is {result}")
             issues.append((CLIENT_NAMES[name], RESULT_LABELS[result]))
+        clients[name] = with_encrypted(result, client_tests, CLIENT_ROOT, name, CLIENT_NAMES[name], errors, issues)
         if versions[name] == "unavailable":
             errors.append(f"{name} version is unavailable")
             issues.append((CLIENT_NAMES[name], "Version unavailable."))

@@ -14,7 +14,7 @@ Data stored on Filecoin is public. Anyone can list the data sets a wallet pays f
 | Objects of at least 127 bytes in a bucket that is not encrypted | Anyone, from the bucket's storage providers, and from the CDN when CDN retrieval is on. |
 | Objects of at least 127 bytes in an encrypted bucket | Anyone can download the encrypted data. Decrypting it needs the wallet's private key. |
 | Bucket names, and whether each bucket is encrypted | Anyone. They are written to data set metadata on chain. |
-| How many objects of at least 127 bytes a bucket stores, the size of each, when each was added or removed, and which storage providers hold them | Anyone. Encryption does not hide them. |
+| How many pieces a bucket stores, the size of each, when each was added or removed, and which storage providers hold them | Anyone. Encryption does not hide them. |
 | The wallet address that pays for the bucket | Anyone. |
 | Object keys, object metadata, and objects smaller than 127 bytes | Only SynapS3 and whoever can read its database. They are not sent to Filecoin. |
 
@@ -34,7 +34,7 @@ The keys are derived from the wallet's private key (`filecoin.private_key`). Syn
 
 - Without the private key, the objects of encrypted buckets cannot be read. Keep a backup of it.
 - Anyone who obtains the private key can decrypt the objects of every encrypted bucket.
-- The key cannot be changed.
+- The private key cannot be changed.
 
 An encrypted bucket differs from one that is not encrypted in these ways:
 
@@ -45,10 +45,9 @@ An encrypted bucket differs from one that is not encrypted in these ways:
 
 An encrypted bucket does not protect:
 
-- The data listed as public under [What Is Public](#what-is-public) other than object contents.
 - Objects smaller than 127 bytes, which are stored in the database unencrypted.
-- The parts of a multipart upload in progress, which are in the local cache unencrypted until the upload is completed or aborted.
-- An object copied into a bucket that is not encrypted with `CopyObject` or `UploadPartCopy`. The copy is stored unencrypted and is public.
+- The parts of a multipart upload, which are in the local cache unencrypted until SynapS3 removes them after the upload is completed or aborted.
+- An object copied with `CopyObject` or `UploadPartCopy` into a bucket that is not encrypted. The copy is stored unencrypted and is public.
 
 The S3 server-side encryption headers are not supported; see [S3 Compatibility](../reference/s3-compatibility.md#operation-matrix).
 

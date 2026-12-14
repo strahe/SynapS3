@@ -176,7 +176,7 @@ export function useCreateBucket() {
       defaultCopies: number | null
       minimumDurableCopies: number | null
       providerSelectionStrategy: ProviderSelectionStrategy
-      encrypted: boolean | undefined
+      encrypted: boolean
     }) =>
       api.createBucket({
         name: payload.name,

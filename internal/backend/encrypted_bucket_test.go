@@ -203,6 +203,30 @@ func TestEncryptedBucketRejectsWhatItCannotStore(t *testing.T) {
 	}
 }
 
+func TestEncryptedBucketRefusesAPartCopyAboveItsLimitWithoutOpeningIt(t *testing.T) {
+	tb := newTestBackend(t)
+	const bucket = "encrypted-part-copy"
+	seedEncryptedBucket(t, tb, bucket)
+	source := seedActiveBucket(t, tb, "part-copy-source")
+	pieceCID, retrievalURL := buildDummyCID(t), "https://provider.example/pieces/1"
+	seedBackendObjectVersion(t, tb, source, "large.bin", objectlimits.MaxEncryptedObjectSize+1, "etag", "", "application/octet-stream", model.ObjectStateStored, &pieceCID, &retrievalURL)
+	tb.storage.DownloadFunc = func(context.Context, cid.Cid, *storage.DownloadOptions) (io.ReadCloser, error) {
+		t.Error("the refused copy downloaded its source")
+		return io.NopCloser(bytes.NewReader(nil)), nil
+	}
+
+	key := "object.bin"
+	upload, err := tb.backend.CreateMultipartUpload(t.Context(), s3response.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: &key})
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload: %v", err)
+	}
+	_, err = tb.backend.UploadPartCopy(t.Context(), &s3.UploadPartCopyInput{
+		Bucket: aws.String(bucket), Key: &key, UploadId: &upload.UploadId, PartNumber: aws.Int32(1),
+		CopySource: aws.String(source.Name + "/large.bin"),
+	})
+	assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
+}
+
 func TestEncryptedBucketFailsReadsOfDamagedCacheFiles(t *testing.T) {
 	tb := newTestBackend(t)
 	const bucket = "encrypted-damage"
