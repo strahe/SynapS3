@@ -160,8 +160,10 @@ func testSystemCacheTakeover(t *testing.T, keepIdentityFile, encrypted bool) {
 	assertUnavailable(lostKey)
 	put("replacement.bin", lostContent)
 	harness.HoldUploadPlanning(false)
-	waitForObject(t, admin, bucket, "replacement.bin", func(item e2e.ObjectListItem) bool { return item.State == "stored" })
-	e2e.WaitForNoLiveTasks(t, ctx, admin, "upload_plan")
+	waitForObject(t, admin, bucket, "replacement.bin", func(item e2e.ObjectListItem) bool {
+		return item.State == "stored" && !item.Location.Cache
+	})
+	e2e.WaitForNoLiveTasks(t, ctx, admin, "upload_plan", "cache_evict")
 	if !encrypted {
 		e2e.AssertS3Object(t, ctx, s3Client, bucket, lostKey, lostContent, sha256.Sum256(lostContent))
 		return
