@@ -161,12 +161,18 @@ func assertRuntimeModelMatchesTable(t *testing.T, db *bun.DB, runtimeModel any) 
 	}
 	table := db.Table(typ)
 	actual := appliedTableColumns(t, db, table.Name)
-	if len(actual) != len(table.Fields) {
-		t.Errorf("%s column count = %d, runtime fields = %d", table.Name, len(actual), len(table.Fields))
-	}
 	byName := make(map[string]appliedColumn, len(actual))
 	for _, column := range actual {
 		byName[column.Name] = column
+	}
+	if table.Name == "storage_contents" {
+		if column := byName["object_size"]; column.Type != "bigint" || column.Generation != "s" {
+			t.Errorf("storage_contents.object_size = %#v, want a stored generated bigint", column)
+		}
+		delete(byName, "object_size")
+	}
+	if len(byName) != len(table.Fields) {
+		t.Errorf("%s column count = %d, runtime fields = %d", table.Name, len(byName), len(table.Fields))
 	}
 	for i, field := range table.Fields {
 		got, exists := byName[field.Name]

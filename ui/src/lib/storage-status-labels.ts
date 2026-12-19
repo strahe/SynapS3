@@ -86,6 +86,7 @@ export function objectStateLabel(
   status: ObjectStatus,
   progressPercent: number | null = null
 ) {
+  if (status === 'unavailable' && state !== 'committing') return objectStatusLabel(status)
   switch (state) {
     case 'cached':
       return 'Stored in cache'

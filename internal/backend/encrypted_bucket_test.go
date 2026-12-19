@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"testing/iotest"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -179,6 +180,15 @@ func TestEncryptedBucketRejectsWhatItCannotStore(t *testing.T) {
 		Bucket: aws.String(bucket), Key: &key, Body: unreadObjectBody{t: t}, ContentLength: aws.Int64(objectlimits.MaxEncryptedObjectSize + 1),
 	})
 	assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
+
+	sizeErr := objectlimits.TooLarge(objectlimits.MaxEncryptedObjectSize+1, objectlimits.MaxEncryptedObjectSize)
+	_, err = tb.backend.PutObject(t.Context(), s3response.PutObjectInput{
+		Bucket: aws.String(bucket), Key: &key, Body: io.MultiReader(bytes.NewReader(object), iotest.ErrReader(sizeErr)),
+	})
+	assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
+	if apiErr, ok := errors.AsType[s3err.APIError](err); !ok || apiErr.Description != sizeErr.Error() {
+		t.Fatalf("streaming PutObject error = %v, want only %q as description", err, sizeErr)
+	}
 
 	upload, err := tb.backend.CreateMultipartUpload(t.Context(), s3response.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: &key})
 	if err != nil {

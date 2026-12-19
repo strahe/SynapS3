@@ -969,21 +969,20 @@ type uploadProgressResponse struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
-// objectAdminStatusWithUpload derives the operator-facing status. It no longer
-// takes a separate upload status: that value described the same pipeline as
-// state, which is itself derived from the copy rows, so the two could only ever
-// agree or be wrong.
-func objectAdminStatusWithUpload(state model.ObjectState, inCache, inFilecoin bool) string {
-	if state == model.ObjectStateFailed {
-		return objectAdminStatusWarning
-	}
-	if state == model.ObjectStateDatabase {
-		return objectAdminStatusSuccess
-	}
-	if !inCache && !inFilecoin {
+func objectAdminStatus(version *model.ObjectVersion) string {
+	if version.LostOnTakeover && !version.InCache && !version.InFilecoin {
 		return objectAdminStatusUnavailable
 	}
-	switch state {
+	if version.State == model.ObjectStateFailed {
+		return objectAdminStatusWarning
+	}
+	if version.State == model.ObjectStateDatabase {
+		return objectAdminStatusSuccess
+	}
+	if !version.InCache && !version.InFilecoin {
+		return objectAdminStatusUnavailable
+	}
+	switch version.State {
 	case model.ObjectStateCached, model.ObjectStateUploading:
 		return objectAdminStatusUploading
 	case model.ObjectStateCommitting, model.ObjectStateReplicating:
@@ -1266,7 +1265,7 @@ func (s *Server) handleAPIBucketObjects(w http.ResponseWriter, r *http.Request) 
 			CurrentVersionID: o.VersionID,
 			Size:             o.Size,
 			State:            string(o.State),
-			Status:           objectAdminStatusWithUpload(o.State, o.InCache, o.InFilecoin),
+			Status:           objectAdminStatus(&o),
 			Progress:         uploadInfo.Progress,
 			Location:         objectLocationOf(&o),
 			ContentType:      o.ContentType,
@@ -1914,7 +1913,7 @@ func (s *Server) handleAPIBucketObjectStatusDetail(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, objectStatusDetailResponse{
 		VersionID: version.VersionID,
 		State:     string(version.State),
-		Status:    objectAdminStatusWithUpload(version.State, version.InCache, version.InFilecoin),
+		Status:    objectAdminStatus(version),
 		Progress:  uploadInfo.Progress,
 		Message:   uploadInfo.Message,
 		UpdatedAt: version.UpdatedAt.Format(time.RFC3339),
@@ -1959,7 +1958,7 @@ func (s *Server) handleAPIBucketObjectProvenance(w http.ResponseWriter, r *http.
 	resp := objectProvenanceResponse{
 		VersionID:  version.VersionID,
 		State:      string(version.State),
-		Status:     objectAdminStatusWithUpload(version.State, version.InCache, version.InFilecoin),
+		Status:     objectAdminStatus(version),
 		CopyHealth: emptyCopyHealthSummary(),
 		Copies:     make([]objectProvenanceCopyResponse, 0),
 		UpdatedAt:  version.UpdatedAt.Format(time.RFC3339),
@@ -1999,7 +1998,7 @@ func (s *Server) handleAPIBucketObjectProvenance(w http.ResponseWriter, r *http.
 		return
 	}
 	resp.Progress = uploadProgressResponseFromUpload(provenance.IngressCopy)
-	resp.Status = objectAdminStatusWithUpload(version.State, version.InCache, version.InFilecoin)
+	resp.Status = objectAdminStatus(version)
 	resp.PieceCID = provenance.Upload.PieceCID
 	resp.RequestedCopies = provenance.Upload.RequestedCopies
 	resp.SuccessCopies = len(readableCopies)
@@ -2140,7 +2139,7 @@ func (s *Server) handleAPIBucketObjectVersions(w http.ResponseWriter, r *http.Re
 			Key:            v.Key,
 			Size:           v.Size,
 			State:          string(v.State),
-			Status:         objectAdminStatusWithUpload(v.State, v.InCache, v.InFilecoin),
+			Status:         objectAdminStatus(&v.ObjectVersion),
 			IsDeleteMarker: v.IsDeleteMarker,
 			Progress:       uploadInfo.Progress,
 			Location:       objectLocationOf(&v.ObjectVersion),

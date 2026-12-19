@@ -24,7 +24,7 @@ CLI 需要 Admin 密码，见 [Admin 命令](../reference/cli.md#admin-命令)�
 | `userplus` | **User+** | 可以创建存储桶，直到拥有 `s3.max_buckets_per_user` 个；存储桶会动用钱包资金，且不能删除。可以访问自己拥有的存储桶。 |
 | `admin` | **Admin** | 可以访问所有存储桶，并管理 S3 API 操作。 |
 
-存储桶未加密时，任何人都能下载存到 Filecoin 的对象；存储桶名称始终在链上公开。不要在存储桶名称中包含敏感信息。见[数据可见性](../concepts/data-visibility.md)。
+任何人都能下载存到 Filecoin 的数据。对于加密存储桶，从 Filecoin 下载到的只有密文。存储桶名称在链上公开，名称中不要包含敏感信息。见[数据可见性](../concepts/data-visibility.md)。
 
 对象大小不能超过 1,065,353,216 字节，加密存储桶中不能超过 1,064,304,640 字节。对象键和分段上传的限制见[稳定限制](../reference/s3-compatibility.md#稳定限制)。示例上传下面这个测试文件，它补齐到 128 个字符，这样会存到 Filecoin：
 

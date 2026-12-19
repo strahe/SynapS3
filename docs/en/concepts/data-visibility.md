@@ -16,7 +16,7 @@ Data stored on Filecoin is public. Anyone can list the data sets a wallet pays f
 | Bucket names, and whether each bucket is encrypted | Anyone. They are written to data set metadata on chain. |
 | How many pieces a bucket stores, the size of each, when each was added or removed, and which storage providers hold them | Anyone. Encryption does not hide them. |
 | The wallet address that pays for the bucket | Anyone. |
-| Object keys, object metadata, and objects smaller than 127 bytes | Only SynapS3 and whoever can read its database. They are not sent to Filecoin. |
+| Object keys, object metadata, and objects smaller than 127 bytes | Anyone with read access to the database. Object keys can also appear in server logs. SynapS3 does not send this data to Filecoin. |
 
 Deleting a version does not take back what was already downloaded. Its data stays available from a storage provider until that provider removes it, and a storage provider that does not support deletion keeps its copy.
 
@@ -30,16 +30,12 @@ Encryption is chosen when a bucket is created and cannot be changed later:
 - The Admin API takes `encrypted` in `POST /api/v1/buckets`.
 - The S3 `CreateBucket` operation, and an Admin API request without `encrypted`, use `s3.encrypt_new_buckets`, which is `false` by default.
 
-The keys are derived from the wallet's private key (`filecoin.private_key`). SynapS3 stores no encryption key.
-
-- Without the private key, the objects of encrypted buckets cannot be read. Keep a backup of it.
-- Anyone who obtains the private key can decrypt the objects of every encrypted bucket.
-- The private key cannot be changed.
+SynapS3 derives encryption keys from the wallet's private key (`filecoin.private_key`) without storing the derived keys. Back up the private key and keep it secret. It cannot be changed, and anyone who has it can decrypt the data SynapS3 encrypts in every bucket.
 
 An encrypted bucket differs from one that is not encrypted in these ways:
 
 - An object can be at most 1,064,304,640 bytes.
-- Uploading bytes the bucket already holds stores them again and is paid for again. `CopyObject` within the bucket and restoring a version reuse the stored data.
+- Uploading the same object of at least 127 bytes again incurs another storage charge. `CopyObject` within the bucket and restoring a version reuse the stored data.
 - A version whose data was lost with the cache disk cannot be restored by uploading the same content again.
 - Data fetched directly from a storage provider or the CDN, including through the retrieval URLs the dashboard shows, is encrypted.
 
@@ -47,13 +43,17 @@ An encrypted bucket does not protect:
 
 - Objects smaller than 127 bytes, which are stored in the database unencrypted.
 - The parts of a multipart upload, which are in the local cache unencrypted until SynapS3 removes them after the upload is completed or aborted.
-- An object copied with `CopyObject` or `UploadPartCopy` into a bucket that is not encrypted. The copy is stored unencrypted and is public.
+- Copies in an unencrypted bucket. A copy made with `CopyObject` or assembled from parts copied with `UploadPartCopy` becomes public when it reaches Filecoin.
 
 The S3 server-side encryption headers are not supported; see [S3 Compatibility](../reference/s3-compatibility.md#operation-matrix).
 
 ## Existing Buckets
 
-A bucket that is not encrypted cannot be converted. To move its objects, create an encrypted bucket and copy into it, with an S3 client, every version you need to keep; an object larger than 1,064,304,640 bytes cannot be copied into an encrypted bucket. Then delete every version in the old bucket by version ID, or with **Permanently delete** in the dashboard; see [Versioning and Deletion](../reference/s3-compatibility.md#versioning-and-deletion). Data that was public may already have been downloaded.
+A bucket that is not encrypted cannot be converted. To migrate its objects, create an encrypted bucket.
+
+1. Use an S3 client to copy each version you need to keep. Leave versions larger than 1,064,304,640 bytes in the source bucket. They exceed the encrypted bucket's limit.
+2. Verify the contents of each destination version. You can read back a successful copy while it is still only in the local cache. For objects of at least 127 bytes, wait for [**Stored on Filecoin**](./filecoin-storage-flow.md#object-states) or verify that you can restore the version from an independent backup. For smaller objects, verify that you can restore the version from a [database backup](../configuration/runtime-data.md#back-up).
+3. Only then [permanently delete](../reference/s3-compatibility.md#versioning-and-deletion) the corresponding source versions by version ID. Keep any source version you could not copy or verify.
 
 ## Client-Side Encryption
 

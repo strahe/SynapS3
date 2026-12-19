@@ -183,18 +183,19 @@ func (b *SynapseBackend) putObjectStored(bucketName string, version *model.Objec
 }
 
 func objectSizeAPIError(err error) s3err.APIError {
+	var apiErr s3err.APIError
 	switch {
 	case errors.Is(err, objectlimits.ErrTooSmall):
-		apiErr := s3err.GetAPIError(s3err.ErrEntityTooSmall)
-		apiErr.Description = err.Error()
-		return apiErr
+		apiErr = s3err.GetAPIError(s3err.ErrEntityTooSmall)
 	case errors.Is(err, objectlimits.ErrTooLarge):
-		apiErr := s3err.GetAPIError(s3err.ErrEntityTooLarge)
-		apiErr.Description = err.Error()
-		return apiErr
+		apiErr = s3err.GetAPIError(s3err.ErrEntityTooLarge)
 	default:
 		return s3err.GetAPIError(s3err.ErrInvalidRequest)
 	}
+	if sizeErr, ok := errors.AsType[*objectlimits.SizeError](err); ok {
+		apiErr.Description = sizeErr.Error()
+	}
+	return apiErr
 }
 
 func (b *SynapseBackend) GetObject(ctx context.Context, input *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
@@ -1417,6 +1418,9 @@ func (b *SynapseBackend) ensureContentForBytes(
 	bucket *model.Bucket,
 	staged *stagedWrite,
 ) (*model.StorageContent, error) {
+	if bucket.Encrypted() != (staged.encryption != nil) {
+		return nil, errors.New("staged content does not match the bucket's encryption setting")
+	}
 	size, checksum := staged.file.Info.Size, staged.file.Info.Checksum
 	if checksum == "" {
 		return nil, errors.New("cannot identify content without a checksum")

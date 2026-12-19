@@ -41,7 +41,7 @@ Data moves through a node like this:
 
 Objects smaller than 127 bytes skip the cache and Filecoin and are stored in PostgreSQL; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 
-Anyone can download the objects stored on Filecoin unless their bucket is encrypted. See [Data Visibility](../concepts/data-visibility.md).
+Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. See [Data Visibility](../concepts/data-visibility.md).
 
 The local cache and the database hold data that may not be on Filecoin yet. Keep both on durable storage and back them up; see [Back Up](../configuration/runtime-data.md#back-up). For which ports to expose, see [Network Exposure](../operations/production-checklist.md#network-exposure).
 

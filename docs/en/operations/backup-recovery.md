@@ -39,7 +39,11 @@ When the cache directory is lost and the database is intact, startup reports `th
 
 Docker commands are in [Replace a Lost Cache](../getting-started/docker.md#replace-a-lost-cache).
 
-The takeover loses the data of objects that existed only in the cache, and cancels multipart uploads in progress; clients must start those uploads again. The listed objects stay listed and show as unavailable. Uploading the same content to the same bucket again restores one unless the bucket is encrypted; a normal delete hides one. They cannot be permanently deleted while their upload work is pending. A listed object marked as awaiting provider confirmation has a copy at a storage provider and becomes readable if the provider confirms it.
+The takeover cancels multipart uploads in progress. Clients must start them again. Versions that existed only in the lost cache remain listed as unavailable. A normal delete hides the object.
+
+- For an unencrypted bucket, upload the same content to that bucket again to restore the lost version.
+- In an encrypted bucket, uploading the same content creates a new version and cannot restore the old one. After takeover, SynapS3 cancels the old version's upload once it confirms that no data source remains and no provider request or confirmation is pending. You can then permanently delete that version.
+- A version awaiting provider confirmation becomes readable if the provider confirms its copy. Permanent deletion remains blocked while storage work is pending.
 
 ## If the Database Is Lost
 
@@ -67,6 +71,6 @@ If startup reports `the cache directory belongs to another database`, the backup
 | The database volume is full | Stop S3 traffic, free space or grow the volume, then check health. |
 | SynapS3 crashed | Restart it. Check health and task statistics, retry stopped batches, and review the result of any wallet operation that was running. |
 | Startup reports an incompatible database | See [If the Database Is Incompatible](#if-the-database-is-incompatible). |
-| The wallet private key is lost | There is no recovery. SynapS3 cannot start with the database, the wallet's funds cannot be used, and the objects of encrypted buckets cannot be read. |
+| The wallet private key is lost | There is no recovery. SynapS3 cannot start with the database, the wallet's funds cannot be used, and data encrypted by SynapS3 cannot be decrypted. |
 
 Recover through the dashboard, Admin API, or CLI. Do not edit the SynapS3 database directly.

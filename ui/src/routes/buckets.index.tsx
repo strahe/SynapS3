@@ -76,7 +76,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const [encryptedOverride, setEncryptedOverride] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { data: users = [], isLoading: usersLoading, error: usersError } = useS3Users()
-  const { data: settings, error: settingsError } = useSettings()
+  const { data: settings, error: settingsError, refetch: retrySettings, isFetching: loadingSettings } = useSettings()
   const createBucket = useCreateBucket()
   const navigate = useNavigate()
   const runtimeDefaultCopies = settings?.runtime_filecoin_default_copies
@@ -280,7 +280,18 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                 <FieldLabel htmlFor="bucket-encryption">Encrypt objects</FieldLabel>
                 <FieldDescription>{bucketEncryptionChoiceNote(encrypted === true)}</FieldDescription>
                 {encrypted === undefined && settingsError && (
-                  <FieldError>Could not load the encryption default: {settingsError.message}</FieldError>
+                  <FieldError>
+                    Could not load the default encryption setting.
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      disabled={loadingSettings}
+                      onClick={() => retrySettings()}
+                    >
+                      Retry
+                    </Button>
+                  </FieldError>
                 )}
               </FieldContent>
             </Field>

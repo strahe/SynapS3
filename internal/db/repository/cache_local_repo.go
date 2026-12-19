@@ -67,6 +67,7 @@ func (r *BunCacheLocalRepo) RestorePresence(ctx context.Context, observed CacheL
 	accessedAt := cacheeviction.NormalizeAccessTime(now)
 	result, err := r.db.NewUpdate().Model((*model.ObjectCache)(nil)).
 		Set("in_cache = ?", true).
+		Set("lost_on_takeover = FALSE").
 		Set("cache_accessed_at = GREATEST(cache_accessed_at, ?)", accessedAt).
 		Set("updated_at = ?", now).
 		Where("content_id = ?", observed.ContentID).

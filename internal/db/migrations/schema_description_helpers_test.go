@@ -19,19 +19,20 @@ type appliedColumn struct {
 	Default    string
 	PrimaryKey bool
 	Identity   bool
+	Generation string
 }
 
 func tableColumns(ctx context.Context, db bun.IDB, table string) ([]appliedColumn, error) {
 	return postgresColumns(ctx, db, table)
 }
 
-// postgresColumns leaves out generated columns, which no runtime model declares.
 func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedColumn, error) {
 	rows, err := db.QueryContext(ctx, `SELECT column_info.column_name,
 		       column_info.data_type,
 		       column_info.is_nullable = 'NO',
 		       column_info.column_default,
 		       column_info.is_identity = 'YES',
+		       a.attgenerated::text,
 		       EXISTS (
 		           SELECT 1
 		           FROM information_schema.table_constraints AS table_constraint
@@ -44,8 +45,9 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 		             AND key_column.column_name = column_info.column_name
 		       )
 		FROM information_schema.columns AS column_info
+		JOIN pg_attribute a ON a.attrelid = format('%I.%I', column_info.table_schema, column_info.table_name)::regclass
+		                   AND a.attnum = column_info.ordinal_position
 		WHERE column_info.table_schema = current_schema() AND column_info.table_name = ?
-		  AND column_info.is_generated = 'NEVER'
 		ORDER BY column_info.ordinal_position`, table)
 	if err != nil {
 		return nil, fmt.Errorf("reading columns of %s: %w", table, err)
@@ -53,10 +55,10 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 	defer func() { _ = rows.Close() }()
 	var columns []appliedColumn
 	for rows.Next() {
-		var name, sqlType string
+		var name, sqlType, generation string
 		var notNull, identity, primaryKey bool
 		var defaultValue sql.NullString
-		if err := rows.Scan(&name, &sqlType, &notNull, &defaultValue, &identity, &primaryKey); err != nil {
+		if err := rows.Scan(&name, &sqlType, &notNull, &defaultValue, &identity, &generation, &primaryKey); err != nil {
 			return nil, fmt.Errorf("reading columns of %s: %w", table, err)
 		}
 		columns = append(columns, appliedColumn{
@@ -66,6 +68,7 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 			Default:    normalizedSQLDefault(defaultValue.String),
 			PrimaryKey: primaryKey,
 			Identity:   identity,
+			Generation: generation,
 		})
 	}
 	if err := rows.Err(); err != nil {

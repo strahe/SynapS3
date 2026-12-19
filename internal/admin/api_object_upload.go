@@ -164,10 +164,13 @@ func slowDownReason(err error) (string, bool) {
 
 func (s *Server) writeObjectUploadSizeError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
-	code := "EntityTooSmall"
+	message := "EntityTooSmall"
 	if errors.Is(err, objectlimits.ErrTooLarge) {
 		status = http.StatusRequestEntityTooLarge
-		code = "EntityTooLarge"
+		message = "EntityTooLarge"
 	}
-	writeJSON(w, status, map[string]string{"error": code + ": " + err.Error()})
+	if sizeErr, ok := errors.AsType[*objectlimits.SizeError](err); ok {
+		message += ": " + sizeErr.Error()
+	}
+	writeJSON(w, status, map[string]string{"error": message})
 }

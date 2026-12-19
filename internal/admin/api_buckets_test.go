@@ -3837,10 +3837,17 @@ func TestAPIBucketStorageHealthAffectedVersionsClampsLimit(t *testing.T) {
 	}
 }
 
-// TestAPIBucketObjects_StatusMappingAndDetail pins the operator-facing status a
-// version maps to. Every input is now a fact about the content's copies or its
-// cache entry, so the mapping is exercised through those rather than through a
-// state column.
+func TestFailedUploadStatusAfterCacheTakeover(t *testing.T) {
+	version := &model.ObjectVersion{State: model.ObjectStateFailed}
+	if got := objectAdminStatus(version); got != objectAdminStatusWarning {
+		t.Fatalf("ordinary failure status = %q, want warning", got)
+	}
+	version.LostOnTakeover = true
+	if got := objectAdminStatus(version); got != objectAdminStatusUnavailable {
+		t.Fatalf("lost upload status = %q, want unavailable", got)
+	}
+}
+
 func TestAPIBucketObjects_StatusMappingAndDetail(t *testing.T) {
 	srv, repos := newBucketAPITestServer(t)
 	ctx := context.Background()
@@ -5228,6 +5235,12 @@ func TestAPIBucketObjectUpload_MapsUploaderErrors(t *testing.T) {
 			err:       s3err.APIError{Code: "EntityTooLarge", Description: objectlimits.TooLarge(objectlimits.MaxFOCUploadSize, objectlimits.MaxEncryptedObjectSize).Error(), HTTPStatusCode: http.StatusBadRequest},
 			status:    http.StatusRequestEntityTooLarge,
 			wantError: "EntityTooLarge: object size 1065353216 exceeds the maximum of 1064304640 bytes",
+		},
+		{
+			name:      "wrapped size error shows only the bucket limit",
+			err:       fmt.Errorf("staging object: %w", objectlimits.TooLarge(objectlimits.MaxEncryptedObjectSize+1, objectlimits.MaxEncryptedObjectSize)),
+			status:    http.StatusRequestEntityTooLarge,
+			wantError: "EntityTooLarge: object size 1064304641 exceeds the maximum of 1064304640 bytes",
 		},
 		{
 			name:      "http max bytes",

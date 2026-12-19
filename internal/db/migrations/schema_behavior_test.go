@@ -607,6 +607,8 @@ func TestCurrentSchemaEncryptionConstraints(t *testing.T) {
 		if err := db.QueryRow(insertContent+` RETURNING id`, bucketID, stored, plaintext, 4).Scan(&contentID); err != nil {
 			t.Fatalf("insert encrypted content: %v", err)
 		}
+		mustRejectStatement(t, db, `INSERT INTO object_cache (content_id, in_cache, lost_on_takeover, created_at, updated_at)
+			VALUES (?, TRUE, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, contentID)
 
 		// A version has the size of the object: of the plaintext when its
 		// content is encrypted, of the stored bytes otherwise.

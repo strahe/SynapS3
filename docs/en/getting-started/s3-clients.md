@@ -24,7 +24,7 @@ The CLI needs the Admin password; see [Admin Commands](../reference/cli.md#admin
 | `userplus` | **User+** | Creates buckets, which spend wallet funds and cannot be deleted, until it owns `s3.max_buckets_per_user`; accesses the buckets it owns. |
 | `admin` | **Admin** | Accesses all buckets and administers S3 API operations. |
 
-Anyone can download the objects stored on Filecoin unless their bucket is encrypted, and bucket names are always public on chain. Do not put sensitive information in bucket names. See [Data Visibility](../concepts/data-visibility.md).
+Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. Bucket names are public on chain, so keep sensitive information out of them. See [Data Visibility](../concepts/data-visibility.md).
 
 Objects can be at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an encrypted bucket. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits. The examples upload this test file, padded to 128 characters so that it is stored on Filecoin:
 

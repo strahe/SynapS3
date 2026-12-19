@@ -1105,6 +1105,8 @@ func selectLiveObjectVersionForStorageContent(
 	version := new(model.ObjectVersion)
 	q := db.NewSelect().
 		Model(version).
+		ColumnExpr("object_version.*").
+		ColumnExpr(lostOnTakeoverSQL("object_version.content_id")+" AS lost_on_takeover").
 		Where("is_delete_marker = ?", false).
 		Where("content_id = ?", upload.ID)
 	if len(excludedVersionIDs) > 0 {

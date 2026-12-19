@@ -785,7 +785,7 @@ function ObjectStatusIcon({
 }) {
   const [detailEnabled, setDetailEnabled] = useState(false)
   const detail = useObjectStatusDetail(bucketName, versionID, status === 'warning' && detailEnabled)
-  const progressPercent = uploadProgressPercent(progress)
+  const progressPercent = status === 'unavailable' ? null : uploadProgressPercent(progress)
   const displayLabel = objectStateLabel(state, status, progressPercent)
   const progressDetail =
     progressPercent === null || !progress
@@ -1371,7 +1371,8 @@ function UploadObjectsDialog({
         uploaded = true
         setItems(itemsSetSuccess(item.id, item.file.size))
       } catch (error) {
-        setItems(itemsSetFailed(item.id, errorMessage(error)))
+        const retryable = !(error instanceof APIError && error.status === 413)
+        setItems(itemsSetFailed(item.id, errorMessage(error), retryable))
       }
     }
     setUploading(false)
@@ -1549,7 +1550,7 @@ function itemsSetSuccess(id: string, total: number) {
   )
 }
 
-function itemsSetFailed(id: string, message: string, retryable = true) {
+function itemsSetFailed(id: string, message: string, retryable: boolean) {
   return updateUploadDialogItems((item) =>
     item.id === id ? { ...item, status: 'failed', retryable, error: message } : item
   )

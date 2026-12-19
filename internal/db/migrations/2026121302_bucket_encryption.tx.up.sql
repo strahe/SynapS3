@@ -5,6 +5,8 @@ ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS plaintext_checksum text;
 ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS plaintext_size bigint;
 ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS object_size bigint
   GENERATED ALWAYS AS (COALESCE(plaintext_size, content_size)) STORED;
+ALTER TABLE object_cache ADD COLUMN IF NOT EXISTS lost_on_takeover boolean NOT NULL DEFAULT false
+  CONSTRAINT chk_cache_takeover_loss CHECK (NOT lost_on_takeover OR NOT in_cache);
 
 DO $$
 BEGIN

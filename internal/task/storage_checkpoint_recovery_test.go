@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/ipfs/go-cid"
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -1156,30 +1157,13 @@ func TestStoreRestartAfterRetryCheckpointOnlyQueriesProvider(t *testing.T) {
 	}
 }
 
-func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
-	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{})
-	bucket := &model.Bucket{Name: "peer-source-wait", Status: model.BucketStatusActive, DefaultCopies: 2, MinimumDurableCopies: 1}
-	if err := runtime.repos.Buckets.Create(t.Context(), bucket); err != nil {
-		t.Fatal(err)
-	}
-	content, err := runtime.repos.Contents.EnsureContent(t.Context(), repository.EnsureContentInput{
-		BucketID: bucket.ID, ContentSize: 128, Checksum: testutil.StorageChecksum("peer-source-wait"), RequestedCopies: 2,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	version := &model.ObjectVersion{
-		VersionID: model.NewVersionID(), BucketID: bucket.ID, Key: "peer.bin",
-		ContentID: &content.ID, Size: 128, ETag: "peer", ContentType: "application/octet-stream",
-	}
-	if _, err := runtime.repos.Objects.CreateVersionAndSetCurrent(t.Context(), version); err != nil {
-		t.Fatal(err)
-	}
+func seedPendingTransferCopies(t *testing.T, runtime handlerTestRuntime, content *model.StorageContent) []model.StorageCopy {
+	t.Helper()
 	bindings := make([]*model.StorageDataSet, 2)
 	for i := range bindings {
 		providerID := testOnChainID(t, int64(61001+i))
 		binding, err := runtime.repos.Contents.EnsureDataSetBinding(t.Context(), repository.EnsureDataSetBindingInput{
-			BucketID: bucket.ID, ProviderID: providerID, CopyIndex: i, CreatedByContentID: content.ID,
+			BucketID: content.BucketID, ProviderID: providerID, CopyIndex: i, CreatedByContentID: content.ID,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1203,6 +1187,29 @@ func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
 	if err != nil || len(copies) != 2 {
 		t.Fatalf("copies = %#v, err:%v", copies, err)
 	}
+	return copies
+}
+
+func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{})
+	bucket := &model.Bucket{Name: "peer-source-wait", Status: model.BucketStatusActive, DefaultCopies: 2, MinimumDurableCopies: 1}
+	if err := runtime.repos.Buckets.Create(t.Context(), bucket); err != nil {
+		t.Fatal(err)
+	}
+	content, err := runtime.repos.Contents.EnsureContent(t.Context(), repository.EnsureContentInput{
+		BucketID: bucket.ID, ContentSize: 128, Checksum: testutil.StorageChecksum("peer-source-wait"), RequestedCopies: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := &model.ObjectVersion{
+		VersionID: model.NewVersionID(), BucketID: bucket.ID, Key: "peer.bin",
+		ContentID: &content.ID, Size: 128, ETag: "peer", ContentType: "application/octet-stream",
+	}
+	if _, err := runtime.repos.Objects.CreateVersionAndSetCurrent(t.Context(), version); err != nil {
+		t.Fatal(err)
+	}
+	copies := seedPendingTransferCopies(t, runtime, content)
 	peerTask := bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
 	cancel, done := runHandlerEngine(t, runtime)
 	defer stopHandlerEngine(t, cancel, done)
@@ -1218,4 +1225,85 @@ func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitTask(t, runtime, peerTask.ID, model.TaskStatusCompleted)
+}
+
+func TestCacheTakeoverCancelsPendingEncryptedCopies(t *testing.T) {
+	for _, phase := range []model.TaskType{model.TaskTypeStorageTransferPlan, model.TaskTypeStorageStore} {
+		t.Run(string(phase), func(t *testing.T) {
+			ctx := t.Context()
+			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: newLocalTestFilesystem(t)})
+			repos := runtime.repos
+			crypt := testutil.ObjectCrypt()
+			identity, err := repos.DeploymentIdentity.BindOrVerify(ctx, repository.BindDeploymentIdentityInput{
+				Payer: crypt.Owner().Hex(), ChainID: 314159,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repos.DeploymentIdentity.ConfirmCacheBinding(ctx, identity.CacheID); err != nil {
+				t.Fatal(err)
+			}
+			key, err := crypt.NewBucketKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket := &model.Bucket{
+				Name: "lost-encrypted", Status: model.BucketStatusReady, DefaultCopies: 2, MinimumDurableCopies: 2,
+				EncryptionGroupKeyID: &key.GroupKeyID, EncryptionCommitment: &key.Commitment,
+			}
+			if err := repos.Buckets.Create(ctx, bucket); err != nil {
+				t.Fatal(err)
+			}
+			content, err := repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
+				BucketID: bucket.ID, ContentSize: 400, Checksum: testutil.StorageChecksum("stored"), RequestedCopies: 2,
+				Encryption: &repository.ContentEncryption{PlaintextSize: 128, PlaintextChecksum: testutil.StorageChecksum("plain")},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			versions := []string{model.NewVersionID(), model.NewVersionID()}
+			for _, id := range versions {
+				if _, err := repos.Objects.CreateVersionAndSetCurrent(ctx, &model.ObjectVersion{
+					VersionID: id, BucketID: bucket.ID, Key: "object", ContentID: &content.ID,
+					Size: 128, ETag: "etag", ContentType: "application/octet-stream",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			copies := seedPendingTransferCopies(t, runtime, content)
+			ingress := bindCopyTask(t, runtime, &copies[0], phase)
+			peer := bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
+			for _, row := range []*model.Task{ingress, peer} {
+				waiting := runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+				if waiting.WaitReason == nil || *waiting.WaitReason != "source" {
+					t.Fatalf("task before takeover = %s", describeTask(waiting))
+				}
+			}
+			assertLocalPresence(t, runtime, content.ID, true)
+			if err := repos.CacheTakeover.Rebind(ctx, uuid.NewString()); err != nil {
+				t.Fatal(err)
+			}
+			wakeTask(t, runtime, ingress.ID)
+			runOneStorageTask(t, runtime, ingress, model.TaskStatusCancelled)
+			if got := loadCopy(t, runtime, copies[1].ID); got.TransferMethod != model.StorageCopyTransferMethodPeerPull {
+				t.Fatalf("peer promoted after losing the only source: %#v", got)
+			}
+			wakeTask(t, runtime, peer.ID)
+			runOneStorageTask(t, runtime, peer, model.TaskStatusCancelled)
+			for _, copyRow := range copies {
+				got := loadCopy(t, runtime, copyRow.ID)
+				if got.ActiveTaskID != nil || got.Status != model.StorageCopyStatusFailed {
+					t.Fatalf("copy after takeover = %#v", got)
+				}
+			}
+			for i, id := range versions {
+				deleted, err := repos.Objects.DeleteObjectVersionPermanently(ctx, repository.DeleteObjectVersionInput{
+					BucketID: bucket.ID, Key: "object", VersionID: id,
+				})
+				if err != nil || (deleted.StorageCleanup != nil) != (i == len(versions)-1) {
+					t.Fatalf("delete version %d: cleanup=%v, err=%v", i, deleted.StorageCleanup, err)
+				}
+			}
+		})
+	}
 }

@@ -135,7 +135,7 @@ SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发�
 
 ## 缓存
 
-`cache.max_size_gb` 是本地缓存用量上限，单位 GiB。使用缓存的写入在读取请求体之前先预留完整大小；放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。
+`cache.max_size_gb` 是本地缓存用量上限，单位 GiB，包含[写入预留的空间](../concepts/write-path-cache.md#写入)。缓存放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。
 
 | `cache.eviction_policy` | 行为 |
 | --- | --- |

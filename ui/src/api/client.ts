@@ -25,11 +25,14 @@ export const objectVersionAlreadyCurrentCode = 'object_version_already_current'
 export const minFOCUploadSize = 127
 export const maxFOCUploadSize = 1_065_353_216
 
+function uploadSizeError(maxSize?: number) {
+  return maxSize == null
+    ? 'File too large. Choose a smaller file.'
+    : `File too large. Choose a file no larger than ${maxSize} bytes.`
+}
+
 export function validateFOCUploadSize(size: number, maxSize: number = maxFOCUploadSize) {
-  if (size > maxSize) {
-    return `EntityTooLarge: object size must be no more than ${maxSize} bytes`
-  }
-  return null
+  return size > maxSize ? uploadSizeError(maxSize) : null
 }
 
 export interface AuthSession {
@@ -1450,14 +1453,21 @@ export const api = {
         try {
           body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined
         } catch {
-          reject(new Error(`API error: ${xhr.status}`))
-          return
+          if (xhr.status !== 413) {
+            reject(new Error(`API error: ${xhr.status}`))
+            return
+          }
         }
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(body as ObjectUploadResponse)
           return
         }
         const errorBody = body as { error?: string } | undefined
+        if (xhr.status === 413) {
+          const bucketLimit = typeof errorBody?.error === 'string' && errorBody.error.startsWith('EntityTooLarge:')
+          reject(new APIError(uploadSizeError(bucketLimit ? params.maxObjectSize : undefined), xhr.status))
+          return
+        }
         reject(new Error(errorBody?.error || `API error: ${xhr.status}`))
       }
       xhr.onerror = () => reject(new Error('Network error'))

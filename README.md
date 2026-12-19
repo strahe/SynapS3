@@ -31,7 +31,7 @@ Coming soon: replica repair for storage provider outages.
 
 A write returns success after the object is stored in the local cache and its metadata is committed. Reads use the local cache first, then a committed Filecoin replica. Objects smaller than 127 bytes are stored in the database instead.
 
-Anyone can download the objects stored on Filecoin unless their bucket is encrypted. See [Data Visibility](https://synaps3.strahe.com/en/concepts/data-visibility.html).
+Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. See [Data Visibility](https://synaps3.strahe.com/en/concepts/data-visibility.html).
 
 ## Core S3 Compatibility
 

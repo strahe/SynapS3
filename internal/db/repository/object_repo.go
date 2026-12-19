@@ -981,6 +981,7 @@ func withObjectVersionStorageColumns(q *bun.SelectQuery, alias string) *bun.Sele
 		ColumnExpr("COALESCE(storage_content.plaintext_checksum, storage_content.checksum, encode(sha256(" + alias + ".inline_data), 'hex'), '') AS checksum").
 		ColumnExpr("storage_content.piece_cid AS piece_cid").
 		ColumnExpr("COALESCE(object_cache_entry.in_cache, FALSE) AS in_cache").
+		ColumnExpr("COALESCE(object_cache_entry.lost_on_takeover, FALSE) AS lost_on_takeover").
 		ColumnExpr("object_cache_entry.cache_accessed_at AS cache_accessed_at").
 		ColumnExpr("CASE WHEN " + usableCopyExistsSQL(alias+".content_id") + " THEN TRUE ELSE FALSE END AS in_filecoin").
 		ColumnExpr(objectVersionStateSQL(alias) + " AS state").
@@ -2018,6 +2019,9 @@ func upsertContentCachePresence(ctx context.Context, db bun.IDB, contentID int64
 	query := db.NewInsert().Model(entry).On("CONFLICT (content_id) DO UPDATE").
 		Set("in_cache = EXCLUDED.in_cache").
 		Set("updated_at = EXCLUDED.updated_at")
+	if inCache {
+		query = query.Set("lost_on_takeover = FALSE")
+	}
 	if accessedAt != nil {
 		query = query.Set(`cache_accessed_at = CASE
 			WHEN object_cache.cache_accessed_at IS NULL OR object_cache.cache_accessed_at < EXCLUDED.cache_accessed_at

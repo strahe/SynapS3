@@ -262,7 +262,7 @@ curl -s -u admin "http://127.0.0.1:9090/api/v1/tasks/acknowledge/preview?type=st
 | `POST` | `/api/v1/s3-users/{accessKey}/secret` | 轮换 secret key。 |
 | `DELETE` | `/api/v1/s3-users/{accessKey}` | 删除 S3 用户。 |
 
-`GET /api/v1/settings` 还返回 `runtime_filecoin_default_copies` 和 `runtime_encrypt_new_buckets`，即当前进程使用的默认目标副本数和新存储桶是否加密；`config.filecoin.default_copies` 和 `config.s3.encrypt_new_buckets` 是下次重启后生效的已保存值。
+`runtime_available` 为 `true` 时，`GET /api/v1/settings` 返回 `runtime_filecoin_default_copies` 和 `runtime_encrypt_new_buckets`，即当前进程使用的默认目标副本数和新存储桶是否默认加密。设置模式下省略这两个字段。`config.filecoin.default_copies` 和 `config.s3.encrypt_new_buckets` 中保存的值在重启后生效。
 
 `POST /api/v1/s3-users` 接受 `role`（`user`、`userplus`、`admin`；默认 `user`）和可选的 `name`。`PUT` 接受其中任一字段；`"name": ""` 清除名称。名称最多 128 个字符，不能包含控制字符，且不能重复（区分大小写）；重复时返回 `409`。创建和轮换的响应中包含 secret key，之后不再显示。
 

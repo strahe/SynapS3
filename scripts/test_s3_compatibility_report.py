@@ -46,7 +46,8 @@ class CompatibilityReportTest(unittest.TestCase):
     ):
         changed = changed or {}
         events = [{"Action": changed.get(child, "pass"), "Test": f"{root}/{child}"} for child in children]
-        events += [{"Action": root_action, "Test": root}]
+        if root_action:
+            events += [{"Action": root_action, "Test": root}]
         encrypted_root = root + report.ENCRYPTED_SUFFIX
         encrypted = {child: "pass" for child in children} if encrypted_action else {}
         encrypted.update(encrypted_changed or {})
@@ -197,16 +198,42 @@ class CompatibilityReportTest(unittest.TestCase):
                         self.assertEqual(issues.count("encrypted buckets"), 1)
             self.write_results(json_path, root, children)
 
-    def test_missing_encrypted_root_preserves_reported_failures(self):
-        self.write_results(
-            self.clients_json, report.CLIENT_ROOT, list(report.CLIENTS),
-            encrypted_action=None, encrypted_changed={"mc": "fail", "rclone": "pass"},
-        )
-        summary, errors = self.run_report()
-        self.assertTrue(errors)
-        self.assertIn("**0/3 clients**", summary)
-        self.assertIn("Failed **1** · Skipped **0** · Missing **2**", summary)
-        self.assertIn("| MinIO Client, encrypted buckets | ❌ Failed |", summary)
+    def test_missing_root_invalidates_passing_children_in_either_suite(self):
+        for path, root, children, total in (
+            (self.matrix_json, report.MATRIX_ROOT, ["GetObject"], "**0/1 operations**"),
+            (self.clients_json, report.CLIENT_ROOT, list(report.CLIENTS), "**0/3 clients**"),
+        ):
+            for encrypted in (False, True):
+                with self.subTest(root=root, encrypted=encrypted):
+                    self.write_results(
+                        path, root, children,
+                        root_action="pass" if encrypted else None, encrypted_action=None if encrypted else "pass",
+                        encrypted_changed=dict.fromkeys(children, "pass"),
+                    )
+                    summary, errors = self.run_report()
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(total, summary)
+                    self.assertIn(f"Missing **{len(children)}**", summary)
+            self.write_results(path, root, children)
+
+    def test_missing_root_preserves_failures_and_duplicate_results(self):
+        for encrypted in (False, True):
+            with self.subTest(encrypted=encrypted):
+                self.write_results(
+                    self.clients_json, report.CLIENT_ROOT, list(report.CLIENTS),
+                    root_action="pass" if encrypted else None, encrypted_action=None if encrypted else "pass",
+                    changed=None if encrypted else {"mc": "fail"},
+                    encrypted_changed={"mc": "fail", "rclone": "pass"} if encrypted else None,
+                )
+                root = report.CLIENT_ROOT + (report.ENCRYPTED_SUFFIX if encrypted else "")
+                with self.clients_json.open("a", encoding="utf-8") as output:
+                    output.write(json.dumps({"Action": "pass", "Test": f"{root}/rclone"}) + "\n")
+                summary, errors = self.run_report()
+                self.assertTrue(errors)
+                self.assertIn("**0/3 clients**", summary)
+                self.assertIn("Failed **1** · Skipped **0** · Missing **1** · Invalid **1**", summary)
+                label = "MinIO Client, encrypted buckets" if encrypted else "MinIO Client"
+                self.assertIn(f"| {label} | ❌ Failed |", summary)
 
     def test_encrypted_failures_take_priority_over_plain_skips(self):
         self.write_results(
@@ -262,8 +289,9 @@ class CompatibilityReportTest(unittest.TestCase):
         self.assertIn("| AWS CLI | test-version | ✅ Passed | 1.77 s |", summary)
         self.assertIn("| rclone | test-version | ✅ Passed | 0.00 s |", summary)
         self.assertIn("| MinIO Client | test-version | ✅ Passed | 0.22 s |", summary)
-        self.assertIn("**Operation suite:** 3.70 s", summary)
-        self.assertIn("**Client suite:** 4.61 s", summary)
+        self.assertIn("**Operation suite (unencrypted buckets):** 3.70 s", summary)
+        self.assertIn("**Client suite (unencrypted buckets):** 4.61 s", summary)
+        self.assertEqual(summary.count("| Duration (unencrypted buckets) |"), 2)
         self.assertNotIn("99.00", summary)
 
     def test_invalid_elapsed_does_not_fail_verification(self):
@@ -273,7 +301,7 @@ class CompatibilityReportTest(unittest.TestCase):
                 summary, errors = self.run_report()
                 self.assertEqual(errors, [])
                 self.assertIn("| <code>GetObject</code> | Supported | ✅ Passed | — |", summary)
-                self.assertIn("**Operation suite:** —", summary)
+                self.assertIn("**Operation suite (unencrypted buckets):** —", summary)
 
     def test_client_versions_are_compact_with_full_evidence(self):
         versions = {

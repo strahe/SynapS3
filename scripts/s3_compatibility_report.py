@@ -188,16 +188,21 @@ def source_links(source_sha, github_context):
     return commit
 
 
-def with_encrypted(result, tests, root, name, label, errors, issues):
-    """Returns the worse of result and the item's result in the encrypted suite."""
-    root += ENCRYPTED_SUFFIX
-    encrypted = result_status(tests, f"{root}/{name}")
-    if encrypted != "pass" and (encrypted != "missing" or root in tests):
-        errors.append(f"{name} test on encrypted buckets is {encrypted}")
-        issues.append((f"{label}, encrypted buckets", RESULT_LABELS[encrypted]))
-    results = [result, encrypted]
-    if root not in tests:
-        results.append("missing")
+def combined_result(tests, root, name, label, errors, issues):
+    results = []
+    for suite, check, description in (
+        (root, label, "client test" if root == CLIENT_ROOT else "test"),
+        (root + ENCRYPTED_SUFFIX, f"{label}, encrypted buckets", "test on encrypted buckets"),
+    ):
+        result = result_status(tests, f"{suite}/{name}")
+        results.append(result)
+        if suite not in tests:
+            results.append("missing")
+            if result == "missing":
+                continue
+        if result != "pass":
+            errors.append(f"{name} {description} is {result}")
+            issues.append((check, RESULT_LABELS[result]))
     return min(results, key=RESULT_ORDER.index)
 
 
@@ -244,20 +249,12 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
     operations = {}
     groups = {}
     for operation, (_, area) in promised.items():
-        result = result_status(matrix_tests, f"{MATRIX_ROOT}/{operation}")
         groups.setdefault(area, []).append(operation)
-        if result != "pass":
-            errors.append(f"{operation} test is {result}")
-            issues.append((operation, RESULT_LABELS[result]))
-        operations[operation] = with_encrypted(result, matrix_tests, MATRIX_ROOT, operation, operation, errors, issues)
+        operations[operation] = combined_result(matrix_tests, MATRIX_ROOT, operation, operation, errors, issues)
 
     clients = {}
     for name in CLIENTS:
-        result = result_status(client_tests, f"{CLIENT_ROOT}/{name}")
-        if result != "pass":
-            errors.append(f"{name} client test is {result}")
-            issues.append((CLIENT_NAMES[name], RESULT_LABELS[result]))
-        clients[name] = with_encrypted(result, client_tests, CLIENT_ROOT, name, CLIENT_NAMES[name], errors, issues)
+        clients[name] = combined_result(client_tests, CLIENT_ROOT, name, CLIENT_NAMES[name], errors, issues)
         if versions[name] == "unavailable":
             errors.append(f"{name} version is unavailable")
             issues.append((CLIENT_NAMES[name], "Version unavailable."))
@@ -293,15 +290,15 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
             lines.append(f"| {cell(area)} | {group_counts['pass']}/{len(names)} | {RESULT_LABELS[result]} |")
     else:
         lines.append("Operation matrix unavailable.")
-    lines.extend(("", f"**Operation suite:** {duration(matrix_tests, MATRIX_ROOT)}"))
+    lines.extend(("", f"**Operation suite (unencrypted buckets):** {duration(matrix_tests, MATRIX_ROOT)}"))
 
-    lines.extend(("", "## Clients", "", "| Client | Version | Result | Duration |", "| :--- | :--- | :--- | ---: |"))
+    lines.extend(("", "## Clients", "", "| Client | Version | Result | Duration (unencrypted buckets) |", "| :--- | :--- | :--- | ---: |"))
     for name, result in clients.items():
         lines.append(
             f"| {CLIENT_NAMES[name]} | {cell(display_version(name, versions[name]))}"
             f" | {RESULT_LABELS[result]} | {duration(client_tests, f'{CLIENT_ROOT}/{name}')} |"
         )
-    lines.extend(("", f"**Client suite:** {duration(client_tests, CLIENT_ROOT)}"))
+    lines.extend(("", f"**Client suite (unencrypted buckets):** {duration(client_tests, CLIENT_ROOT)}"))
 
     details_label = f"Operation details · {len(operations)} operations" if operations else "Operation details"
     lines.extend(("", "<details open>", f"<summary>{html.escape(details_label)}</summary>", ""))
@@ -309,7 +306,7 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
         passed = sum(operations[name] == "pass" for name in names)
         lines.extend((
             f"### {cell(area)} · {passed}/{len(names)} passed", "",
-            "| Operation | Support | Result | Duration |", "| :--- | :--- | :--- | ---: |",
+            "| Operation | Support | Result | Duration (unencrypted buckets) |", "| :--- | :--- | :--- | ---: |",
         ))
         for name in names:
             lines.append(

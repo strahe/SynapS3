@@ -135,7 +135,7 @@ Connect to PostgreSQL directly or through a pooler in session mode. Transaction 
 
 ## Cache
 
-`cache.max_size_gb` caps local cache usage in GiB. A write that uses the cache reserves its full size before SynapS3 reads the body; if it does not fit, the write fails with `503 SlowDown`. See [Cache Full](../operations/troubleshooting.md#cache-full).
+`cache.max_size_gb` caps local cache usage in GiB, including [space reserved for writes](../concepts/write-path-cache.md#writes). If a write does not fit, it fails with `503 SlowDown`. See [Cache Full](../operations/troubleshooting.md#cache-full).
 
 | `cache.eviction_policy` | Behavior |
 | --- | --- |
