@@ -29,13 +29,14 @@ This policy covers SynapS3, its deployment, and its release workflows. The [thre
 
 ### Spending and recovery
 
+- Authorized S3 uploads and bucket creation may incur storage charges without granting wallet management privileges.
 - Require explicit operator requests for deposits, withdrawals, and unlimited FWSS approval. New provider replacements require confirmation of current prices.
 - Bind signatures to the intended payer, chain, contracts, and operation. Deduplicate Admin wallet operations by type and `client_request_id`. Reject conflicting amounts.
-- Background provider writes and chain transactions require a valid worker claim in execute mode and a durable checkpoint before submission.
+- For background tasks, only a worker in execute mode with a valid lease may initiate provider writes or chain transactions. Record each attempt durably before submission.
 - If a wallet broadcast is uncertain and its hash is unknown, stop the task. Rebroadcast only the verified original signed transaction. A submitted transaction requires a matching successful receipt for confirmation.
 
 ## Reportable Findings and Severity Context
 
 Report reachable paths to unauthorized access, corruption, data loss, service disruption, unintended spending, or artifact tampering. Identify the actor, required privileges, and deployment conditions. For build or test code, trace the impact to credentials, services, or published artifacts.
 
-Assess severity by exposure, scope, funds at risk, and reversibility. Distinguish authorized storage charges from duplicate payments and reversible delete markers from permanent version loss.
+Assess severity by exposure, scope, funds at risk, and reversibility. Distinguish reversible delete markers from permanent version loss.
