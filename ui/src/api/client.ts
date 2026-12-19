@@ -25,11 +25,14 @@ export const objectVersionAlreadyCurrentCode = 'object_version_already_current'
 export const minFOCUploadSize = 127
 export const maxFOCUploadSize = 1_065_353_216
 
-export function validateFOCUploadSize(size: number) {
-  if (size > maxFOCUploadSize) {
-    return `EntityTooLarge: object size must be no more than ${maxFOCUploadSize} bytes`
-  }
-  return null
+function uploadSizeError(maxSize?: number) {
+  return maxSize == null
+    ? 'File too large. Choose a smaller file.'
+    : `File too large. Choose a file no larger than ${maxSize} bytes.`
+}
+
+export function validateFOCUploadSize(size: number, maxSize: number = maxFOCUploadSize) {
+  return size > maxSize ? uploadSizeError(maxSize) : null
 }
 
 export interface AuthSession {
@@ -295,6 +298,8 @@ export interface BucketItem {
   default_copies: number
   minimum_durable_copies: number
   provider_selection_strategy: ProviderSelectionStrategy
+  encrypted: boolean
+  max_object_size: number
   status: BucketStatus
   setup_message?: string
   object_count: number
@@ -504,6 +509,8 @@ export interface BucketMutationResponse {
   default_copies: number
   minimum_durable_copies: number
   provider_selection_strategy: ProviderSelectionStrategy
+  encrypted: boolean
+  max_object_size: number
   status: string
 }
 
@@ -1098,6 +1105,7 @@ export interface SettingsData {
   writable: boolean
   runtime_available?: boolean
   runtime_filecoin_default_copies?: number
+  runtime_encrypt_new_buckets?: boolean
   restart_required: boolean
   s3_users: SettingsS3UsersStatus
   config: SettingsEditableConfig
@@ -1157,6 +1165,7 @@ export interface SettingsTLSConfig {
 export interface SettingsS3Config {
   region: string
   max_buckets_per_user: number
+  encrypt_new_buckets: boolean
 }
 
 export interface SettingsFilecoinConfig {
@@ -1332,6 +1341,7 @@ export const api = {
     default_copies?: number | null
     minimum_durable_copies?: number | null
     provider_selection_strategy?: ProviderSelectionStrategy
+    encrypted?: boolean
   }) =>
     fetchJSON<BucketMutationResponse>('/buckets', {
       method: 'POST',
@@ -1397,10 +1407,15 @@ export const api = {
   },
   uploadBucketObject: (
     name: string,
-    params: { key: string; file: File; onProgress?: (progress: ObjectUploadClientProgress) => void }
+    params: {
+      key: string
+      file: File
+      maxObjectSize?: number
+      onProgress?: (progress: ObjectUploadClientProgress) => void
+    }
   ) =>
     new Promise<ObjectUploadResponse>((resolve, reject) => {
-      const sizeError = validateFOCUploadSize(params.file.size)
+      const sizeError = validateFOCUploadSize(params.file.size, params.maxObjectSize)
       if (sizeError) {
         reject(new Error(sizeError))
         return
@@ -1438,14 +1453,21 @@ export const api = {
         try {
           body = xhr.responseText ? JSON.parse(xhr.responseText) : undefined
         } catch {
-          reject(new Error(`API error: ${xhr.status}`))
-          return
+          if (xhr.status !== 413) {
+            reject(new Error(`API error: ${xhr.status}`))
+            return
+          }
         }
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(body as ObjectUploadResponse)
           return
         }
         const errorBody = body as { error?: string } | undefined
+        if (xhr.status === 413) {
+          const bucketLimit = typeof errorBody?.error === 'string' && errorBody.error.startsWith('EntityTooLarge:')
+          reject(new APIError(uploadSizeError(bucketLimit ? params.maxObjectSize : undefined), xhr.status))
+          return
+        }
         reject(new Error(errorBody?.error || `API error: ${xhr.status}`))
       }
       xhr.onerror = () => reject(new Error('Network error'))

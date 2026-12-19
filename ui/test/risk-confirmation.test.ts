@@ -18,6 +18,7 @@ const metadata: Record<string, SettingsFieldMetadata> = {
   'server.max_requests': meta('Max Requests'),
   's3.region': meta('Region'),
   's3.max_buckets_per_user': meta('Max Buckets Per User'),
+  's3.encrypt_new_buckets': meta('Encrypt New Buckets'),
   'filecoin.network': meta('Filecoin Network'),
   'filecoin.rpc_url': meta('Filecoin RPC URL'),
   'filecoin.allow_private_networks': meta('Allow Private Networks'),
@@ -58,6 +59,7 @@ function baseConfig(): SettingsEditableConfig {
     s3: {
       region: 'us-east-1',
       max_buckets_per_user: 10,
+      encrypt_new_buckets: false,
     },
     filecoin: {
       network: 'calibration',
@@ -203,6 +205,22 @@ test('settings risk collection reports review-level infrastructure changes', () 
   )
   assert.deepEqual([...new Set(changes.map(classifySettingsRisk))], ['review'])
   assert.equal(settingsRiskNeedsStrongConfirmation(changes), false)
+})
+
+test('settings risk collection reports turning off encryption of new buckets, not turning it on', () => {
+  const encrypting = baseConfig()
+  encrypting.s3.encrypt_new_buckets = true
+
+  assert.deepEqual(
+    collectSettingsRiskChanges(encrypting, baseConfig(), {}, metadata).map((change) => [
+      change.field,
+      change.from,
+      change.to,
+      classifySettingsRisk(change),
+    ]),
+    [['s3.encrypt_new_buckets', 'true', 'false', 'review']]
+  )
+  assert.deepEqual(collectSettingsRiskChanges(baseConfig(), encrypting, {}, metadata), [])
 })
 
 test('settings risk collection ignores lowered server capacity limits', () => {

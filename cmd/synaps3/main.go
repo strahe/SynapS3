@@ -18,6 +18,7 @@ import (
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db"
 	"github.com/strahe/synaps3/internal/errtext"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/provider"
 	"github.com/strahe/synaps3/internal/synapse"
@@ -339,6 +340,11 @@ func runServe(ctx context.Context, src config.Source) (retErr error) {
 		return fmt.Errorf("running migrations: %w", err)
 	}
 
+	objectCrypt, err := objectcrypt.New(cfg.Filecoin.PrivateKey)
+	if err != nil {
+		return fmt.Errorf("initializing object encryption: %w", err)
+	}
+
 	// Initialize Filecoin SDK clients.
 	client, err := synapse.NewClient(ctx, synapse.ClientConfig{
 		PrivateKey:           cfg.Filecoin.PrivateKey,
@@ -413,6 +419,7 @@ func runServe(ctx context.Context, src config.Source) (retErr error) {
 			Epochs:       epochs,
 			CommitNonces: commitNonces,
 			RemovalChain: removalChain,
+			ObjectCrypt:  objectCrypt,
 		},
 		ProviderIdentity: admin.NewProviderIdentityResolver(cfg.Filecoin.RPCURL, logger),
 		Logger:           logger,

@@ -577,9 +577,9 @@ func testMatrixUploadErrors(t *testing.T, harness *systemtest.Harness, client *s
 	})
 }
 
-func testMatrixSSECustomerEncryption(t *testing.T, logger *slog.Logger) {
+func testMatrixSSECustomerEncryption(t *testing.T, logger *slog.Logger, encrypted bool) {
 	serverTLS, clientTLS := matrixTLSConfig(t)
-	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{ServerTLS: serverTLS})
+	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{ServerTLS: serverTLS, EncryptNewBuckets: encrypted})
 	if err != nil {
 		t.Fatal(err)
 	}

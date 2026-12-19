@@ -95,6 +95,7 @@ const enSidebar: DefaultTheme.Sidebar = [
     items: [
       { text: 'Write Path and Cache', link: '/en/concepts/write-path-cache' },
       { text: 'Filecoin Storage Flow', link: '/en/concepts/filecoin-storage-flow' },
+      { text: 'Data Visibility', link: '/en/concepts/data-visibility' },
     ],
   },
   {
@@ -140,6 +141,7 @@ const zhSidebar: DefaultTheme.Sidebar = [
     items: [
       { text: '写入路径与缓存', link: '/zh/concepts/write-path-cache' },
       { text: 'Filecoin 存储流程', link: '/zh/concepts/filecoin-storage-flow' },
+      { text: '数据可见性', link: '/zh/concepts/data-visibility' },
     ],
   },
   {

@@ -18,7 +18,8 @@ type appliedColumn struct {
 	NotNull    bool
 	Default    string
 	PrimaryKey bool
-	Generated  bool
+	Identity   bool
+	Generation string
 }
 
 func tableColumns(ctx context.Context, db bun.IDB, table string) ([]appliedColumn, error) {
@@ -31,6 +32,7 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 		       column_info.is_nullable = 'NO',
 		       column_info.column_default,
 		       column_info.is_identity = 'YES',
+		       a.attgenerated::text,
 		       EXISTS (
 		           SELECT 1
 		           FROM information_schema.table_constraints AS table_constraint
@@ -43,6 +45,8 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 		             AND key_column.column_name = column_info.column_name
 		       )
 		FROM information_schema.columns AS column_info
+		JOIN pg_attribute a ON a.attrelid = format('%I.%I', column_info.table_schema, column_info.table_name)::regclass
+		                   AND a.attnum = column_info.ordinal_position
 		WHERE column_info.table_schema = current_schema() AND column_info.table_name = ?
 		ORDER BY column_info.ordinal_position`, table)
 	if err != nil {
@@ -51,10 +55,10 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 	defer func() { _ = rows.Close() }()
 	var columns []appliedColumn
 	for rows.Next() {
-		var name, sqlType string
-		var notNull, generated, primaryKey bool
+		var name, sqlType, generation string
+		var notNull, identity, primaryKey bool
 		var defaultValue sql.NullString
-		if err := rows.Scan(&name, &sqlType, &notNull, &defaultValue, &generated, &primaryKey); err != nil {
+		if err := rows.Scan(&name, &sqlType, &notNull, &defaultValue, &identity, &generation, &primaryKey); err != nil {
 			return nil, fmt.Errorf("reading columns of %s: %w", table, err)
 		}
 		columns = append(columns, appliedColumn{
@@ -63,7 +67,8 @@ func postgresColumns(ctx context.Context, db bun.IDB, table string) ([]appliedCo
 			NotNull:    notNull,
 			Default:    normalizedSQLDefault(defaultValue.String),
 			PrimaryKey: primaryKey,
-			Generated:  generated,
+			Identity:   identity,
+			Generation: generation,
 		})
 	}
 	if err := rows.Err(); err != nil {

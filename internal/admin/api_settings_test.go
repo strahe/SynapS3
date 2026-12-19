@@ -148,6 +148,7 @@ func TestSettingsGETReportsRuntimeObservability(t *testing.T) {
 		addr:                  "127.0.0.1:9090",
 		settings:              setupSrv.settings,
 		filecoinDefaultCopies: 4,
+		encryptNewBuckets:     true,
 		logger:                testLogger(),
 	}
 	runtimeResp := getSettingsResponse(t, runtimeSrv)
@@ -159,6 +160,10 @@ func TestSettingsGETReportsRuntimeObservability(t *testing.T) {
 	}
 	if runtimeResp.RuntimeFilecoinDefaultCopies == nil || *runtimeResp.RuntimeFilecoinDefaultCopies != 4 {
 		t.Fatalf("runtime copies = %v, want current process value 4", runtimeResp.RuntimeFilecoinDefaultCopies)
+	}
+	if setupResp.RuntimeEncryptNewBuckets != nil || runtimeResp.RuntimeEncryptNewBuckets == nil || !*runtimeResp.RuntimeEncryptNewBuckets || runtimeResp.Config.S3.EncryptNewBuckets {
+		t.Fatalf("runtime encrypt new buckets: setup = %v, runtime = %v, saved = %t; want unavailable, the process value true, and the saved false",
+			setupResp.RuntimeEncryptNewBuckets, runtimeResp.RuntimeEncryptNewBuckets, runtimeResp.Config.S3.EncryptNewBuckets)
 	}
 	if runtimeResp.Config.Filecoin.DefaultCopies == 4 {
 		t.Fatal("saved next-start value unexpectedly matches injected runtime value; test no longer proves the distinction")
@@ -472,6 +477,7 @@ func TestSettingsPUTPersistsNonSecretFieldsAndReturnsRestartRequired(t *testing.
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings", strings.NewReader(`{
 		"server":{"port":":8088"},
+		"s3":{"encrypt_new_buckets":true},
 		"filecoin":{"network":"mainnet","with_cdn":true,"default_copies":3,"anchor_provider_tier":"endorsed","upload_speed_test":{"auto_scope":"all","retest_interval":"2h"}},
 		"cache":{
 			"max_size_gb":8,
@@ -516,6 +522,9 @@ func TestSettingsPUTPersistsNonSecretFieldsAndReturnsRestartRequired(t *testing.
 	}
 	if loaded.Server.Port != ":8088" {
 		t.Fatalf("saved server.port = %q, want :8088", loaded.Server.Port)
+	}
+	if !loaded.S3.EncryptNewBuckets || !resp.Config.S3.EncryptNewBuckets {
+		t.Fatalf("saved s3.encrypt_new_buckets = %t, response = %t, want true", loaded.S3.EncryptNewBuckets, resp.Config.S3.EncryptNewBuckets)
 	}
 	if loaded.Worker.Tasks.RemovalMaxPieces != 150 || loaded.Worker.Tasks.RemovalMaxWait != 5*time.Minute {
 		t.Fatalf("saved removal settings = %d/%s, want 150/5m", loaded.Worker.Tasks.RemovalMaxPieces, loaded.Worker.Tasks.RemovalMaxWait)
@@ -817,6 +826,7 @@ func TestSettingsPUTRejectsEnvManagedFieldChanges(t *testing.T) {
 		{name: "server tls key file", envName: "SYNAPS3_SERVER_TLS_KEY_FILE", payload: `{"server":{"tls":{"key_file":"/tmp/key.pem"}}}`, field: "server.tls.key_file"},
 		{name: "s3 region", envName: "SYNAPS3_S3_REGION", payload: `{"s3":{"region":"eu-west-1"}}`, field: "s3.region"},
 		{name: "s3 max buckets per user", envName: "SYNAPS3_S3_MAX_BUCKETS_PER_USER", payload: `{"s3":{"max_buckets_per_user":20}}`, field: "s3.max_buckets_per_user"},
+		{name: "s3 encrypt new buckets", envName: "SYNAPS3_S3_ENCRYPT_NEW_BUCKETS", payload: `{"s3":{"encrypt_new_buckets":true}}`, field: "s3.encrypt_new_buckets"},
 		{name: "filecoin network", envName: "SYNAPS3_FILECOIN_NETWORK", payload: `{"filecoin":{"network":"mainnet"}}`, field: "filecoin.network"},
 		{name: "filecoin rpc url", envName: "SYNAPS3_FILECOIN_RPC_URL", payload: `{"filecoin":{"rpc_url":"https://rpc.example.invalid"}}`, field: "filecoin.rpc_url"},
 		{name: "filecoin cdn", envName: "SYNAPS3_FILECOIN_WITH_CDN", payload: `{"filecoin":{"with_cdn":true}}`, field: "filecoin.with_cdn"},

@@ -89,6 +89,7 @@ type ObjectVersion struct {
 	PieceCID        *string     `bun:"type:text,scanonly"`
 	RetrievalURL    *string     `bun:"type:text,scanonly"`
 	InCache         bool        `bun:",scanonly"`
+	LostOnTakeover  bool        `bun:",scanonly"`
 	CacheAccessedAt *time.Time  `bun:",scanonly"`
 	InFilecoin      bool        `bun:",scanonly"`
 	State           ObjectState `bun:",scanonly"`
@@ -120,6 +121,7 @@ type ObjectCache struct {
 
 	ContentID                int64      `bun:",pk"`
 	InCache                  bool       `bun:",notnull"`
+	LostOnTakeover           bool       `bun:",notnull,default:false"`
 	CacheAccessedAt          *time.Time `bun:",nullzero"`
 	CachePresenceGeneration  int64      `bun:",notnull,default:0"`
 	CacheOperationGeneration int64      `bun:",notnull,default:0"`

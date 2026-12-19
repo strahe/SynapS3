@@ -14,7 +14,7 @@ function baseConfig(): SettingsEditableConfig {
       write_stall_timeout: '1m0s',
       tls: { enabled: false, cert_file: '', key_file: '' },
     },
-    s3: { region: 'us-east-1', max_buckets_per_user: 10 },
+    s3: { region: 'us-east-1', max_buckets_per_user: 10, encrypt_new_buckets: false },
     filecoin: {
       network: 'calibration',
       rpc_url: 'https://rpc.example.invalid',
@@ -87,6 +87,16 @@ test('settings payload includes the per-user bucket limit unless it is env-manag
   assert.equal(buildSettingsPayload(form, initial, {}).s3?.max_buckets_per_user, 25)
   const managed = buildSettingsPayload(form, initial, { 's3.max_buckets_per_user': 'SYNAPS3_S3_MAX_BUCKETS_PER_USER' })
   assert.equal(managed.s3?.max_buckets_per_user, undefined)
+})
+
+test('settings payload includes the new bucket encryption default unless it is env-managed', () => {
+  const initial = baseConfig()
+  const form = baseConfig()
+  form.s3.encrypt_new_buckets = true
+
+  assert.equal(buildSettingsPayload(form, initial, {}).s3?.encrypt_new_buckets, true)
+  const managed = buildSettingsPayload(form, initial, { 's3.encrypt_new_buckets': 'SYNAPS3_S3_ENCRYPT_NEW_BUCKETS' })
+  assert.equal(managed.s3?.encrypt_new_buckets, undefined)
 })
 
 test('settings payload includes S3 stall timeouts unless they are env-managed', () => {

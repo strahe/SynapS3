@@ -67,7 +67,7 @@ S3 clients retry `SlowDown` a few times by default and may give up before the co
 
 ## Cache Full
 
-A write that does not fit in the cache fails with `503 SlowDown`. Writes in progress reserve their full size, so a write can be refused while reported usage is below the limit.
+A write that does not fit in the cache fails with `503 SlowDown`. [Space reserved for writes](../concepts/write-path-cache.md#writes) can cause this even when reported usage is below the limit.
 
 ```bash
 synaps3 admin status
@@ -162,5 +162,5 @@ Check in order:
 1. The client uses path-style addressing.
 2. The access key and secret key are correct, and the user's role allows the operation; see [Create Credentials](../getting-started/s3-clients.md#create-credentials).
 3. The endpoint is correct: `http://localhost:8080` for local evaluation, or your HTTPS endpoint.
-4. The object is at most 1,065,353,216 bytes, and its key is within the [Stable Limits](../reference/s3-compatibility.md#stable-limits).
+4. The object size and key are within the [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 5. For `503 SlowDown`, see [S3 Requests Return SlowDown](#s3-requests-return-slowdown).

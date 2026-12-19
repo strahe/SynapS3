@@ -21,6 +21,7 @@ import (
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/errtext"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/providerbenchmark"
@@ -78,6 +79,9 @@ type FilecoinServices struct {
 	CommitNonces synapse.CommitNonceReader
 	ParkedPieces synapse.ParkedPieceChecker
 	RemovalChain synapse.RemovalChainReader
+	// ObjectCrypt encrypts and decrypts objects with the wallet key the other
+	// services sign with.
+	ObjectCrypt *objectcrypt.Service
 }
 
 // RuntimeOptions configures the application composition root. Database,
@@ -236,13 +240,14 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 	if err != nil {
 		return nil, fmt.Errorf("initializing task engine: %w", err)
 	}
-	appBackend := backend.New(repos, localCache, opts.Filecoin.Storage, cacheGate, accessTracker, logger,
+	appBackend := backend.New(repos, localCache, opts.Filecoin.Storage, cacheGate, accessTracker, opts.Filecoin.ObjectCrypt, logger,
 		backend.WithTransferCounters(transferCounters),
 		backend.WithTaskService(taskService),
 		backend.WithCacheEvictionMessages(points.BackendCacheEviction),
 		backend.WithEvictionPolicy(evictionPolicy),
 		backend.WithDefaultCopies(cfg.Filecoin.DefaultCopies),
 		backend.WithMaxBucketsPerUser(cfg.S3.MaxBucketsPerUser),
+		backend.WithEncryptNewBuckets(cfg.S3.EncryptNewBuckets),
 	)
 	iamService := s3iam.NewService(repos)
 	rootAccount, err := iamService.EnsureRootAccount(ctx)
@@ -286,6 +291,8 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 		WithObjectUploader(appBackend).
 		WithObjectVersionRestorer(appBackend).
 		WithObjectStorage(opts.Filecoin.Storage).
+		WithObjectCrypt(opts.Filecoin.ObjectCrypt).
+		WithEncryptNewBuckets(cfg.S3.EncryptNewBuckets).
 		WithEvictionPolicy(evictionPolicy).
 		WithSettings(opts.Settings).
 		WithCommitPolicy(cfg.Worker.Tasks, synapse.LegacyPieceStorageIDLimit(cfg.Filecoin.Network)).
@@ -437,6 +444,7 @@ func validateOptions(opts RuntimeOptions) error {
 		{name: "filecoin chain epochs", value: opts.Filecoin.Epochs},
 		{name: "filecoin commit nonces", value: opts.Filecoin.CommitNonces},
 		{name: "filecoin removal chain", value: opts.Filecoin.RemovalChain},
+		{name: "filecoin object encryption", value: opts.Filecoin.ObjectCrypt},
 	}
 	for _, dependency := range dependencies {
 		if isNil(dependency.value) {
@@ -701,6 +709,9 @@ func validateFilecoinIdentity(network string, services FilecoinServices) error {
 	}
 	if *services.Wallet.WalletIdentity().Identity != identity {
 		return errors.New("filecoin services disagree on their wallet")
+	}
+	if services.ObjectCrypt.Owner() != identity.Payer {
+		return errors.New("object encryption does not use the storage wallet")
 	}
 	return nil
 }

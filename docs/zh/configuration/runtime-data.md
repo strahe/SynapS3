@@ -13,9 +13,9 @@ SynapS3 把配置和缓存对象放在本地磁盘上，把元数据和小于 12
 | --- | --- | --- |
 | `config.toml` | `~/.synaps3/` | 设置和 Admin 凭据；通常还包含数据库 DSN 和钱包私钥。 |
 | `admin-initial-password` | `~/.synaps3/` | 非交互式 `synaps3 init` 或 `synaps3 admin-auth reset-password` 写入的 Admin 密码。 |
-| `cache/` | `~/.synaps3/cache/`，或 `cache.dir` | 缓存的对象数据，包括尚未存到 Filecoin 的对象，以及隐藏的标识文件 `.synaps3-cache-id`。 |
+| `cache/` | `~/.synaps3/cache/`，或 `cache.dir` | 缓存的对象数据，包括尚未存到 Filecoin 的对象，以及隐藏的标识文件 `.synaps3-cache-id`。加密存储桶的对象在这里是加密的，分段上传的分段不加密。 |
 | PostgreSQL 数据库 | `database.dsn` | 存储桶、对象、版本、副本、任务、钱包操作、S3 用户，以及小于 127 字节的对象数据。S3 secret key 以明文保存。 |
-| 环境变量中的密钥 | `.env` 或主机环境 | 私钥、DSN 和其他覆盖项。 |
+| 环境变量中的密钥 | `.env` 或主机环境 | 私钥、DSN 和其他覆盖项。私钥也用于解密[加密存储桶](../concepts/data-visibility.md#加密存储桶)。 |
 
 Docker 部署中，这些文件位于 `synaps3-data` 卷的 `/var/lib/synaps3/`，托管数据库位于 `synaps3-postgres-data` 卷。
 

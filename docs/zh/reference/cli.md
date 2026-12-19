@@ -104,7 +104,7 @@ synaps3 admin storage-confirmation list
 ### 设置
 
 - `settings get` 输出全部设置；指定字段时只输出该字段。
-- `settings set` 保存 `field=value` 键值对。由环境变量设置的字段会被拒绝。调高 `server.max_connections`、`server.max_requests` 或 `s3.max_buckets_per_user`、修改 `filecoin.network`、启用 `filecoin.allow_private_networks` 时需要 `--yes`。
+- `settings set` 保存 `field=value` 键值对。由环境变量设置的字段会被拒绝。调高 `server.max_connections`、`server.max_requests` 或 `s3.max_buckets_per_user`、修改 `filecoin.network`、启用 `filecoin.allow_private_networks`、关闭 `s3.encrypt_new_buckets` 时需要 `--yes`。
 - 保存的设置在重启后生效。
 
 ### 任务

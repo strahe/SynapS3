@@ -13,9 +13,9 @@ SynapS3 keeps its configuration and cached objects on local disk, and its metada
 | --- | --- | --- |
 | `config.toml` | `~/.synaps3/` | Settings and Admin credentials; often the database DSN and wallet private key. |
 | `admin-initial-password` | `~/.synaps3/` | Admin password written by a non-interactive `synaps3 init` or by `synaps3 admin-auth reset-password`. |
-| `cache/` | `~/.synaps3/cache/`, or `cache.dir` | Cached object data, including objects not yet stored on Filecoin, and the hidden identity file `.synaps3-cache-id`. |
+| `cache/` | `~/.synaps3/cache/`, or `cache.dir` | Cached object data, including objects not yet stored on Filecoin, and the hidden identity file `.synaps3-cache-id`. Objects of encrypted buckets are encrypted here; parts of multipart uploads are not. |
 | PostgreSQL database | `database.dsn` | Buckets, objects, versions, replicas, tasks, wallet operations, S3 users, and the data of objects smaller than 127 bytes. S3 secret keys are stored in plaintext. |
-| Environment secrets | `.env` or host environment | Private key, DSN, and other overrides. |
+| Environment secrets | `.env` or host environment | Private key, DSN, and other overrides. The private key also decrypts [encrypted buckets](../concepts/data-visibility.md#encrypted-buckets). |
 
 In the Docker deployment, the files are in `/var/lib/synaps3/` on the `synaps3-data` volume, and the managed database is on the `synaps3-postgres-data` volume.
 

@@ -14,6 +14,7 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
@@ -95,13 +96,14 @@ func (b *SynapseBackend) UploadPart(ctx context.Context, input *s3.UploadPartInp
 		return nil, s3err.GetAPIError(s3err.ErrNotImplemented)
 	}
 
-	upload, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
+	upload, bucket, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
 	if err != nil {
 		return nil, err
 	}
 	if upload.Key != *input.Key {
 		return nil, s3err.GetAPIError(s3err.ErrNoSuchUpload)
 	}
+	limit := objectlimits.MaxObjectSize(bucket.Encrypted())
 
 	partNum := int(*input.PartNumber)
 	if partNum < 1 || partNum > 10000 {
@@ -110,8 +112,8 @@ func (b *SynapseBackend) UploadPart(ctx context.Context, input *s3.UploadPartInp
 
 	// A part is reserved at its declared length, so an oversized one is rejected
 	// before it can be mistaken for a full cache.
-	if input.ContentLength != nil && *input.ContentLength > objectlimits.MaxFOCUploadSize {
-		return nil, objectSizeAPIError(&objectlimits.SizeError{Size: *input.ContentLength, Err: objectlimits.ErrTooLarge})
+	if input.ContentLength != nil && *input.ContentLength > limit {
+		return nil, objectSizeAPIError(objectlimits.TooLarge(*input.ContentLength, limit))
 	}
 
 	body, err := withWriteChecksum(input.Body, writeChecksums{
@@ -125,7 +127,7 @@ func (b *SynapseBackend) UploadPart(ctx context.Context, input *s3.UploadPartInp
 		return nil, contentWriteError(err)
 	}
 
-	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body)), declaredWriteSize(input.ContentLength))
+	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body), limit), declaredWriteSize(input.ContentLength))
 	if err != nil {
 		if errors.Is(err, objectlimits.ErrTooLarge) {
 			return nil, objectSizeAPIError(err)
@@ -166,7 +168,7 @@ func (b *SynapseBackend) UploadPartCopy(ctx context.Context, input *s3.UploadPar
 		return s3response.CopyPartResult{}, s3err.GetAPIError(s3err.ErrNotImplemented)
 	}
 
-	upload, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
+	upload, bucket, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
 	if err != nil {
 		return s3response.CopyPartResult{}, err
 	}
@@ -188,11 +190,18 @@ func (b *SynapseBackend) UploadPartCopy(ctx context.Context, input *s3.UploadPar
 		return s3response.CopyPartResult{}, s3err.GetInvalidArgumentErr(s3err.InvalidArgCopySourceObject, *input.CopySource)
 	}
 
+	limit := objectlimits.MaxObjectSize(bucket.Encrypted())
 	check := func(version *model.ObjectVersion) error {
-		return evaluateReadConditions(version.ETag, version.CreatedAt, versitybackend.PreConditions{
+		if err := evaluateReadConditions(version.ETag, version.CreatedAt, versitybackend.PreConditions{
 			IfMatch: input.CopySourceIfMatch, IfNoneMatch: input.CopySourceIfNoneMatch,
 			IfModSince: input.CopySourceIfModifiedSince, IfUnmodeSince: input.CopySourceIfUnmodifiedSince,
-		}, true)
+		}, true); err != nil {
+			return err
+		}
+		if version.Size > limit {
+			return objectSizeAPIError(objectlimits.TooLarge(version.Size, limit))
+		}
+		return nil
 	}
 	var srcResult *objectreader.Result
 	if srcVersionID != "" {
@@ -205,7 +214,7 @@ func (b *SynapseBackend) UploadPartCopy(ctx context.Context, input *s3.UploadPar
 	}
 	defer func() { _ = srcResult.Body.Close() }()
 
-	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(srcResult.Body), srcResult.Size)
+	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(srcResult.Body, limit), srcResult.Size)
 	if err != nil {
 		if errors.Is(err, objectlimits.ErrTooLarge) {
 			return s3response.CopyPartResult{}, objectSizeAPIError(err)
@@ -238,7 +247,7 @@ func (b *SynapseBackend) publishPart(ctx context.Context, bucket, key, uploadID 
 		return nil, err
 	}
 	defer release()
-	upload, err := b.getActiveUpload(ctx, uploadID, bucket)
+	upload, _, err := b.getActiveUpload(ctx, uploadID, bucket)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +296,7 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 	}
 	defer release()
 
-	upload, err := b.getActiveUpload(ctx, uploadID, bucketName)
+	upload, bucket, err := b.getActiveUpload(ctx, uploadID, bucketName)
 	if err != nil {
 		return s3response.CompleteMultipartUploadResult{}, "", err
 	}
@@ -352,30 +361,38 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 			}
 		}
 	}
+	limit := objectlimits.MaxObjectSize(bucket.Encrypted())
 	totalSize := int64(0)
 	for _, pn := range partNumbers {
 		size := dbPartMap[pn].Size
-		if size > objectlimits.MaxFOCUploadSize || totalSize > objectlimits.MaxFOCUploadSize-size {
-			return s3response.CompleteMultipartUploadResult{}, "", objectSizeAPIError(&objectlimits.SizeError{
-				Size: objectlimits.MaxFOCUploadSize + 1,
-				Err:  objectlimits.ErrTooLarge,
-			})
+		if size > limit || totalSize > limit-size {
+			return s3response.CompleteMultipartUploadResult{}, "", objectSizeAPIError(objectlimits.TooLarge(limit+1, limit))
 		}
 		totalSize += size
 	}
 
 	versionID := model.NewVersionID()
 
+	// An object held in the database is not encrypted.
+	var seal *sealing
+	var form cache.StoredForm
+	if key := objectcrypt.KeyOf(bucket); key != nil && totalSize >= objectlimits.MinFOCUploadSize {
+		seal = &sealing{crypt: b.crypt, key: *key}
+		form = seal.form
+	}
 	// Assemble into a staged file; the destination is content-addressed and
-	// only nameable once the assembled checksum resolves a content row.
-	staged, assembledETags, err := b.cache.AssemblePartsStaged(ctx, bucketName, stagingCacheKey(versionID), uploadID, partNumbers)
+	// only nameable once the staged checksum resolves a content row.
+	file, assembledETags, err := b.cache.AssemblePartsStaged(ctx, bucketName, stagingCacheKey(versionID), uploadID, partNumbers, form)
 	if err != nil {
 		return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(fmt.Errorf("assembling parts: %w", err))
 	}
-	defer func() { _ = staged.Rollback() }()
-	cacheInfo := staged.Info
+	defer func() { _ = file.Rollback() }()
+	staged := &stagedWrite{file: file, size: file.Info.Size}
+	if seal != nil {
+		staged = seal.staged(file)
+	}
 
-	if cacheInfo.Size != totalSize || len(assembledETags) != len(partNumbers) {
+	if staged.size != totalSize || len(assembledETags) != len(partNumbers) {
 		return s3response.CompleteMultipartUploadResult{}, "", s3err.GetAPIError(s3err.ErrInvalidPart)
 	}
 	for i, pn := range partNumbers {
@@ -398,7 +415,7 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 		VersionID:         versionID,
 		BucketID:          upload.BucketID,
 		Key:               keyName,
-		Size:              cacheInfo.Size,
+		Size:              staged.size,
 		ETag:              s3ETag,
 		ContentType:       upload.ContentType,
 		Metadata:          upload.Metadata,
@@ -427,10 +444,10 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 		return txRepos.Multiparts.DeletePartsExcept(ctx, uploadID, partNumbers)
 	}
 
-	if cacheInfo.Size < objectlimits.MinFOCUploadSize {
+	if staged.size < objectlimits.MinFOCUploadSize {
 		// Too small for Filecoin: the assembled bytes go into the version and the
 		// staged file is discarded.
-		data, err := readStaged(staged)
+		data, err := readStaged(file)
 		if err != nil {
 			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(fmt.Errorf("reading assembled parts: %w", err))
 		}
@@ -440,11 +457,7 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(err)
 		}
 	} else {
-		mpBucket, err := b.repos.Buckets.GetByID(ctx, upload.BucketID)
-		if err != nil {
-			return s3response.CompleteMultipartUploadResult{}, "", fmt.Errorf("loading bucket for multipart completion: %w", err)
-		}
-		content, err := b.ensureContentForBytes(ctx, b.repos, mpBucket, cacheInfo.Size, cacheInfo.Checksum)
+		content, err := b.ensureContentForBytes(ctx, b.repos, bucket, staged)
 		if err != nil {
 			return s3response.CompleteMultipartUploadResult{}, "", err
 		}
@@ -452,7 +465,7 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 		cacheKey := model.ContentCacheKey(content.ID)
 		cacheCommitted := false
 		err = b.cacheGate.Commit(ctx, cacheKey, func() error {
-			if err := staged.CommitAs(bucketName, cacheKey); err != nil {
+			if err := file.CommitAs(bucketName, cacheKey); err != nil {
 				return fmt.Errorf("committing assembled cache file: %w", err)
 			}
 			cacheCommitted = true
@@ -507,7 +520,7 @@ func (b *SynapseBackend) AbortMultipartUpload(ctx context.Context, input *s3.Abo
 	}
 	defer release()
 
-	upload, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
+	upload, _, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
 	if err != nil {
 		return err
 	}
@@ -599,7 +612,7 @@ func (b *SynapseBackend) ListParts(ctx context.Context, input *s3.ListPartsInput
 		return s3response.ListPartsResult{}, s3err.GetAPIError(s3err.ErrNotImplemented)
 	}
 
-	upload, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
+	upload, _, err := b.getActiveUpload(ctx, *input.UploadId, *input.Bucket)
 	if err != nil {
 		return s3response.ListPartsResult{}, err
 	}
@@ -658,20 +671,20 @@ func (b *SynapseBackend) ListParts(ctx context.Context, input *s3.ListPartsInput
 
 // getActiveUpload retrieves a multipart upload that is in "initiated" status
 // and belongs to the given bucket.
-func (b *SynapseBackend) getActiveUpload(ctx context.Context, uploadID, bucketName string) (*model.MultipartUpload, error) {
+func (b *SynapseBackend) getActiveUpload(ctx context.Context, uploadID, bucketName string) (*model.MultipartUpload, *model.Bucket, error) {
 	bucket, err := b.getBucket(ctx, bucketName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	upload, err := b.repos.Multiparts.GetByUploadID(ctx, uploadID)
 	if err != nil {
-		return nil, fmt.Errorf("querying multipart upload: %w", err)
+		return nil, nil, fmt.Errorf("querying multipart upload: %w", err)
 	}
 	if upload == nil || upload.BucketID != bucket.ID || upload.Status != model.MultipartStatusInitiated {
-		return nil, s3err.GetAPIError(s3err.ErrNoSuchUpload)
+		return nil, nil, s3err.GetAPIError(s3err.ErrNoSuchUpload)
 	}
-	return upload, nil
+	return upload, bucket, nil
 }
 
 // computeMultipartETag produces the S3 multipart ETag:

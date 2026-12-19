@@ -36,7 +36,7 @@ synaps3 admin settings get
 | 配置段 | 控制内容 |
 | --- | --- |
 | `server` | S3 API 监听地址、连接和请求上限、TLS。 |
-| `s3` | 向 S3 客户端报告的区域。 |
+| `s3` | 向 S3 客户端报告的区域、每个用户的存储桶上限，以及新存储桶是否加密。 |
 | `filecoin` | 网络、RPC 端点、钱包、私有网络中的存储提供方 URL、CDN 检索、默认目标副本数和存储提供方选择。 |
 | `filecoin.observability` | 存储提供方和数据集健康检查。 |
 | `filecoin.upload_speed_test` | 自动上传测速。 |
@@ -57,6 +57,7 @@ synaps3 admin settings get
 | `server.write_stall_timeout` | `1m` |
 | `s3.region` | `us-east-1` |
 | `s3.max_buckets_per_user` | `10` |
+| `s3.encrypt_new_buckets` | `false` |
 | `filecoin.network` | `calibration` |
 | `filecoin.rpc_url` | `https://api.calibration.node.glif.io/rpc/v1` |
 | `filecoin.default_copies` | `3` |
@@ -124,6 +125,8 @@ SynapS3 进程必须能读取这两个文件。不启用原生 TLS 时，生产 
 
 `userplus` 角色的 S3 用户拥有的存储桶达到 `s3.max_buckets_per_user` 个后，它的 `CreateBucket` 请求会被拒绝。存储桶不能删除，所以这是终身额度。你在仪表盘替该用户创建的存储桶计入这个数量，但不受它限制。
 
+`s3.encrypt_new_buckets` 决定创建时未作选择的存储桶是否加密。S3 的 `CreateBucket` 请求始终使用它，仪表盘用它作为预选值。已有存储桶保留各自的选择。见[加密存储桶](../concepts/data-visibility.md#加密存储桶)。
+
 SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发送数据的累计时间不能超过 `server.read_stall_timeout`，等待客户端接收数据的累计时间不能超过 `server.write_stall_timeout`。某个方向每传输 8 KiB，该方向重新计时；发出响应数据也会让读方向重新计时。客户端让 SynapS3 等满一个超时时长仍没有传完 8 KiB，连接会被断开。
 
 ## 数据库
@@ -132,7 +135,7 @@ SynapS3 会关闭不再有进展的 S3 连接。一条连接等待客户端发�
 
 ## 缓存
 
-`cache.max_size_gb` 是本地缓存用量上限，单位 GiB。使用缓存的写入在读取请求体之前先预留完整大小；放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。
+`cache.max_size_gb` 是本地缓存用量上限，单位 GiB，包含[写入预留的空间](../concepts/write-path-cache.md#写入)。缓存放不下时，写入失败并返回 `503 SlowDown`。见[缓存已满](../operations/troubleshooting.md#缓存已满)。
 
 | `cache.eviction_policy` | 行为 |
 | --- | --- |

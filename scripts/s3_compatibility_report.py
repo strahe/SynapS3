@@ -16,8 +16,10 @@ from urllib.parse import quote, urlsplit
 
 MATRIX_ROOT = "TestS3CompatibilityMatrix"
 CLIENT_ROOT = "TestS3Clients"
+ENCRYPTED_SUFFIX = "Encrypted"
 CLIENTS = {"AWS_CLI": ("aws", "--version"), "rclone": ("rclone", "version"), "mc": ("mc", "--version")}
 CLIENT_NAMES = {"AWS_CLI": "AWS CLI", "rclone": "rclone", "mc": "MinIO Client"}
+RESULT_ORDER = ("fail", "duplicate", "missing", "skip", "pass")
 RESULT_LABELS = {
     "pass": "✅ Passed",
     "fail": "❌ Failed",
@@ -186,6 +188,24 @@ def source_links(source_sha, github_context):
     return commit
 
 
+def combined_result(tests, root, name, label, errors, issues):
+    results = []
+    for suite, check, description in (
+        (root, label, "client test" if root == CLIENT_ROOT else "test"),
+        (root + ENCRYPTED_SUFFIX, f"{label}, encrypted buckets", "test on encrypted buckets"),
+    ):
+        result = result_status(tests, f"{suite}/{name}")
+        results.append(result)
+        if suite not in tests:
+            results.append("missing")
+            if result == "missing":
+                continue
+        if result != "pass":
+            errors.append(f"{name} {description} is {result}")
+            issues.append((check, RESULT_LABELS[result]))
+    return min(results, key=RESULT_ORDER.index)
+
+
 def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, github_context=None):
     errors = []
     issues = []
@@ -216,11 +236,12 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
         ("matrix", matrix_tests, matrix_package, MATRIX_ROOT),
         ("clients", client_tests, client_package, CLIENT_ROOT),
     ):
-        result = result_status(tests, root_test)
         suite = "Operation suite" if label == "matrix" else "Client suite"
-        if result != "pass":
-            errors.append(f"{label} root test did not pass: {root_test}")
-            issues.append((suite, RESULT_LABELS[result]))
+        for root, check in ((root_test, suite), (root_test + ENCRYPTED_SUFFIX, f"{suite}, encrypted buckets")):
+            result = result_status(tests, root)
+            if result != "pass":
+                errors.append(f"{label} root test did not pass: {root}")
+                issues.append((check, RESULT_LABELS[result]))
         if package != ["pass"]:
             errors.append(f"{label} Go package did not pass")
             issues.append((suite, "Go package did not pass."))
@@ -228,20 +249,12 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
     operations = {}
     groups = {}
     for operation, (_, area) in promised.items():
-        result = result_status(matrix_tests, f"{MATRIX_ROOT}/{operation}")
-        operations[operation] = result
         groups.setdefault(area, []).append(operation)
-        if result != "pass":
-            errors.append(f"{operation} test is {result}")
-            issues.append((operation, RESULT_LABELS[result]))
+        operations[operation] = combined_result(matrix_tests, MATRIX_ROOT, operation, operation, errors, issues)
 
     clients = {}
     for name in CLIENTS:
-        result = result_status(client_tests, f"{CLIENT_ROOT}/{name}")
-        clients[name] = result
-        if result != "pass":
-            errors.append(f"{name} client test is {result}")
-            issues.append((CLIENT_NAMES[name], RESULT_LABELS[result]))
+        clients[name] = combined_result(client_tests, CLIENT_ROOT, name, CLIENT_NAMES[name], errors, issues)
         if versions[name] == "unavailable":
             errors.append(f"{name} version is unavailable")
             issues.append((CLIENT_NAMES[name], "Version unavailable."))
@@ -273,21 +286,19 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
         lines.extend(("| Area | Verified | Result |", "| :--- | ---: | :--- |"))
         for area, names in groups.items():
             group_counts = Counter(operations[name] for name in names)
-            result = next((
-                state for state in ("fail", "duplicate", "missing", "skip") if group_counts[state]
-            ), "pass")
+            result = min(group_counts, key=RESULT_ORDER.index)
             lines.append(f"| {cell(area)} | {group_counts['pass']}/{len(names)} | {RESULT_LABELS[result]} |")
     else:
         lines.append("Operation matrix unavailable.")
-    lines.extend(("", f"**Operation suite:** {duration(matrix_tests, MATRIX_ROOT)}"))
+    lines.extend(("", f"**Operation suite (unencrypted buckets):** {duration(matrix_tests, MATRIX_ROOT)}"))
 
-    lines.extend(("", "## Clients", "", "| Client | Version | Result | Duration |", "| :--- | :--- | :--- | ---: |"))
+    lines.extend(("", "## Clients", "", "| Client | Version | Result | Duration (unencrypted buckets) |", "| :--- | :--- | :--- | ---: |"))
     for name, result in clients.items():
         lines.append(
             f"| {CLIENT_NAMES[name]} | {cell(display_version(name, versions[name]))}"
             f" | {RESULT_LABELS[result]} | {duration(client_tests, f'{CLIENT_ROOT}/{name}')} |"
         )
-    lines.extend(("", f"**Client suite:** {duration(client_tests, CLIENT_ROOT)}"))
+    lines.extend(("", f"**Client suite (unencrypted buckets):** {duration(client_tests, CLIENT_ROOT)}"))
 
     details_label = f"Operation details · {len(operations)} operations" if operations else "Operation details"
     lines.extend(("", "<details open>", f"<summary>{html.escape(details_label)}</summary>", ""))
@@ -295,7 +306,7 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
         passed = sum(operations[name] == "pass" for name in names)
         lines.extend((
             f"### {cell(area)} · {passed}/{len(names)} passed", "",
-            "| Operation | Support | Result | Duration |", "| :--- | :--- | :--- | ---: |",
+            "| Operation | Support | Result | Duration (unencrypted buckets) |", "| :--- | :--- | :--- | ---: |",
         ))
         for name in names:
             lines.append(

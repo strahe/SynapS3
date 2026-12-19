@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/fnv"
 	"io"
 	"io/fs"
@@ -740,7 +741,56 @@ func (f *Filesystem) PutPartStaged(ctx context.Context, uploadID string, partNum
 	return f.putStaged(ctx, ".multipart", filepath.Join(uploadID, fmt.Sprintf("%d", partNumber)), r, size, true)
 }
 
-func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadID string, partNumbers []int) (*StagedObject, []string, error) {
+// partsReader reads part files one after another and records the MD5 of each
+// part it has read to its end.
+type partsReader struct {
+	paths   []string
+	numbers []int
+	etags   []string
+	file    *os.File
+	md5     hash.Hash
+}
+
+func (p *partsReader) Read(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	for {
+		index := len(p.etags)
+		if p.file == nil {
+			if index == len(p.paths) {
+				return 0, io.EOF
+			}
+			file, err := os.Open(p.paths[index])
+			if err != nil {
+				return 0, fmt.Errorf("opening part %d: %w", p.numbers[index], err)
+			}
+			p.file, p.md5 = file, md5.New()
+		}
+		n, err := p.file.Read(b)
+		p.md5.Write(b[:n])
+		if err != nil && err != io.EOF {
+			return n, fmt.Errorf("reading part %d: %w", p.numbers[index], err)
+		}
+		if err == io.EOF {
+			_ = p.file.Close()
+			p.file = nil
+			p.etags = append(p.etags, hex.EncodeToString(p.md5.Sum(nil)))
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+}
+
+func (p *partsReader) Close() {
+	if p.file != nil {
+		_ = p.file.Close()
+		p.file = nil
+	}
+}
+
+func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadID string, partNumbers []int, form StoredForm) (*StagedObject, []string, error) {
 	dst, err := f.safePath(bucket, key)
 	if err != nil {
 		return nil, nil, err
@@ -765,7 +815,20 @@ func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadI
 		expectedSize += stat.Size()
 	}
 
-	res, err := f.reserve(expectedSize)
+	parts := &partsReader{paths: partFiles, numbers: partNumbers}
+	defer parts.Close()
+	var source io.Reader = parts
+	stagedSize := expectedSize
+	if form != nil {
+		stored, maxStored, err := form(parts, expectedSize)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer func() { _ = stored.Close() }()
+		source, stagedSize = stored, maxStored
+	}
+
+	res, err := f.reserve(stagedSize)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -785,28 +848,13 @@ func (f *Filesystem) AssemblePartsStaged(_ context.Context, bucket, key, uploadI
 	}()
 
 	sha256Hash := sha256.New()
-	w := &sizeLimitWriter{w: io.MultiWriter(file, sha256Hash), remaining: expectedSize}
+	w := &sizeLimitWriter{w: io.MultiWriter(file, sha256Hash), remaining: stagedSize}
 
-	var totalSize int64
-	partETags := make([]string, 0, len(partNumbers))
-
-	for i, pn := range partNumbers {
-		pf, openErr := os.Open(partFiles[i])
-		if openErr != nil {
-			return nil, nil, fmt.Errorf("opening part %d: %w", pn, openErr)
-		}
-
-		partMD5 := md5.New()
-		pr := io.TeeReader(pf, partMD5)
-
-		n, copyErr := io.Copy(w, pr)
-		_ = pf.Close()
-		if copyErr != nil {
-			return nil, nil, fmt.Errorf("copying part %d: %w", pn, copyErr)
-		}
-		totalSize += n
-		partETags = append(partETags, hex.EncodeToString(partMD5.Sum(nil)))
+	totalSize, err := io.Copy(w, source)
+	if err != nil {
+		return nil, nil, err
 	}
+	partETags := parts.etags
 
 	if err := file.Sync(); err != nil {
 		return nil, nil, fmt.Errorf("fsync assembled file: %w", err)

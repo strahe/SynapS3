@@ -123,10 +123,9 @@ func TestMigrationsPreserveDataOnRepeatAndMarkerRecovery(t *testing.T) {
 	})
 }
 
-func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
-	const name = "2026120801"
-	db := newPostgresMigrationDB(t)
-	ctx := t.Context()
+// migrateBefore applies the migrations that precede name.
+func migrateBefore(t *testing.T, db *bun.DB, name string) {
+	t.Helper()
 	earlier := migrate.NewMigrations()
 	for _, migration := range Migrations.Sorted() {
 		if migration.Name < name {
@@ -134,12 +133,19 @@ func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
 		}
 	}
 	before := newMigrator(db, earlier)
-	if err := before.Init(ctx); err != nil {
+	if err := before.Init(t.Context()); err != nil {
 		t.Fatalf("initialize migrator: %v", err)
 	}
-	if _, err := before.Migrate(ctx); err != nil {
+	if _, err := before.Migrate(t.Context()); err != nil {
 		t.Fatalf("apply earlier migrations: %v", err)
 	}
+}
+
+func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
+	const name = "2026120801"
+	db := newPostgresMigrationDB(t)
+	ctx := t.Context()
+	migrateBefore(t, db, name)
 
 	bucketID := insertSchemaTestBucket(t, db, "inline-data-migration")
 	contentID := insertSchemaTestContent(t, db, bucketID, "existing-version")
@@ -182,23 +188,61 @@ func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
 	}
 }
 
+func TestBucketEncryptionMigrationKeepsExistingVersions(t *testing.T) {
+	const name = "2026121302"
+	db := newPostgresMigrationDB(t)
+	ctx := t.Context()
+	migrateBefore(t, db, name)
+
+	bucketID := insertSchemaTestBucket(t, db, "bucket-encryption-migration")
+	contentID := insertSchemaTestContent(t, db, bucketID, "existing-content")
+	if _, err := db.ExecContext(ctx, `INSERT INTO objects (id, bucket_id, key, created_at, updated_at)
+		VALUES (1, ?, 'existing.txt', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
+		t.Fatalf("insert object: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO object_versions
+		(version_id, object_id, bucket_id, key, content_id, size, e_tag, created_at, updated_at)
+		VALUES ('v-existing', 1, ?, 'existing.txt', ?, 1, 'etag', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID, contentID); err != nil {
+		t.Fatalf("insert existing version: %v", err)
+	}
+
+	type migrated struct {
+		ObjectSize  int64 `bun:"object_size"`
+		ContentKeys int   `bun:"content_keys"`
+	}
+	want := migrated{ObjectSize: 1, ContentKeys: 1}
+	read := func(run string) {
+		t.Helper()
+		var got migrated
+		if err := db.NewRaw(`SELECT object_size,
+				(SELECT COUNT(*) FROM pg_constraint
+					WHERE conrelid = 'object_versions'::regclass AND confrelid = 'storage_contents'::regclass) AS content_keys
+			FROM storage_contents WHERE id = ?`, contentID).Scan(ctx, &got); err != nil {
+			t.Fatalf("read content after %s: %v", run, err)
+		}
+		if got != want {
+			t.Fatalf("content after %s = %+v, want %+v", run, got, want)
+		}
+	}
+
+	if _, err := NewMigrator(db).Migrate(ctx); err != nil {
+		t.Fatalf("apply bucket encryption migration: %v", err)
+	}
+	read("apply")
+	if _, err := db.ExecContext(ctx, "DELETE FROM bun_migrations WHERE name = ?", name); err != nil {
+		t.Fatalf("remove migration marker: %v", err)
+	}
+	if _, err := NewMigrator(db).Migrate(ctx); err != nil {
+		t.Fatalf("rerun bucket encryption migration: %v", err)
+	}
+	read("rerun")
+}
+
 func TestCacheBindingMigrationLeavesExistingIdentityPending(t *testing.T) {
 	const name = "2026121301"
 	db := newPostgresMigrationDB(t)
 	ctx := t.Context()
-	earlier := migrate.NewMigrations()
-	for _, migration := range Migrations.Sorted() {
-		if migration.Name < name {
-			earlier.Add(migration)
-		}
-	}
-	before := newMigrator(db, earlier)
-	if err := before.Init(ctx); err != nil {
-		t.Fatalf("initialize migrator: %v", err)
-	}
-	if _, err := before.Migrate(ctx); err != nil {
-		t.Fatalf("apply earlier migrations: %v", err)
-	}
+	migrateBefore(t, db, name)
 	createdAt := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
 	if _, err := db.ExecContext(ctx, `INSERT INTO deployment_identity (id, payer, chain_id, created_at)
 		VALUES (1, '0x00000000000000000000000000000000000000a1', 314159, ?)`, createdAt); err != nil {

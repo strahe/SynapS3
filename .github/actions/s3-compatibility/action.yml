@@ -56,7 +56,7 @@ runs:
       run: |
         set -o pipefail
         go test -json -trimpath -tags='dev systemtest s3compat' -count=1 \
-          -run '^TestS3CompatibilityMatrix$' ./tests/system | tee "$RUNNER_TEMP/s3-matrix.json"
+          -run '^TestS3CompatibilityMatrix(Encrypted)?$' ./tests/system | tee "$RUNNER_TEMP/s3-matrix.json"
 
     - name: Test AWS CLI, rclone, and MinIO Client
       id: client-tests
@@ -65,7 +65,7 @@ runs:
       run: |
         set -o pipefail
         go test -json -trimpath -tags='dev systemtest s3compat' -count=1 \
-          -run '^TestS3Clients$' ./tests/system | tee "$RUNNER_TEMP/s3-clients.json"
+          -run '^TestS3Clients(Encrypted)?$' ./tests/system | tee "$RUNNER_TEMP/s3-clients.json"
 
     - name: Publish compatibility summary
       if: ${{ always() }}

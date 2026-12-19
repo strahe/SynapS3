@@ -47,6 +47,19 @@ func TestCreateBucket_HappyPath(t *testing.T) {
 	}
 }
 
+func TestCreateBucketEncryptsWhenConfigured(t *testing.T) {
+	for _, encrypt := range []bool{false, true} {
+		tb := newTestBackendWithOptions(t, backend.WithEncryptNewBuckets(encrypt))
+		if err := tb.backend.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String("configured-bucket")}, nil); err != nil {
+			t.Fatalf("CreateBucket: %v", err)
+		}
+		bucket, err := tb.repos.Buckets.GetByName(t.Context(), "configured-bucket")
+		if err != nil || bucket == nil || bucket.Encrypted() != encrypt {
+			t.Fatalf("bucket = %+v, err=%v; want encrypted=%t", bucket, err, encrypt)
+		}
+	}
+}
+
 func TestProvisioningBucketRejectsObjectWritesAsRetryable(t *testing.T) {
 	tb := newTestBackend(t)
 	ctx := t.Context()

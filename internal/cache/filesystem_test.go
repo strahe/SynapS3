@@ -538,7 +538,7 @@ func TestAssemblePartsCapacityEnforcement(t *testing.T) {
 
 	// The parts stay until the upload is deleted, so assembly needs room for a
 	// second copy of their bytes and is refused before it writes any.
-	if _, _, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-assemble-cap", []int{1, 2}); err != ErrCacheFull {
+	if _, _, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-assemble-cap", []int{1, 2}, nil); err != ErrCacheFull {
 		t.Fatalf("AssemblePartsStaged over capacity err = %v, want ErrCacheFull", err)
 	}
 	if fs.UsedBytes() != 10 {
@@ -826,7 +826,7 @@ func TestPutPartAndAssemble(t *testing.T) {
 	}
 
 	// Assemble
-	staged, partETags, err := fs.AssemblePartsStaged(ctx, "bkt", "assembled-key", "upload-1", []int{1, 2})
+	staged, partETags, err := fs.AssemblePartsStaged(ctx, "bkt", "assembled-key", "upload-1", []int{1, 2}, nil)
 	if err != nil {
 		t.Fatalf("AssemblePartsStaged: %v", err)
 	}
@@ -998,7 +998,7 @@ func TestAssemblePartsUsedBytes(t *testing.T) {
 	_, _ = putPart(fs, ctx, "up-ub", 2, bytes.NewReader(p2), int64(len(p2)))
 	partsSize := int64(len(p1) + len(p2))
 
-	staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-ub", []int{1, 2})
+	staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-ub", []int{1, 2}, nil)
 	if err != nil {
 		t.Fatalf("AssemblePartsStaged: %v", err)
 	}
@@ -1101,7 +1101,7 @@ func TestStagedObjectOpenReadsOnlyWhileStaged(t *testing.T) {
 			if err := part.Commit(); err != nil {
 				return nil, err
 			}
-			staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "staged-key", "upload", []int{1})
+			staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "staged-key", "upload", []int{1}, nil)
 			return staged, err
 		},
 	}
@@ -1228,7 +1228,7 @@ func TestStagedCommitFailsWhenDirectorySyncFails(t *testing.T) {
 					t.Fatalf("PutPart: %v", err)
 				}
 			}
-			staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "staging", "up-sync", []int{1, 2})
+			staged, _, err := fs.AssemblePartsStaged(ctx, "bkt", "staging", "up-sync", []int{1, 2}, nil)
 			if err != nil {
 				t.Fatalf("AssemblePartsStaged: %v", err)
 			}
@@ -1314,7 +1314,7 @@ func TestPartStagedCommitRestoresExistingPartAfterSyncFailure(t *testing.T) {
 		}
 	}
 	assertPart("old")
-	assembled, etags, err := fs.AssemblePartsStaged(ctx, "bkt", "assembled", "up-sync", []int{1})
+	assembled, etags, err := fs.AssemblePartsStaged(ctx, "bkt", "assembled", "up-sync", []int{1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1466,7 +1466,7 @@ func TestWritesSyncNewDirectoriesIntoTheirParents(t *testing.T) {
 		}
 	}
 	complete := func(t *testing.T) {
-		staged, _, err := fs.AssemblePartsStaged(ctx, "assembled", ".contents/.staging-3", "up-1", []int{1, 2})
+		staged, _, err := fs.AssemblePartsStaged(ctx, "assembled", ".contents/.staging-3", "up-1", []int{1, 2}, nil)
 		if err != nil {
 			t.Fatalf("AssemblePartsStaged: %v", err)
 		}
@@ -1576,7 +1576,7 @@ func TestWriteFailsWhenNewDirectoryCannotBeSynced(t *testing.T) {
 				t.Fatalf("PutPart: %v", err)
 			}
 			return func() error {
-				_, _, err := fs.AssemblePartsStaged(ctx, "bkt", ".contents/.staging-1", "up", []int{1})
+				_, _, err := fs.AssemblePartsStaged(ctx, "bkt", ".contents/.staging-1", "up", []int{1}, nil)
 				return err
 			}, fs.RootDir()
 		}},
@@ -1613,4 +1613,66 @@ func putPart(f *Filesystem, ctx context.Context, uploadID string, partNumber int
 		return nil, err
 	}
 	return staged.Info, nil
+}
+
+func TestAssemblePartsStagedStoresTheGivenForm(t *testing.T) {
+	ctx := t.Context()
+	fs, err := NewFilesystem(t.TempDir(), 64)
+	if err != nil {
+		t.Fatalf("NewFilesystem: %v", err)
+	}
+	first, err := putPart(fs, ctx, "up-form", 1, strings.NewReader("hello "), 6)
+	if err != nil {
+		t.Fatalf("PutPart 1: %v", err)
+	}
+	second, err := putPart(fs, ctx, "up-form", 2, strings.NewReader("world"), 5)
+	if err != nil {
+		t.Fatalf("PutPart 2: %v", err)
+	}
+
+	var objectSize int64
+	upper := func(maxStored int64) StoredForm {
+		return func(object io.Reader, size int64) (io.ReadCloser, int64, error) {
+			objectSize = size
+			data, err := io.ReadAll(object)
+			if err != nil {
+				return nil, 0, err
+			}
+			return io.NopCloser(strings.NewReader("stored:" + strings.ToUpper(string(data)))), maxStored, nil
+		}
+	}
+	// The cache holds the parts' 11 bytes, so 54 more do not fit in 64.
+	if _, _, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-form", []int{1, 2}, upper(54)); err != ErrCacheFull {
+		t.Fatalf("AssemblePartsStaged over capacity err = %v, want ErrCacheFull", err)
+	}
+	if _, _, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-form", []int{1, 2}, upper(17)); !errors.Is(err, ErrSizeExceeded) {
+		t.Fatalf("AssemblePartsStaged with a form longer than its bound err = %v, want ErrSizeExceeded", err)
+	}
+
+	staged, partETags, err := fs.AssemblePartsStaged(ctx, "bkt", "key", "up-form", []int{1, 2}, upper(32))
+	if err != nil {
+		t.Fatalf("AssemblePartsStaged: %v", err)
+	}
+	const want = "stored:HELLO WORLD"
+	wantSHA := sha256.Sum256([]byte(want))
+	if objectSize != 11 || staged.Info.Size != int64(len(want)) || staged.Info.Checksum != hex.EncodeToString(wantSHA[:]) {
+		t.Fatalf("object size = %d, staged = %+v", objectSize, staged.Info)
+	}
+	if !slices.Equal(partETags, []string{first.ETag, second.ETag}) {
+		t.Fatalf("part ETags = %v, want those of the parts", partETags)
+	}
+	if err := staged.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	rc, _, err := fs.Get(ctx, "bkt", "key")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+	if got, err := io.ReadAll(rc); err != nil || string(got) != want {
+		t.Fatalf("staged bytes = %q, %v; want %q", got, err, want)
+	}
+	if used := fs.UsedBytes(); used != 11+int64(len(want)) {
+		t.Fatalf("UsedBytes = %d, want the parts and the stored form", used)
+	}
 }

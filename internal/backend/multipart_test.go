@@ -390,46 +390,54 @@ func TestCompleteMultipartUpload_HappyPath(t *testing.T) {
 	}
 }
 
-func TestCompleteMultipartUploadRejectsFOCSizeAboveMaximum(t *testing.T) {
-	assembleCalled := false
-	mc := &synaps3testutil.MockCache{
-		AssemblePartsFunc: func(_ context.Context, _, _, _ string, _ []int) (*cache.StagedObject, []string, error) {
-			assembleCalled = true
-			return nil, nil, errors.New("assemble must not run for an oversize object")
-		},
-	}
-	tb := newTestBackendWithMockCache(t, mc)
-	ctx := context.Background()
-	bucket := seedActiveBucket(t, tb, "cmp-large-bucket")
-	initResult, err := tb.backend.CreateMultipartUpload(ctx, s3response.CreateMultipartUploadInput{
-		Bucket: aws.String(bucket.Name),
-		Key:    aws.String("large.bin"),
-	})
-	if err != nil {
-		t.Fatalf("CreateMultipartUpload: %v", err)
-	}
-	partNum := int32(1)
-	etag := strings.Repeat("b", 32)
-	if err := tb.repos.Multiparts.CreatePart(ctx, &model.MultipartPart{
-		UploadID:   initResult.UploadId,
-		PartNumber: 1,
-		Size:       objectlimits.MaxFOCUploadSize + 1,
-		ETag:       etag,
-	}); err != nil {
-		t.Fatalf("CreatePart: %v", err)
-	}
+func TestCompleteMultipartUploadRejectsSizeAboveTheBucketMaximum(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
+			assembleCalled := false
+			mc := &synaps3testutil.MockCache{
+				AssemblePartsFunc: func(_ context.Context, _, _, _ string, _ []int) (*cache.StagedObject, []string, error) {
+					assembleCalled = true
+					return nil, nil, errors.New("assemble must not run for an oversize object")
+				},
+			}
+			tb := newTestBackendWithMockCache(t, mc)
+			ctx := context.Background()
+			bucket := seedActiveBucket
+			if encrypted {
+				bucket = seedEncryptedBucket
+			}
+			name := bucket(t, tb, "cmp-large-bucket").Name
+			initResult, err := tb.backend.CreateMultipartUpload(ctx, s3response.CreateMultipartUploadInput{
+				Bucket: aws.String(name),
+				Key:    aws.String("large.bin"),
+			})
+			if err != nil {
+				t.Fatalf("CreateMultipartUpload: %v", err)
+			}
+			partNum := int32(1)
+			etag := strings.Repeat("b", 32)
+			if err := tb.repos.Multiparts.CreatePart(ctx, &model.MultipartPart{
+				UploadID:   initResult.UploadId,
+				PartNumber: 1,
+				Size:       objectlimits.MaxObjectSize(encrypted) + 1,
+				ETag:       etag,
+			}); err != nil {
+				t.Fatalf("CreatePart: %v", err)
+			}
 
-	_, _, err = tb.backend.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
-		Bucket:   aws.String(bucket.Name),
-		Key:      aws.String("large.bin"),
-		UploadId: aws.String(initResult.UploadId),
-		MultipartUpload: &types.CompletedMultipartUpload{
-			Parts: []types.CompletedPart{{PartNumber: &partNum, ETag: &etag}},
-		},
-	})
-	assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
-	if assembleCalled {
-		t.Fatal("AssembleParts was called for object above FOC maximum")
+			_, _, err = tb.backend.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+				Bucket:   aws.String(name),
+				Key:      aws.String("large.bin"),
+				UploadId: aws.String(initResult.UploadId),
+				MultipartUpload: &types.CompletedMultipartUpload{
+					Parts: []types.CompletedPart{{PartNumber: &partNum, ETag: &etag}},
+				},
+			})
+			assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
+			if assembleCalled {
+				t.Fatal("AssembleParts was called for an object above the bucket maximum")
+			}
+		})
 	}
 }
 

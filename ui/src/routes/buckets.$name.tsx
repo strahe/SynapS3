@@ -30,7 +30,6 @@ import {
   type BucketStorageRiskVersion,
   type CopyHealthInfo,
   type DeletedObjectItem,
-  maxFOCUploadSize,
   type ObjectFolderItem,
   type ObjectItem,
   type ObjectProvenance,
@@ -144,6 +143,7 @@ import {
   selectedTargetCopies,
   showsMinimumDurableCopiesWarning,
 } from '@/lib/bucket-copy-policy'
+import { bucketEncryptionLabel } from '@/lib/bucket-encryption'
 import { type BucketRouteSearch, type BucketTab, normalizeBucketRouteSearch } from '@/lib/bucket-route-search'
 import {
   bucketStorageHealthAffectedVersionsLabel,
@@ -785,7 +785,7 @@ function ObjectStatusIcon({
 }) {
   const [detailEnabled, setDetailEnabled] = useState(false)
   const detail = useObjectStatusDetail(bucketName, versionID, status === 'warning' && detailEnabled)
-  const progressPercent = uploadProgressPercent(progress)
+  const progressPercent = status === 'unavailable' ? null : uploadProgressPercent(progress)
   const displayLabel = objectStateLabel(state, status, progressPercent)
   const progressDetail =
     progressPercent === null || !progress
@@ -1212,6 +1212,7 @@ function ObjectBrowserPage() {
       />
       <UploadObjectsDialog
         bucketName={name}
+        maxObjectSize={data?.max_object_size}
         prefix={prefix}
         open={uploadOpen}
         onOpenChange={setUploadOpen}
@@ -1305,12 +1306,14 @@ type UploadDialogItem = {
 
 function UploadObjectsDialog({
   bucketName,
+  maxObjectSize,
   prefix,
   open,
   onOpenChange,
   onUploaded,
 }: {
   bucketName: string
+  maxObjectSize: number | undefined
   prefix: string
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -1338,7 +1341,11 @@ function UploadObjectsDialog({
     const files = Array.from(event.currentTarget.files ?? [])
     const keys = files.map((file) => objectUploadKey(prefix, file.name))
     const duplicateKeys = new Set(duplicateObjectUploadKeys(keys))
-    setItems(files.map((file, index) => createUploadDialogItem(file, keys[index] ?? file.name, index, duplicateKeys)))
+    setItems(
+      files.map((file, index) =>
+        createUploadDialogItem(file, keys[index] ?? file.name, index, duplicateKeys, maxObjectSize)
+      )
+    )
     event.currentTarget.value = ''
   }
 
@@ -1347,7 +1354,7 @@ function UploadObjectsDialog({
       (item) =>
         item.status === status &&
         (status === 'queued' || item.retryable) &&
-        validateFOCUploadSize(item.file.size) === null
+        validateFOCUploadSize(item.file.size, maxObjectSize) === null
     )
     if (targets.length === 0) return
     setUploading(true)
@@ -1358,12 +1365,14 @@ function UploadObjectsDialog({
         await api.uploadBucketObject(bucketName, {
           key: item.key,
           file: item.file,
+          maxObjectSize,
           onProgress: (progress) => setItems(itemsSetProgress(item.id, progress)),
         })
         uploaded = true
         setItems(itemsSetSuccess(item.id, item.file.size))
       } catch (error) {
-        setItems(itemsSetFailed(item.id, errorMessage(error)))
+        const retryable = !(error instanceof APIError && error.status === 413)
+        setItems(itemsSetFailed(item.id, errorMessage(error), retryable))
       }
     }
     setUploading(false)
@@ -1405,7 +1414,7 @@ function UploadObjectsDialog({
               </Button>
               <span className="text-sm text-muted-foreground">{formatCountLabel(items.length, 'selected file')}</span>
             </div>
-            <FieldDescription>Maximum size: {formatBytes(maxFOCUploadSize)}</FieldDescription>
+            {maxObjectSize != null && <FieldDescription>Maximum size: {formatBytes(maxObjectSize)}</FieldDescription>}
             <FieldDescription>{databaseUploadNote()}</FieldDescription>
           </Field>
         </FieldGroup>
@@ -1489,9 +1498,10 @@ function createUploadDialogItem(
   file: File,
   key: string,
   index: number,
-  duplicateKeys: ReadonlySet<string>
+  duplicateKeys: ReadonlySet<string>,
+  maxObjectSize: number | undefined
 ): UploadDialogItem {
-  const sizeError = validateFOCUploadSize(file.size)
+  const sizeError = validateFOCUploadSize(file.size, maxObjectSize)
   const duplicateError = duplicateKeys.has(key) ? 'Duplicate object key in selected files' : null
   const error = sizeError ?? duplicateError ?? undefined
   return {
@@ -1540,7 +1550,7 @@ function itemsSetSuccess(id: string, total: number) {
   )
 }
 
-function itemsSetFailed(id: string, message: string, retryable = true) {
+function itemsSetFailed(id: string, message: string, retryable: boolean) {
   return updateUploadDialogItems((item) =>
     item.id === id ? { ...item, status: 'failed', retryable, error: message } : item
   )
@@ -2423,6 +2433,7 @@ function BucketSettingsTab({ bucket }: { bucket: BucketDetail }) {
           <DetailField label="Provider preference">
             {providerSelectionStrategyLabel(bucket.provider_selection_strategy)}
           </DetailField>
+          <DetailField label="Encryption">{bucketEncryptionLabel(bucket.encrypted)}</DetailField>
           <DetailField label="Created">
             <RelativeTime value={bucket.created_at} />
           </DetailField>

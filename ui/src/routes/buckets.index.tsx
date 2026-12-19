@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { Database, FolderOpen, HardDrive, Info, Loader2, Plus, Settings } from 'lucide-react'
+import { Database, FolderOpen, HardDrive, Info, Loader2, Plus, Settings, TriangleAlert } from 'lucide-react'
 import { type FormEvent, useState } from 'react'
 import { toast } from 'sonner'
 import type { ProviderSelectionStrategy } from '@/api/client'
@@ -25,9 +25,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useBuckets, useCreateBucket, useS3Users, useSettings } from '@/hooks/queries'
 import {
@@ -45,6 +46,13 @@ import {
   selectedTargetCopies,
   showsMinimumDurableCopiesWarning,
 } from '@/lib/bucket-copy-policy'
+import {
+  bucketEncryptionChoice,
+  bucketEncryptionChoiceNote,
+  bucketEncryptionLabel,
+  bucketEncryptionWarning,
+  bucketEncryptionWarningTitle,
+} from '@/lib/bucket-encryption'
 import type { BucketTab } from '@/lib/bucket-route-search'
 import {
   bucketStorageHealthLabel,
@@ -65,9 +73,10 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const [ownerAccessKey, setOwnerAccessKey] = useState('')
   const [copyPolicyOverride, setCopyPolicyOverride] = useState<string | null>(null)
   const [minimumDurableCopiesOverride, setMinimumDurableCopiesOverride] = useState<string | null>(null)
+  const [encryptedOverride, setEncryptedOverride] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { data: users = [], isLoading: usersLoading, error: usersError } = useS3Users()
-  const { data: settings } = useSettings()
+  const { data: settings, error: settingsError, refetch: retrySettings, isFetching: loadingSettings } = useSettings()
   const createBucket = useCreateBucket()
   const navigate = useNavigate()
   const runtimeDefaultCopies = settings?.runtime_filecoin_default_copies
@@ -77,6 +86,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
   const targetCopies = selectedTargetCopies(copyPolicy)
   const minimumDurableCopies = minimumDurableCopiesOverride ?? targetCopies?.toString() ?? ''
   const minimumOptions = minimumDurableCopiesOptions(targetCopies)
+  const encrypted = bucketEncryptionChoice(encryptedOverride, settings?.runtime_encrypt_new_buckets)
 
   const reset = () => {
     setBucketName('')
@@ -84,6 +94,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
     setOwnerAccessKey('')
     setCopyPolicyOverride(null)
     setMinimumDurableCopiesOverride(null)
+    setEncryptedOverride(null)
     setError(null)
     createBucket.reset()
   }
@@ -104,12 +115,20 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
       setError('Bucket owner is required')
       return
     }
+    if (encrypted === undefined) return
 
     setError(null)
     const defaultCopies = targetCopies
     const minimumCopies = selectedTargetCopies(minimumDurableCopies)
     createBucket.mutate(
-      { name, ownerAccessKey, defaultCopies, minimumDurableCopies: minimumCopies, providerSelectionStrategy },
+      {
+        name,
+        ownerAccessKey,
+        defaultCopies,
+        minimumDurableCopies: minimumCopies,
+        providerSelectionStrategy,
+        encrypted,
+      },
       {
         onSuccess: (bucket) => {
           handleOpenChange(false)
@@ -250,7 +269,38 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                 This can't be changed later.
               </FieldDescription>
             </Field>
+            <Field orientation="horizontal" data-invalid={encrypted === undefined && Boolean(settingsError)}>
+              <Switch
+                id="bucket-encryption"
+                checked={encrypted === true}
+                onCheckedChange={setEncryptedOverride}
+                disabled={createBucket.isPending || encrypted === undefined}
+              />
+              <FieldContent>
+                <FieldLabel htmlFor="bucket-encryption">Encrypt objects</FieldLabel>
+                <FieldDescription>{bucketEncryptionChoiceNote(encrypted === true)}</FieldDescription>
+                {encrypted === undefined && settingsError && (
+                  <FieldError>
+                    Could not load the default encryption setting.
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      disabled={loadingSettings}
+                      onClick={() => retrySettings()}
+                    >
+                      Retry
+                    </Button>
+                  </FieldError>
+                )}
+              </FieldContent>
+            </Field>
           </FieldGroup>
+          {encrypted === false && (
+            <Banner tone="warning" icon={TriangleAlert} title={bucketEncryptionWarningTitle()}>
+              {bucketEncryptionWarning()}
+            </Banner>
+          )}
           <ObjectFeeEstimate copies={targetCopies} />
           <Banner tone="info" icon={Info} title="Storage preparation">
             You can create this bucket while provider tests run; uploads become available when storage is ready.
@@ -274,7 +324,7 @@ function CreateBucketDialog({ open, onOpenChange }: { open: boolean; onOpenChang
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={createBucket.isPending || usersLoading}>
+            <Button type="submit" disabled={createBucket.isPending || usersLoading || encrypted === undefined}>
               {createBucket.isPending && <Loader2 data-icon="inline-start" className="animate-spin" />}
               Create
             </Button>
@@ -353,9 +403,12 @@ function BucketsPage() {
               {buckets.map((bucket) => (
                 <TableRow key={bucket.id} {...clickableRowProps(() => openBucket(bucket.name))}>
                   <TableCell className="px-4">
-                    <Link to="/buckets/$name" params={{ name: bucket.name }} className="font-medium hover:underline">
-                      {bucket.name}
-                    </Link>
+                    <div className="flex items-center gap-2">
+                      <Link to="/buckets/$name" params={{ name: bucket.name }} className="font-medium hover:underline">
+                        {bucket.name}
+                      </Link>
+                      {bucket.encrypted && <StatusBadge tone="neutral">{bucketEncryptionLabel(true)}</StatusBadge>}
+                    </div>
                   </TableCell>
                   <TableCell className="px-4">
                     <OwnerCell ownerAccessKey={bucket.owner_access_key} users={users} />

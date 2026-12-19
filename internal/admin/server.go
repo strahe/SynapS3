@@ -26,6 +26,7 @@ import (
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/providerselect"
@@ -49,6 +50,7 @@ type Server struct {
 	cache                    cache.Cache
 	objectReader             *objectreader.Reader
 	objectStorage            synapse.StorageClient
+	objectCrypt              *objectcrypt.Service
 	evictionPolicy           cache.EvictionPolicy
 	cacheGate                *cacheaccess.Gate
 	cacheAccessTracker       *cacheaccess.Tracker
@@ -79,6 +81,7 @@ type Server struct {
 	anchorProviderTier       providerselect.Tier
 	uploadSpeedTestAutoScope string
 	filecoinDefaultCopies    int
+	encryptNewBuckets        bool
 	commitMaxPieces          int
 	commitMaxWait            time.Duration
 	legacyPieceStorageLimit  uint64
@@ -145,7 +148,7 @@ func New(
 		cache:                    c,
 		cacheGate:                cacheGate,
 		cacheAccessTracker:       cacheAccessTracker,
-		objectReader:             objectreader.New(repos, c, nil, cacheGate, cacheAccessTracker, "", logger),
+		objectReader:             objectreader.New(repos, c, nil, cacheGate, cacheAccessTracker, "", nil, logger),
 		cacheMaxBytes:            cacheMaxBytes,
 		repos:                    repos,
 		bucketLifecycle:          bucketlifecycle.New(repos, c, boundedBucketCopies(filecoinDefaultCopies), logger),
@@ -172,6 +175,22 @@ func (s *Server) WithObjectStorage(storage synapse.StorageClient) *Server {
 	return s
 }
 
+// WithObjectCrypt lets the server read and create encrypted buckets.
+func (s *Server) WithObjectCrypt(crypt *objectcrypt.Service) *Server {
+	s.objectCrypt = crypt
+	s.bucketLifecycle.SetObjectCrypt(crypt)
+	s.resetObjectReader()
+	return s
+}
+
+// WithEncryptNewBuckets sets whether a bucket created without a choice is
+// encrypted.
+func (s *Server) WithEncryptNewBuckets(encrypt bool) *Server {
+	s.encryptNewBuckets = encrypt
+	s.bucketLifecycle.SetEncryptNewBuckets(encrypt)
+	return s
+}
+
 // WithEvictionPolicy applies the cache eviction policy to admin downloads.
 func (s *Server) WithEvictionPolicy(policy cache.EvictionPolicy) *Server {
 	s.evictionPolicy = policy
@@ -187,6 +206,7 @@ func (s *Server) resetObjectReader() {
 		s.cacheGate,
 		s.cacheAccessTracker,
 		s.evictionPolicy,
+		s.objectCrypt,
 		s.logger,
 	)
 }

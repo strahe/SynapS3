@@ -7,6 +7,7 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/synapse"
@@ -24,6 +25,7 @@ type SynapseBackend struct {
 	objectReader          *objectreader.Reader
 	cacheGate             *cacheaccess.Gate
 	cacheAccessTracker    *cacheaccess.Tracker
+	crypt                 *objectcrypt.Service
 	bucketLifecycle       *bucketlifecycle.Service
 	storage               synapse.StorageClient
 	transferCounters      *observability.TransferCounters
@@ -32,6 +34,7 @@ type SynapseBackend struct {
 	evictionPolicy        cache.EvictionPolicy
 	defaultCopies         int
 	maxBucketsPerUser     int
+	encryptNewBuckets     bool
 	logger                *slog.Logger
 }
 
@@ -71,6 +74,13 @@ func WithMaxBucketsPerUser(limit int) Option {
 	}
 }
 
+// WithEncryptNewBuckets sets whether CreateBucket creates encrypted buckets.
+func WithEncryptNewBuckets(encrypt bool) Option {
+	return func(b *SynapseBackend) {
+		b.encryptNewBuckets = encrypt
+	}
+}
+
 // WithEvictionPolicy configures automatic local cache eviction.
 func WithEvictionPolicy(policy cache.EvictionPolicy) Option {
 	return func(b *SynapseBackend) {
@@ -85,6 +95,7 @@ func New(
 	sc synapse.StorageClient,
 	cacheGate *cacheaccess.Gate,
 	cacheAccessTracker *cacheaccess.Tracker,
+	crypt *objectcrypt.Service,
 	logger *slog.Logger,
 	opts ...Option,
 ) *SynapseBackend {
@@ -94,11 +105,15 @@ func New(
 	if cacheAccessTracker == nil {
 		panic("backend requires a cache access tracker")
 	}
+	if crypt == nil {
+		panic("backend requires an object encryption service")
+	}
 	b := &SynapseBackend{
 		repos:              repos,
 		cache:              c,
 		cacheGate:          cacheGate,
 		cacheAccessTracker: cacheAccessTracker,
+		crypt:              crypt,
 		storage:            sc,
 		evictionPolicy:     cache.EvictionPolicyNone,
 		logger:             logger,
@@ -107,6 +122,8 @@ func New(
 		opt(b)
 	}
 	b.bucketLifecycle = bucketlifecycle.New(repos, c, b.defaultCopies, logger)
+	b.bucketLifecycle.SetObjectCrypt(crypt)
+	b.bucketLifecycle.SetEncryptNewBuckets(b.encryptNewBuckets)
 	b.bucketLifecycle.SetTaskService(b.taskService)
 	b.objectReader = objectreader.New(
 		repos,
@@ -115,6 +132,7 @@ func New(
 		cacheGate,
 		cacheAccessTracker,
 		b.evictionPolicy,
+		crypt,
 		logger,
 	)
 	return b

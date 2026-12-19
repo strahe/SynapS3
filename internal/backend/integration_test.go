@@ -50,7 +50,7 @@ func newIntegrationBackend(t *testing.T) *integrationBackend {
 	cacheGate, accessTracker := newBackendCacheAccess(repos)
 
 	taskService, messages := newBackendTaskRuntime(t, repos)
-	b := backend.New(repos, fsCache, sc, cacheGate, accessTracker, logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
+	b := backend.New(repos, fsCache, sc, cacheGate, accessTracker, testutil.ObjectCrypt(), logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
 	return &integrationBackend{
 		backend: b,
 		repos:   repos,

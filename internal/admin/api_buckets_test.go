@@ -863,6 +863,65 @@ func TestHandleAPIBuckets_CreateBucket(t *testing.T) {
 	}
 }
 
+func TestHandleAPIBucketsReportEncryption(t *testing.T) {
+	srv, _ := newBucketAPITestServerWithS3Users(t, "owner-access")
+	mux := newBucketAPIMux(srv)
+	type bucketBody struct {
+		Name          string `json:"name"`
+		Encrypted     *bool  `json:"encrypted"`
+		MaxObjectSize int64  `json:"max_object_size"`
+	}
+	call := func(method, path, body string, wantStatus int, out any) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		setBucketWriteHeaders(req)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != wantStatus {
+			t.Fatalf("%s %s status = %d, want %d, body=%s", method, path, rr.Code, wantStatus, rr.Body.String())
+		}
+		if out != nil {
+			if err := json.NewDecoder(rr.Body).Decode(out); err != nil {
+				t.Fatalf("decoding %s %s: %v", method, path, err)
+			}
+		}
+	}
+	requireBucket := func(what string, got bucketBody, encrypted bool) {
+		t.Helper()
+		if got.Encrypted == nil || *got.Encrypted != encrypted || got.MaxObjectSize != objectlimits.MaxObjectSize(encrypted) {
+			t.Fatalf("%s = %+v, want encrypted=%t with its object size limit", what, got, encrypted)
+		}
+	}
+
+	srv.WithObjectCrypt(testutil.ObjectCrypt())
+	var created bucketBody
+	call(http.MethodPost, "/api/v1/buckets", `{"name":"encrypted-bucket","owner_access_key":"owner-access","encrypted":true}`, http.StatusCreated, &created)
+	requireBucket("created encrypted bucket", created, true)
+	call(http.MethodPost, "/api/v1/buckets", `{"name":"plain-bucket","owner_access_key":"owner-access"}`, http.StatusCreated, &created)
+	requireBucket("created plain bucket", created, false)
+	srv.WithEncryptNewBuckets(true)
+	call(http.MethodPost, "/api/v1/buckets", `{"name":"default-bucket","owner_access_key":"owner-access"}`, http.StatusCreated, &created)
+	requireBucket("bucket created with encryption by default", created, true)
+
+	// Changing a bucket's policy does not change whether it is encrypted.
+	var updated bucketBody
+	call(http.MethodPut, "/api/v1/buckets/encrypted-bucket/copy-policy", `{"minimum_durable_copies":1}`, http.StatusOK, &updated)
+	requireBucket("updated encrypted bucket", updated, true)
+
+	var detail bucketBody
+	call(http.MethodGet, "/api/v1/buckets/encrypted-bucket", "", http.StatusOK, &detail)
+	requireBucket("encrypted bucket detail", detail, true)
+	var list []bucketBody
+	call(http.MethodGet, "/api/v1/buckets", "", http.StatusOK, &list)
+	listed := map[string]bucketBody{}
+	for _, item := range list {
+		listed[item.Name] = item
+	}
+	requireBucket("listed encrypted bucket", listed["encrypted-bucket"], true)
+	requireBucket("listed plain bucket", listed["plain-bucket"], false)
+}
+
 func TestHandleAPIBuckets_CreateBucketAllowsInternalRootOwner(t *testing.T) {
 	srv, repos := newBucketAPITestServerWithS3Users(t)
 
@@ -3778,10 +3837,17 @@ func TestAPIBucketStorageHealthAffectedVersionsClampsLimit(t *testing.T) {
 	}
 }
 
-// TestAPIBucketObjects_StatusMappingAndDetail pins the operator-facing status a
-// version maps to. Every input is now a fact about the content's copies or its
-// cache entry, so the mapping is exercised through those rather than through a
-// state column.
+func TestFailedUploadStatusAfterCacheTakeover(t *testing.T) {
+	version := &model.ObjectVersion{State: model.ObjectStateFailed}
+	if got := objectAdminStatus(version); got != objectAdminStatusWarning {
+		t.Fatalf("ordinary failure status = %q, want warning", got)
+	}
+	version.LostOnTakeover = true
+	if got := objectAdminStatus(version); got != objectAdminStatusUnavailable {
+		t.Fatalf("lost upload status = %q, want unavailable", got)
+	}
+}
+
 func TestAPIBucketObjects_StatusMappingAndDetail(t *testing.T) {
 	srv, repos := newBucketAPITestServer(t)
 	ctx := context.Background()
@@ -5049,49 +5115,49 @@ func TestAPIBucketObjectUpload_PassesSmallObjectsToUploader(t *testing.T) {
 }
 
 func TestAPIBucketObjectUpload_RejectsFOCSizeLimits(t *testing.T) {
-	tests := []struct {
-		name          string
-		body          string
-		contentLength int64
-		wantStatus    int
-		wantError     string
+	for _, tt := range []struct {
+		name      string
+		encrypted bool
+		limit     int64
 	}{
-		{
-			name:          "above maximum",
-			body:          "short body",
-			contentLength: objectlimits.MaxFOCUploadSize + 1,
-			wantStatus:    http.StatusRequestEntityTooLarge,
-			wantError:     "EntityTooLarge",
-		},
-	}
-
-	for _, tt := range tests {
+		{name: "plain", limit: objectlimits.MaxFOCUploadSize},
+		{name: "encrypted", encrypted: true, limit: objectlimits.MaxEncryptedObjectSize},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, repos := newBucketAPITestServer(t)
 			ctx := context.Background()
 			bucket := &model.Bucket{Name: "upload-size-limit-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
+			if tt.encrypted {
+				key, err := testutil.ObjectCrypt().NewBucketKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				bucket.EncryptionGroupKeyID = &key.GroupKeyID
+				bucket.EncryptionCommitment = &key.Commitment
+			}
 			if err := repos.Buckets.Create(ctx, bucket); err != nil {
 				t.Fatalf("Buckets.Create: %v", err)
 			}
 			uploader := &recordingObjectUploader{}
 			srv.WithObjectUploader(uploader)
 
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-size-limit-bucket/objects/upload?key=file.txt", strings.NewReader(tt.body))
-			req.ContentLength = tt.contentLength
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-size-limit-bucket/objects/upload?key=file.txt", strings.NewReader("short body"))
+			req.ContentLength = objectlimits.MaxFOCUploadSize + 1
 			req.SetPathValue("name", bucket.Name)
 			setBucketWriteHeaders(req)
 			rr := httptest.NewRecorder()
 
 			srv.handleAPIUploadObject(rr, req)
 
-			if rr.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d, body=%s", rr.Code, tt.wantStatus, rr.Body.String())
+			if rr.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status = %d, want 413, body=%s", rr.Code, rr.Body.String())
 			}
 			if uploader.calls != 0 {
 				t.Fatalf("uploader calls = %d, want 0", uploader.calls)
 			}
-			if !strings.Contains(rr.Body.String(), tt.wantError) {
-				t.Fatalf("body = %s, want %s", rr.Body.String(), tt.wantError)
+			want := "EntityTooLarge: " + objectlimits.TooLarge(req.ContentLength, tt.limit).Error()
+			if !strings.Contains(rr.Body.String(), want) {
+				t.Fatalf("body = %s, want %s", rr.Body.String(), want)
 			}
 		})
 	}
@@ -5163,6 +5229,18 @@ func TestAPIBucketObjectUpload_MapsUploaderErrors(t *testing.T) {
 			err:       s3err.APIError{Code: "SlowDown", Description: "The local cache is full. Please retry later.", HTTPStatusCode: http.StatusServiceUnavailable},
 			status:    http.StatusServiceUnavailable,
 			wantError: "The local cache is full. Please retry later.",
+		},
+		{
+			name:      "too large for the bucket shows the limit",
+			err:       s3err.APIError{Code: "EntityTooLarge", Description: objectlimits.TooLarge(objectlimits.MaxFOCUploadSize, objectlimits.MaxEncryptedObjectSize).Error(), HTTPStatusCode: http.StatusBadRequest},
+			status:    http.StatusRequestEntityTooLarge,
+			wantError: "EntityTooLarge: object size 1065353216 exceeds the maximum of 1064304640 bytes",
+		},
+		{
+			name:      "wrapped size error shows only the bucket limit",
+			err:       fmt.Errorf("staging object: %w", objectlimits.TooLarge(objectlimits.MaxEncryptedObjectSize+1, objectlimits.MaxEncryptedObjectSize)),
+			status:    http.StatusRequestEntityTooLarge,
+			wantError: "EntityTooLarge: object size 1064304641 exceeds the maximum of 1064304640 bytes",
 		},
 		{
 			name:      "http max bytes",
@@ -5416,6 +5494,7 @@ func TestAPIBucketObjectDownload_ClearsWriteDeadline(t *testing.T) {
 		srv.cacheGate,
 		srv.cacheAccessTracker,
 		"",
+		nil,
 		testLogger(),
 	)
 
@@ -5478,7 +5557,7 @@ func TestAPIBucketObjectDownload_FailsWhenRemotePieceDoesNotVerify(t *testing.T)
 			return &unverifiedPieceBody{Reader: bytes.NewReader(make([]byte, size)), verdict: errors.New("piece CID mismatch")}, nil
 		},
 	}
-	srv.objectReader = objectreader.New(repos, mockCache, storageClient, srv.cacheGate, srv.cacheAccessTracker, "", testLogger())
+	srv.objectReader = objectreader.New(repos, mockCache, storageClient, srv.cacheGate, srv.cacheAccessTracker, "", nil, testLogger())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/buckets/{name}/objects/download", srv.handleAPIDownloadObject)
 	server := httptest.NewServer(mux)
@@ -5507,7 +5586,7 @@ func TestAPIBucketObjectDownload_PreservesRedactedFailure(t *testing.T) {
 			return nil, nil, errors.New("GET https://user:password@provider.example/piece/17?token=secret#private: HTTP 503 eid=download-17 storage unavailable")
 		},
 	}
-	srv.objectReader = objectreader.New(repos, mockCache, nil, srv.cacheGate, srv.cacheAccessTracker, "", testLogger())
+	srv.objectReader = objectreader.New(repos, mockCache, nil, srv.cacheGate, srv.cacheAccessTracker, "", nil, testLogger())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/buckets/failed-download-bucket/objects/download?key=report.txt", nil)
 	req.SetPathValue("name", bucket.Name)
 	rr := httptest.NewRecorder()

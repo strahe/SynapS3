@@ -74,11 +74,17 @@ const (
 type StorageContent struct {
 	bun.BaseModel `bun:"table:storage_contents"`
 
-	ID          int64   `bun:",pk,autoincrement,identity"`
-	BucketID    int64   `bun:",notnull"`
+	ID       int64 `bun:",pk,autoincrement,identity"`
+	BucketID int64 `bun:",notnull"`
+	// Checksum and ContentSize describe the stored bytes: the cache file and
+	// the piece.
 	Checksum    string  `bun:"type:text,notnull"`
 	ContentSize int64   `bun:",notnull"`
 	PieceCID    *string `bun:"type:text,nullzero"`
+	// PlaintextChecksum and PlaintextSize describe the original object and
+	// are set together only on encrypted content.
+	PlaintextChecksum *string `bun:"type:text,nullzero"`
+	PlaintextSize     *int64  `bun:",nullzero"`
 	// RequestedCopies is the durability target frozen when a version first
 	// names the content. Later bucket-policy changes do not rewrite this
 	// target, and a deduplicated write inherits it.
@@ -91,6 +97,11 @@ type StorageContent struct {
 	UpdatedAt         time.Time  `bun:",nullzero,notnull"`
 
 	Bucket *Bucket `bun:"rel:belongs-to,join:bucket_id=id"`
+}
+
+// Encrypted reports whether the stored bytes hold an encrypted object.
+func (c *StorageContent) Encrypted() bool {
+	return c != nil && c.PlaintextChecksum != nil && c.PlaintextSize != nil
 }
 
 // StorageDataSet records the bucket ownership of a provider-scoped data set.
@@ -166,6 +177,9 @@ type StorageCopy struct {
 	UpdatedAt               time.Time  `bun:",nullzero,notnull"`
 
 	DataSetID *types.OnChainID `bun:"type:text,scanonly"`
+
+	// LostOnTakeover is projected when authorizing a transfer task.
+	LostOnTakeover bool `bun:",scanonly"`
 
 	// The copy's commit request is projected by repository reads. These fields
 	// are not columns on the copy table.

@@ -59,7 +59,7 @@ func reopenTestBackend(t *testing.T, tb *testBackend, opts ...backend.Option) {
 	tasks, messages := newBackendTaskRuntime(t, tb.repos)
 	tb.tasks = tasks
 	opts = append(opts, backend.WithTaskService(tasks), backend.WithCacheEvictionMessages(messages))
-	tb.backend = backend.New(tb.repos, fsCache, tb.storage, gate, accessTracker, slog.Default(), opts...)
+	tb.backend = backend.New(tb.repos, fsCache, tb.storage, gate, accessTracker, testutil.ObjectCrypt(), slog.Default(), opts...)
 }
 
 func newTestBackendWithOptions(t *testing.T, opts ...backend.Option) *testBackend {
@@ -79,6 +79,7 @@ func newTestBackendWithOptions(t *testing.T, opts ...backend.Option) *testBacken
 		sc,
 		cacheGate,
 		accessTracker,
+		testutil.ObjectCrypt(),
 		logger,
 		opts...,
 	)
@@ -104,7 +105,7 @@ func newTestBackendWithMockCache(t *testing.T, mc *testutil.MockCache) *testBack
 	cacheGate, accessTracker := newBackendCacheAccess(repos)
 
 	taskService, messages := newBackendTaskRuntime(t, repos)
-	b := backend.New(repos, mc, sc, cacheGate, accessTracker, logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
+	b := backend.New(repos, mc, sc, cacheGate, accessTracker, testutil.ObjectCrypt(), logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
 	return &testBackend{
 		backend: b,
 		repos:   repos,
@@ -125,7 +126,7 @@ func newTestBackendWithCache(t *testing.T, c cache.Cache) *testBackend {
 	cacheGate, accessTracker := newBackendCacheAccess(repos)
 
 	taskService, messages := newBackendTaskRuntime(t, repos)
-	b := backend.New(repos, c, sc, cacheGate, accessTracker, logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
+	b := backend.New(repos, c, sc, cacheGate, accessTracker, testutil.ObjectCrypt(), logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
 	return &testBackend{
 		backend: b,
 		repos:   repos,
@@ -147,7 +148,7 @@ func newTestBackendWithSDK(t *testing.T, sc synapse.StorageClient) *testBackend 
 	cacheGate, accessTracker := newBackendCacheAccess(repos)
 
 	taskService, messages := newBackendTaskRuntime(t, repos)
-	b := backend.New(repos, fsCache, sc, cacheGate, accessTracker, logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
+	b := backend.New(repos, fsCache, sc, cacheGate, accessTracker, testutil.ObjectCrypt(), logger, backend.WithTaskService(taskService), backend.WithCacheEvictionMessages(messages))
 	return &testBackend{
 		backend: b,
 		repos:   repos,
