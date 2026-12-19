@@ -573,6 +573,66 @@ func TestCurrentSchemaFailedIngressAllowsOneReplacementIngress(t *testing.T) {
 	})
 }
 
+func TestCurrentSchemaEncryptionConstraints(t *testing.T) {
+	withMigratedDB(t, func(t *testing.T, db *bun.DB) {
+		const (
+			groupKeyID = "0x00112233445566778899aabbccddeeff"
+			commitment = "v2.00112233445566778899aabbccddeeff"
+		)
+		bucketID := insertSchemaTestBucket(t, db, "encrypted-bucket")
+		setBucketKey := `UPDATE buckets SET encryption_group_key_id = ?, encryption_commitment = ? WHERE id = ?`
+		mustRejectStatement(t, db, setBucketKey, groupKeyID, nil, bucketID)
+		mustRejectStatement(t, db, setBucketKey, nil, commitment, bucketID)
+		for _, malformed := range []string{"00112233445566778899aabbccddeeff", "0X00112233445566778899aabbccddeeff", "0x00112233445566778899AABBCCDDEEFF", groupKeyID + "00"} {
+			mustRejectStatement(t, db, setBucketKey, malformed, commitment, bucketID)
+		}
+		for _, malformed := range []string{"00112233445566778899aabbccddeeff", "v2x00112233445566778899aabbccddeeff", "v2.00112233445566778899AABBCCDDEEFF", commitment + "00"} {
+			mustRejectStatement(t, db, setBucketKey, groupKeyID, malformed, bucketID)
+		}
+		if _, err := db.Exec(setBucketKey, groupKeyID, commitment, bucketID); err != nil {
+			t.Fatalf("mark bucket encrypted: %v", err)
+		}
+
+		stored := strings.Repeat("a", 64)
+		plaintext := strings.Repeat("b", 64)
+		insertContent := `INSERT INTO storage_contents
+			(bucket_id, content_size, checksum, plaintext_checksum, plaintext_size, requested_copies, created_at, updated_at)
+			VALUES (?, 10, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+		mustRejectStatement(t, db, insertContent, bucketID, stored, nil, 4)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, plaintext, nil)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, "plaintext", 4)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, plaintext, 10)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, plaintext, -1)
+		var contentID int64
+		if err := db.QueryRow(insertContent+` RETURNING id`, bucketID, stored, plaintext, 4).Scan(&contentID); err != nil {
+			t.Fatalf("insert encrypted content: %v", err)
+		}
+		mustRejectStatement(t, db, `INSERT INTO object_cache (content_id, in_cache, lost_on_takeover, created_at, updated_at)
+			VALUES (?, TRUE, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, contentID)
+
+		// A version has the size of the object: of the plaintext when its
+		// content is encrypted, of the stored bytes otherwise.
+		plainContentID := insertSchemaTestContent(t, db, bucketID, "not-encrypted")
+		if _, err := db.Exec(`INSERT INTO objects (id, bucket_id, key, created_at, updated_at)
+			VALUES (1, ?, 'secret.txt', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
+			t.Fatalf("insert object: %v", err)
+		}
+		insertVersion := `INSERT INTO object_versions
+			(version_id, object_id, bucket_id, key, content_id, size, e_tag, created_at, updated_at)
+			VALUES (?, 1, ?, 'secret.txt', ?, ?, 'etag', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+		mustRejectStatement(t, db, insertVersion, "v-stored-size", bucketID, contentID, 10)
+		if _, err := db.Exec(insertVersion, "v-plaintext-size", bucketID, contentID, 4); err != nil {
+			t.Fatalf("insert version of encrypted content: %v", err)
+		}
+		mustRejectStatement(t, db, insertVersion, "v-wrong-size", bucketID, plainContentID, 4)
+		if _, err := db.Exec(insertVersion, "v-content-size", bucketID, plainContentID, 1); err != nil {
+			t.Fatalf("insert version of content that is not encrypted: %v", err)
+		}
+		mustRejectStatement(t, db, `UPDATE storage_contents SET plaintext_size = 3 WHERE id = ?`, contentID)
+		mustRejectStatement(t, db, `DELETE FROM storage_contents WHERE id = ?`, contentID)
+	})
+}
+
 func insertSchemaTestTask(t *testing.T, db *bun.DB, key string) int64 {
 	t.Helper()
 	var id int64

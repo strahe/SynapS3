@@ -305,7 +305,7 @@ func (m *MockStorageTarget) WaitForDataSetCreated(ctx context.Context, statusURL
 // DefaultContextIdentity is the signing identity mock targets report unless a
 // test sets ContextIdentityValue.
 var DefaultContextIdentity = storage.ContextIdentity{
-	Payer:        common.HexToAddress("0x00000000000000000000000000000000000000a1"),
+	Payer:        ObjectCrypt().Owner(),
 	ChainID:      314159,
 	RecordKeeper: common.HexToAddress("0x00000000000000000000000000000000000000b2"),
 }
@@ -506,7 +506,7 @@ func (m *MockCache) PutPartStaged(ctx context.Context, uploadID string, partNumb
 	return nil, errors.New("MockCache.PutPartStaged not configured")
 }
 
-func (m *MockCache) AssemblePartsStaged(ctx context.Context, bucket, key, uploadID string, partNumbers []int) (*cache.StagedObject, []string, error) {
+func (m *MockCache) AssemblePartsStaged(ctx context.Context, bucket, key, uploadID string, partNumbers []int, _ cache.StoredForm) (*cache.StagedObject, []string, error) {
 	if m.AssemblePartsFunc != nil {
 		return m.AssemblePartsFunc(ctx, bucket, key, uploadID, partNumbers)
 	}

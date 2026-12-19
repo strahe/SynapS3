@@ -127,13 +127,13 @@ func releaseReplacedCopy(ctx context.Context, db bun.IDB, replacement *storagere
 }
 
 func slotObligation(content *model.StorageContent, version *model.ObjectVersion, copyIndex int) bool {
-	return content != nil && version != nil && content.RequestedCopies > copyIndex
+	return content != nil && version != nil && !version.LostOnTakeover && content.RequestedCopies > copyIndex
 }
 
 func slotObligationSQL(contentAlias, versionAlias string) string {
-	return fmt.Sprintf(`%s.requested_copies > ? AND EXISTS (
+	return fmt.Sprintf(`%s.requested_copies > ? AND NOT %s AND EXISTS (
 		SELECT 1 FROM object_versions AS %s WHERE %s AND %s.is_delete_marker = FALSE)`,
-		contentAlias, versionAlias, objectVersionReferencesStorageContentSQL(versionAlias, contentAlias), versionAlias)
+		contentAlias, lostOnTakeoverSQL(contentAlias+".id"), versionAlias, objectVersionReferencesStorageContentSQL(versionAlias, contentAlias), versionAlias)
 }
 
 func lockFencedReplacement(ctx context.Context, db bun.IDB, id, generation, taskID int64) (*storagereplacement.Replacement, *model.StorageDataSet, *model.StorageDataSet, error) {

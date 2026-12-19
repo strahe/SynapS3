@@ -160,7 +160,7 @@ func writeCacheLossReport(w io.Writer, cacheDir string, report *repository.Cache
 		if err := tw.Flush(); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintln(w, "These versions stay listed and show as unavailable. Uploading the same content to the same bucket again restores a version, and a normal delete hides it. They cannot be permanently deleted while their upload work is pending."); err != nil {
+		if _, err := fmt.Fprintln(w, "These versions stay listed as unavailable. A normal delete hides them. Reuploading the same content to the same bucket restores a lost version only in unencrypted buckets. After takeover, SynapS3 cancels encrypted uploads that lost their only source before transfer began. You can permanently delete a version once its storage work ends."); err != nil {
 			return err
 		}
 		if parked > 0 {

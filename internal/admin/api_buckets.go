@@ -24,6 +24,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectdeletion"
 	"github.com/strahe/synaps3/internal/objectkey"
+	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
 	"github.com/strahe/synaps3/internal/providerbenchmark"
@@ -56,6 +57,8 @@ type bucketListItem struct {
 	DefaultCopies             int                                `json:"default_copies"`
 	MinimumDurableCopies      int                                `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy            `json:"provider_selection_strategy"`
+	Encrypted                 bool                               `json:"encrypted"`
+	MaxObjectSize             int64                              `json:"max_object_size"`
 	Status                    string                             `json:"status"`
 	SetupMessage              string                             `json:"setup_message,omitempty"`
 	ObjectCount               int64                              `json:"object_count"`
@@ -70,6 +73,7 @@ type bucketCreateRequest struct {
 	DefaultCopies             *int                    `json:"default_copies"`
 	MinimumDurableCopies      *int                    `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy `json:"provider_selection_strategy"`
+	Encrypted                 *bool                   `json:"encrypted"`
 }
 
 type bucketMutationResponse struct {
@@ -79,6 +83,8 @@ type bucketMutationResponse struct {
 	DefaultCopies             int                     `json:"default_copies"`
 	MinimumDurableCopies      int                     `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy `json:"provider_selection_strategy"`
+	Encrypted                 bool                    `json:"encrypted"`
+	MaxObjectSize             int64                   `json:"max_object_size"`
 	Status                    string                  `json:"status"`
 }
 
@@ -89,6 +95,8 @@ type bucketDetailResponse struct {
 	DefaultCopies             int                                `json:"default_copies"`
 	MinimumDurableCopies      int                                `json:"minimum_durable_copies"`
 	ProviderSelectionStrategy providerselect.Strategy            `json:"provider_selection_strategy"`
+	Encrypted                 bool                               `json:"encrypted"`
+	MaxObjectSize             int64                              `json:"max_object_size"`
 	Status                    string                             `json:"status"`
 	SetupMessage              string                             `json:"setup_message,omitempty"`
 	ObjectCount               int64                              `json:"object_count"`
@@ -226,6 +234,8 @@ func (s *Server) handleAPIListBuckets(w http.ResponseWriter, r *http.Request) {
 			DefaultCopies:             b.DefaultCopies,
 			MinimumDurableCopies:      b.MinimumDurableCopies,
 			ProviderSelectionStrategy: b.ProviderSelectionStrategy,
+			Encrypted:                 b.Encrypted(),
+			MaxObjectSize:             objectlimits.MaxObjectSize(b.Encrypted()),
 			Status:                    string(b.Status),
 			SetupMessage:              setupMessages[b.ID],
 			ObjectCount:               stats.Count,
@@ -342,6 +352,7 @@ func (s *Server) handleAPICreateBucket(w http.ResponseWriter, r *http.Request) {
 		DefaultCopies:             req.DefaultCopies,
 		MinimumDurableCopies:      req.MinimumDurableCopies,
 		ProviderSelectionStrategy: req.ProviderSelectionStrategy,
+		Encrypted:                 req.Encrypted,
 	})
 	if err != nil {
 		if errors.Is(err, repository.ErrAlreadyExists) {
@@ -363,6 +374,8 @@ func (s *Server) handleAPICreateBucket(w http.ResponseWriter, r *http.Request) {
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 	})
 }
@@ -412,6 +425,8 @@ func (s *Server) handleAPIGetBucket(w http.ResponseWriter, r *http.Request) {
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 		SetupMessage:              setupMessages[bucket.ID],
 		ObjectCount:               stats.Count,
@@ -488,6 +503,8 @@ func (s *Server) handleAPIUpdateBucketOwner(w http.ResponseWriter, r *http.Reque
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 	})
 }
@@ -591,6 +608,8 @@ func (s *Server) handleAPIUpdateBucketCopyPolicy(w http.ResponseWriter, r *http.
 		DefaultCopies:             bucket.DefaultCopies,
 		MinimumDurableCopies:      bucket.MinimumDurableCopies,
 		ProviderSelectionStrategy: bucket.ProviderSelectionStrategy,
+		Encrypted:                 bucket.Encrypted(),
+		MaxObjectSize:             objectlimits.MaxObjectSize(bucket.Encrypted()),
 		Status:                    string(bucket.Status),
 	})
 }
@@ -950,21 +969,20 @@ type uploadProgressResponse struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
-// objectAdminStatusWithUpload derives the operator-facing status. It no longer
-// takes a separate upload status: that value described the same pipeline as
-// state, which is itself derived from the copy rows, so the two could only ever
-// agree or be wrong.
-func objectAdminStatusWithUpload(state model.ObjectState, inCache, inFilecoin bool) string {
-	if state == model.ObjectStateFailed {
-		return objectAdminStatusWarning
-	}
-	if state == model.ObjectStateDatabase {
-		return objectAdminStatusSuccess
-	}
-	if !inCache && !inFilecoin {
+func objectAdminStatus(version *model.ObjectVersion) string {
+	if version.LostOnTakeover && !version.InCache && !version.InFilecoin {
 		return objectAdminStatusUnavailable
 	}
-	switch state {
+	if version.State == model.ObjectStateFailed {
+		return objectAdminStatusWarning
+	}
+	if version.State == model.ObjectStateDatabase {
+		return objectAdminStatusSuccess
+	}
+	if !version.InCache && !version.InFilecoin {
+		return objectAdminStatusUnavailable
+	}
+	switch version.State {
 	case model.ObjectStateCached, model.ObjectStateUploading:
 		return objectAdminStatusUploading
 	case model.ObjectStateCommitting, model.ObjectStateReplicating:
@@ -1247,7 +1265,7 @@ func (s *Server) handleAPIBucketObjects(w http.ResponseWriter, r *http.Request) 
 			CurrentVersionID: o.VersionID,
 			Size:             o.Size,
 			State:            string(o.State),
-			Status:           objectAdminStatusWithUpload(o.State, o.InCache, o.InFilecoin),
+			Status:           objectAdminStatus(&o),
 			Progress:         uploadInfo.Progress,
 			Location:         objectLocationOf(&o),
 			ContentType:      o.ContentType,
@@ -1895,7 +1913,7 @@ func (s *Server) handleAPIBucketObjectStatusDetail(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, objectStatusDetailResponse{
 		VersionID: version.VersionID,
 		State:     string(version.State),
-		Status:    objectAdminStatusWithUpload(version.State, version.InCache, version.InFilecoin),
+		Status:    objectAdminStatus(version),
 		Progress:  uploadInfo.Progress,
 		Message:   uploadInfo.Message,
 		UpdatedAt: version.UpdatedAt.Format(time.RFC3339),
@@ -1940,7 +1958,7 @@ func (s *Server) handleAPIBucketObjectProvenance(w http.ResponseWriter, r *http.
 	resp := objectProvenanceResponse{
 		VersionID:  version.VersionID,
 		State:      string(version.State),
-		Status:     objectAdminStatusWithUpload(version.State, version.InCache, version.InFilecoin),
+		Status:     objectAdminStatus(version),
 		CopyHealth: emptyCopyHealthSummary(),
 		Copies:     make([]objectProvenanceCopyResponse, 0),
 		UpdatedAt:  version.UpdatedAt.Format(time.RFC3339),
@@ -1980,7 +1998,7 @@ func (s *Server) handleAPIBucketObjectProvenance(w http.ResponseWriter, r *http.
 		return
 	}
 	resp.Progress = uploadProgressResponseFromUpload(provenance.IngressCopy)
-	resp.Status = objectAdminStatusWithUpload(version.State, version.InCache, version.InFilecoin)
+	resp.Status = objectAdminStatus(version)
 	resp.PieceCID = provenance.Upload.PieceCID
 	resp.RequestedCopies = provenance.Upload.RequestedCopies
 	resp.SuccessCopies = len(readableCopies)
@@ -2121,7 +2139,7 @@ func (s *Server) handleAPIBucketObjectVersions(w http.ResponseWriter, r *http.Re
 			Key:            v.Key,
 			Size:           v.Size,
 			State:          string(v.State),
-			Status:         objectAdminStatusWithUpload(v.State, v.InCache, v.InFilecoin),
+			Status:         objectAdminStatus(&v.ObjectVersion),
 			IsDeleteMarker: v.IsDeleteMarker,
 			Progress:       uploadInfo.Progress,
 			Location:       objectLocationOf(&v.ObjectVersion),
@@ -2171,6 +2189,7 @@ func (s *Server) handleAPIDownloadObject(w http.ResponseWriter, r *http.Request)
 			s.cacheGate,
 			s.cacheAccessTracker,
 			s.evictionPolicy,
+			s.objectCrypt,
 			s.logger,
 		)
 	}

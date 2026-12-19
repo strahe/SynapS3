@@ -98,6 +98,7 @@ func (r *BunStorageReplacementRepo) HandOverSourceWritesBatch(ctx context.Contex
 
 func unsignedSourceWrites(db bun.IDB, sourceDataSetID int64) *bun.SelectQuery {
 	return inFlightDataSetCopies(db.NewSelect().Model((*model.StorageCopy)(nil)), sourceDataSetID).
+		Where("NOT " + lostOnTakeoverSQL("storage_copy.content_id")).
 		Where("NOT " + pinnedCommitMemberSQL("storage_copy")).
 		Where(`NOT EXISTS (SELECT 1 FROM storage_pull_attempts AS pull_attempt
 			WHERE pull_attempt.content_id = storage_copy.content_id

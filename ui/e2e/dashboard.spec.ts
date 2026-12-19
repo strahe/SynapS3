@@ -91,6 +91,28 @@ function readAuthRefreshTestState(page: Page) {
   )
 }
 
+test('bucket creation waits for the encryption default and lets the user retry', async ({ page, systemServer }) => {
+  const settings = '**/api/v1/settings'
+  await page.route(settings, (route) => route.fulfill({ status: 502, json: { error: 'upstream connection failed' } }))
+  await page.goto(systemServer.adminURL)
+  await page.getByLabel('Username').fill('admin')
+  await page.getByLabel('Password').fill('system-test-admin-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('link', { name: 'Buckets', exact: true }).click()
+  await page.getByRole('button', { name: 'Create bucket' }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'Create bucket' })
+  await expect(dialog.getByText('Could not load the default encryption setting.')).toBeVisible()
+  await expect(dialog.getByText(/upstream connection failed|502/)).toHaveCount(0)
+  await expect(dialog.getByLabel('Encrypt objects')).toBeDisabled()
+  const create = dialog.getByRole('button', { name: 'Create', exact: true })
+  await expect(create).toBeDisabled()
+
+  await page.unroute(settings)
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await expect(dialog.getByLabel('Encrypt objects')).toBeEnabled()
+  await expect(create).toBeEnabled()
+})
+
 test('admin dashboard manages and observes a stored object', async ({ page, systemServer }) => {
   await page.goto(systemServer.adminURL)
   await expect(page.getByRole('heading', { name: 'SynapS3 Admin' })).toBeVisible()
@@ -123,10 +145,13 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await page.getByRole('option', { name: 'Speed first' }).click()
   await createDialog.getByLabel('Owner').click()
   await page.getByRole('option', { name: 'SYSTEMTESTOWNER (User+)' }).click()
+  await expect(createDialog.getByText('Objects sent to Filecoin will be public')).toBeVisible()
+  await createDialog.getByLabel('Encrypt objects').click()
+  await expect(createDialog.getByText('Objects sent to Filecoin will be public')).toHaveCount(0)
   await createDialog.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'dashboard-e2e' })).toBeVisible()
   const savedBucket = await page.request.get(new URL('/api/v1/buckets/dashboard-e2e', page.url()).toString())
-  expect(await savedBucket.json()).toMatchObject({ provider_selection_strategy: 'speed' })
+  expect(await savedBucket.json()).toMatchObject({ provider_selection_strategy: 'speed', encrypted: true })
 
   await page.getByRole('button', { name: 'Upload files', exact: true }).first().click()
   const uploadDialog = page.getByRole('dialog', { name: 'Upload files' })

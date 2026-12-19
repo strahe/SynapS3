@@ -15,6 +15,7 @@ SynapS3 is an open-source, self-hosted S3-compatible gateway for Filecoin storag
 
 - S3-compatible bucket, object, versioning, and multipart APIs.
 - Cache-first reads and writes, with Filecoin upload handled in the background.
+- Optional per-bucket encryption with keys derived from the wallet.
 - Dashboard, Admin API, and CLI for buckets, objects, wallet, tasks, storage providers, settings, and health.
 - Single-node deployment with Docker Compose or a source build.
 
@@ -30,9 +31,11 @@ Coming soon: replica repair for storage provider outages.
 
 A write returns success after the object is stored in the local cache and its metadata is committed. Reads use the local cache first, then a committed Filecoin replica. Objects smaller than 127 bytes are stored in the database instead.
 
+Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. See [Data Visibility](https://synaps3.strahe.com/en/concepts/data-visibility.html).
+
 ## Core S3 Compatibility
 
-Clients must use path-style addressing. Objects can be at most 1,065,353,216 bytes.
+Clients must use path-style addressing. Objects can be at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an encrypted bucket.
 
 | Area | Operation | Status | Notes |
 | --- | --- | --- | --- |
@@ -70,7 +73,7 @@ Clients must use path-style addressing. Objects can be at most 1,065,353,216 byt
 | Multipart | `ListMultipartUploads` | ✅ | |
 | Multipart | `ListParts` | ✅ | |
 
-Server-side encryption is not supported; requests with customer-provided keys (SSE-C) return `501 NotImplemented`.
+The S3 server-side encryption headers are not supported; requests with customer-provided keys (SSE-C) return `501 NotImplemented`.
 
 Details are in the [S3 Compatibility reference](https://synaps3.strahe.com/en/reference/s3-compatibility.html). Per-operation and client results appear under **S3 Compatibility** on the **Summary** page of [CI runs on main](https://github.com/strahe/SynapS3/actions/workflows/ci.yml?query=branch%3Amain).
 

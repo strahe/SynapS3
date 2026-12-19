@@ -28,6 +28,7 @@ import (
 	"github.com/strahe/synaps3/internal/providerbenchmark"
 	"github.com/strahe/synaps3/internal/storagecommit"
 	"github.com/strahe/synaps3/internal/synapse"
+	"github.com/strahe/synaps3/internal/testutil"
 	appTypes "github.com/strahe/synaps3/internal/types"
 	"github.com/strahe/synaps3/internal/walletoperation"
 	sdkcosts "github.com/strahe/synapse-go/costs"
@@ -254,6 +255,40 @@ func (m *MemoryFilecoin) Download(ctx context.Context, pieceCID cid.Cid, _ *stor
 	return io.NopCloser(bytes.NewReader(content)), nil
 }
 
+// StoredPiece returns the bytes the providers hold for a piece.
+func (m *MemoryFilecoin) StoredPiece(pieceCID string) ([]byte, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	piece := m.pieces[pieceCID]
+	if piece == nil {
+		return nil, false
+	}
+	return bytes.Clone(piece.content), true
+}
+
+// DamagePiece changes the byte at offset in the piece the providers hold.
+func (m *MemoryFilecoin) DamagePiece(pieceCID string, offset int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	piece := m.pieces[pieceCID]
+	if piece == nil || offset < 0 || offset >= len(piece.content) {
+		return false
+	}
+	piece.content[offset] ^= 0xff
+	return true
+}
+
+// DataSetMetadata returns the metadata of every data set by data set ID.
+func (m *MemoryFilecoin) DataSetMetadata() map[string]map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]map[string]string, len(m.dataSets))
+	for id, dataSet := range m.dataSets {
+		out[id] = cloneMemoryMetadata(dataSet.metadata)
+	}
+	return out
+}
+
 func (m *MemoryFilecoin) hasProvider(id sdktypes.BigInt) bool {
 	return slices.ContainsFunc(m.providers, func(provider sdktypes.BigInt) bool { return provider.Equal(id) })
 }
@@ -446,7 +481,7 @@ func (c *memoryProviderTarget) CreateDataSet(ctx context.Context, opts *storage.
 
 func (c *memoryProviderTarget) ContextIdentity() storage.ContextIdentity {
 	return storage.ContextIdentity{
-		Payer:        common.HexToAddress("0x00000000000000000000000000000000000000a1"),
+		Payer:        testutil.ObjectCrypt().Owner(),
 		ChainID:      314159,
 		RecordKeeper: common.HexToAddress("0x00000000000000000000000000000000000000b2"),
 	}
@@ -1016,7 +1051,7 @@ func (c *memoryDataSetTarget) PieceStatus(ctx context.Context, pieceCID cid.Cid)
 // provider contexts carry.
 func (m *MemoryFilecoin) ContextIdentity() storage.ContextIdentity {
 	return storage.ContextIdentity{
-		Payer:        common.HexToAddress("0x00000000000000000000000000000000000000a1"),
+		Payer:        testutil.ObjectCrypt().Owner(),
 		ChainID:      314159,
 		RecordKeeper: common.HexToAddress("0x00000000000000000000000000000000000000b2"),
 	}

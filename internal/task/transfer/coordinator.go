@@ -71,6 +71,20 @@ func (h *CopyCoordinator) authorizeCopyTask(
 	if err != nil {
 		return input, nil, true, retryTask(err, "copy_authorization_failed")
 	}
+	if copyRow.LostOnTakeover && copyRow.Status == model.StorageCopyStatusPending {
+		lost, err := h.deps.Repositories.CacheTakeover.CanCancelUpload(ctx, copyRow.ContentID)
+		if err != nil {
+			return input, nil, true, retryTask(err, "copy_cache_load_failed")
+		}
+		if lost {
+			return input, nil, true, taskengine.Cancel(repository.CacheLossMessage, func(ctx context.Context, repos *repository.Repositories) error {
+				if err := repos.CacheTakeover.LockLostUpload(ctx, copyRow.ContentID); err != nil {
+					return err
+				}
+				return releaseFailedCopy(ctx, repos, execution, input, copyRow, repository.CacheLossMessage, "")
+			})
+		}
+	}
 	return input, copyRow, false, taskengine.Result{}
 }
 
@@ -288,34 +302,34 @@ func (h *CopyCoordinator) settleCopyFailure(
 	message string,
 	pullAttemptID string,
 ) error {
-	if err := repos.Contents.MarkUploadCopyFailed(ctx, repository.MarkUploadCopyFailedInput{
-		StorageCopyID: copyRow.ID,
-		ContentID:     copyRow.ContentID,
-		CopyIndex:     copyRow.CopyIndex,
-		LastError:     message,
-		PullAttemptID: pullAttemptID,
-	}); err != nil {
-		return err
-	}
-	// The content itself is flagged by MarkUploadCopyFailed, and only once no
-	// copy is left that holds or may still hold it.
-	if err := repos.Contents.CompleteCopyTask(ctx, input.CopyID, input.Generation, execution.ID()); err != nil {
+	if err := releaseFailedCopy(ctx, repos, execution, input, copyRow, message, pullAttemptID); err != nil {
 		return err
 	}
 	return h.recoverIngressAfterFailure(ctx, repos, copyRow)
 }
 
+func releaseFailedCopy(ctx context.Context, repos *repository.Repositories, execution taskengine.Execution, input storagepipeline.CopyGenerationInput, copyRow *model.StorageCopy, message, pullAttemptID string) error {
+	if err := markCopyFailed(ctx, repos, copyRow, message, pullAttemptID); err != nil {
+		return err
+	}
+	return repos.Contents.CompleteCopyTask(ctx, input.CopyID, input.Generation, execution.ID())
+}
+
 func (h *CopyCoordinator) failCopy(ctx context.Context, repos *repository.Repositories, copyRow *model.StorageCopy, message, pullAttemptID string) error {
-	if err := repos.Contents.MarkUploadCopyFailed(ctx, repository.MarkUploadCopyFailedInput{
+	if err := markCopyFailed(ctx, repos, copyRow, message, pullAttemptID); err != nil {
+		return err
+	}
+	return h.recoverIngressAfterFailure(ctx, repos, copyRow)
+}
+
+func markCopyFailed(ctx context.Context, repos *repository.Repositories, copyRow *model.StorageCopy, message, pullAttemptID string) error {
+	return repos.Contents.MarkUploadCopyFailed(ctx, repository.MarkUploadCopyFailedInput{
 		StorageCopyID: copyRow.ID,
 		ContentID:     copyRow.ContentID,
 		CopyIndex:     copyRow.CopyIndex,
 		LastError:     message,
 		PullAttemptID: pullAttemptID,
-	}); err != nil {
-		return err
-	}
-	return h.recoverIngressAfterFailure(ctx, repos, copyRow)
+	})
 }
 
 func (h *CopyCoordinator) recoverIngressAfterFailure(ctx context.Context, repos *repository.Repositories, copyRow *model.StorageCopy) error {

@@ -14,6 +14,8 @@ import (
 // ErrNoCacheToTakeOver reports a database with no recorded cache directory.
 var ErrNoCacheToTakeOver = errors.New("this database has no recorded cache directory, so there is nothing to take over")
 
+const CacheLossMessage = "The encrypted data was lost with the cache."
+
 var multipartInProgressStatuses = []model.MultipartStatus{model.MultipartStatusInitiated, model.MultipartStatusCompleting}
 
 // CacheLossReport lists what replacing a lost cache directory loses.
@@ -52,15 +54,21 @@ type CacheTakeoverRepository interface {
 	// and has no readable committed copy, and the multipart uploads in
 	// progress.
 	LossReport(context.Context) (*CacheLossReport, error)
-	// Rebind gives the database cacheID as an unconfirmed cache identifier,
-	// records that no content is cached, and aborts the multipart uploads in
-	// progress. Running it again leaves the same state.
+	// Rebind clears residency, records lost encrypted uploads, and aborts
+	// incomplete multipart uploads. Repeating it leaves the same state.
 	Rebind(ctx context.Context, cacheID string) error
+	CanCancelUpload(ctx context.Context, contentID int64) (bool, error)
+	// LockLostUpload rechecks the loss in the worker's settlement transaction.
+	LockLostUpload(ctx context.Context, contentID int64) error
 }
 
 type BunCacheTakeoverRepo struct{ db bun.IDB }
 
 var _ CacheTakeoverRepository = (*BunCacheTakeoverRepo)(nil)
+
+func lostOnTakeoverSQL(contentID string) string {
+	return "EXISTS (SELECT 1 FROM object_cache AS cache_loss WHERE cache_loss.content_id = " + contentID + " AND cache_loss.lost_on_takeover)"
+}
 
 func (r *BunCacheTakeoverRepo) LossReport(ctx context.Context) (*CacheLossReport, error) {
 	var identity model.DeploymentIdentity
@@ -109,6 +117,55 @@ func (r *BunCacheTakeoverRepo) LossReport(ctx context.Context) (*CacheLossReport
 	return report, nil
 }
 
+// Any generation of a copy may still hold the data. Store can have a
+// checkpoint before the first attempt is counted, including on an older task.
+const unstartedEncryptedUpload = `
+	c.plaintext_size IS NOT NULL AND c.accepted_at IS NULL AND c.piece_cid IS NULL
+	AND EXISTS (SELECT 1 FROM buckets b WHERE b.id = c.bucket_id AND b.encryption_group_key_id IS NOT NULL)
+	AND EXISTS (SELECT 1 FROM object_versions v WHERE v.content_id = c.id)
+	AND NOT EXISTS (
+		SELECT 1 FROM storage_copies sc WHERE sc.content_id = c.id AND (
+			sc.status NOT IN ('pending', 'failed') OR sc.commit_request_id IS NOT NULL
+			OR sc.piece_id IS NOT NULL OR sc.retrieval_url IS NOT NULL
+			OR sc.ingress_store_attempt > 0 OR sc.ingress_bytes_transferred > 0
+			OR EXISTS (
+				SELECT 1 FROM tasks t WHERE t.subject_type = 'storage_copy'
+				  AND t.subject_key = sc.id::text AND t.checkpoint_json IS NOT NULL
+			)
+		)
+	)
+	AND NOT EXISTS (SELECT 1 FROM storage_pull_attempts p WHERE p.content_id = c.id AND p.resolved_at IS NULL)
+	AND NOT EXISTS (SELECT 1 FROM storage_commit_request_pieces p WHERE p.content_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM storage_replacement_items i WHERE i.content_id = c.id AND i.status IN ('pending', 'attention'))`
+
+func (r *BunCacheTakeoverRepo) CanCancelUpload(ctx context.Context, contentID int64) (bool, error) {
+	lost, err := r.db.NewSelect().TableExpr("storage_contents AS c").
+		Where("c.id = ?", contentID).
+		Where(lostOnTakeoverSQL("c.id")).
+		Where(unstartedEncryptedUpload).Exists(ctx)
+	if err != nil {
+		return false, fmt.Errorf("checking lost upload: %w", err)
+	}
+	return lost, nil
+}
+
+func (r *BunCacheTakeoverRepo) LockLostUpload(ctx context.Context, contentID int64) error {
+	if _, err := lockCacheEntry(ctx, r.db, contentID); err != nil {
+		return err
+	}
+	if err := lockStorageContentForCopyMutation(ctx, r.db, contentID); err != nil {
+		return err
+	}
+	lost, err := r.CanCancelUpload(ctx, contentID)
+	if err != nil {
+		return err
+	}
+	if !lost {
+		return ErrConflict
+	}
+	return nil
+}
+
 func (r *BunCacheTakeoverRepo) Rebind(ctx context.Context, cacheID string) error {
 	now := time.Now()
 	return runMaybeTx(ctx, r.db, func(db bun.IDB) error {
@@ -125,13 +182,22 @@ func (r *BunCacheTakeoverRepo) Rebind(ctx context.Context, cacheID string) error
 		} else if rows == 0 {
 			return ErrNoCacheToTakeOver
 		}
-		if _, err := db.NewUpdate().Model((*model.ObjectCache)(nil)).
-			Set("in_cache = ?", false).
-			Set("cache_presence_generation = cache_presence_generation + 1").
-			Set("updated_at = ?", now).
-			Where("in_cache").
-			Exec(ctx); err != nil {
-			return fmt.Errorf("clearing cache presence: %w", err)
+		// Copies waiting for their data set have no task to settle them.
+		if _, err := db.NewRaw(`WITH cleared AS (
+				UPDATE object_cache AS cache
+				SET in_cache = false, cache_presence_generation = cache_presence_generation + 1,
+				    lost_on_takeover = (`+unstartedEncryptedUpload+`), updated_at = ?
+				FROM storage_contents AS c
+				WHERE cache.content_id = c.id AND cache.in_cache
+				RETURNING cache.content_id, cache.lost_on_takeover
+			)
+			UPDATE storage_copies AS sc
+			SET status = ?, last_error = ?, updated_at = ?
+			FROM cleared
+			WHERE sc.content_id = cleared.content_id AND cleared.lost_on_takeover
+			  AND sc.status = ? AND sc.active_task_id IS NULL`,
+			now, model.StorageCopyStatusFailed, CacheLossMessage, now, model.StorageCopyStatusPending).Exec(ctx); err != nil {
+			return fmt.Errorf("clearing cache presence and closing lost uploads: %w", err)
 		}
 		if _, err := db.NewRaw(`WITH aborted AS (
 				UPDATE multipart_uploads SET status = ?, updated_at = ?

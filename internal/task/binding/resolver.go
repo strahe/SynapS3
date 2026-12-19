@@ -7,6 +7,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
 	idtypes "github.com/strahe/synaps3/internal/types"
@@ -23,7 +24,7 @@ type Resolver struct{ deps ResolverDependencies }
 
 func NewResolver(deps ResolverDependencies) *Resolver { return &Resolver{deps: deps} }
 
-func (h *Resolver) OpenBindingTarget(ctx context.Context, bucketName string, binding *model.StorageDataSet) (synapse.StorageTarget, error) {
+func (h *Resolver) OpenBindingTarget(ctx context.Context, bucket *model.Bucket, binding *model.StorageDataSet) (synapse.StorageTarget, error) {
 	if binding == nil {
 		return nil, errors.New("storage data set binding is missing")
 	}
@@ -34,7 +35,7 @@ func (h *Resolver) OpenBindingTarget(ctx context.Context, bucketName string, bin
 		return h.OpenReadyDataSet(ctx, binding)
 	}
 	return h.deps.Storage.OpenProviderTarget(ctx, binding.ProviderID.SDK(), storage.NewProviderContextOptions{
-		DataSetMetadata: map[string]string{"bucket": bucketName},
+		DataSetMetadata: objectcrypt.DataSetMetadata(bucket.Name, objectcrypt.KeyOf(bucket)),
 	})
 }
 

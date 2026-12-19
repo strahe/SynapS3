@@ -77,6 +77,7 @@ const tabFields = {
     'server.tls.key_file',
     's3.region',
     's3.max_buckets_per_user',
+    's3.encrypt_new_buckets',
   ],
   filecoin: [
     'filecoin.network',
@@ -371,6 +372,14 @@ function SettingsPage() {
                 data={data}
                 errors={fieldErrors}
                 onChange={(value) => setForm({ ...form, s3: { ...form.s3, max_buckets_per_user: value } })}
+              />
+              <CheckboxField
+                label="Encrypt new buckets"
+                field="s3.encrypt_new_buckets"
+                checked={form.s3.encrypt_new_buckets}
+                data={data}
+                errors={fieldErrors}
+                onChange={(checked) => setForm({ ...form, s3: { ...form.s3, encrypt_new_buckets: checked } })}
               />
               <TextField
                 label="S3 port"

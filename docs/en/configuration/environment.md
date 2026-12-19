@@ -21,6 +21,7 @@ Environment variables override values in the configuration file. A field set thi
 | `SYNAPS3_SERVER_TLS_KEY_FILE` | `server.tls.key_file` |
 | `SYNAPS3_S3_REGION` | `s3.region` |
 | `SYNAPS3_S3_MAX_BUCKETS_PER_USER` | `s3.max_buckets_per_user` |
+| `SYNAPS3_S3_ENCRYPT_NEW_BUCKETS` | `s3.encrypt_new_buckets` |
 | `SYNAPS3_FILECOIN_NETWORK` | `filecoin.network` |
 | `SYNAPS3_FILECOIN_RPC_URL` | `filecoin.rpc_url` |
 | `SYNAPS3_FILECOIN_PRIVATE_KEY` | `filecoin.private_key` |

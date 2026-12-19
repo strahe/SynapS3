@@ -126,6 +126,17 @@ func (h *Handler) uploadPlanHandler() *taskengine.FuncHandler {
 		if upload.AcceptedAt != nil {
 			return taskengine.Complete("Replicas are ready", nil)
 		}
+		if upload.Encrypted() {
+			lost, err := h.deps.Repositories.CacheTakeover.CanCancelUpload(ctx, upload.ID)
+			if err != nil {
+				return retryTask(err, "upload_cache_load_failed")
+			}
+			if lost {
+				return taskengine.Cancel(repository.CacheLossMessage, func(ctx context.Context, repos *repository.Repositories) error {
+					return repos.CacheTakeover.LockLostUpload(ctx, upload.ID)
+				})
+			}
+		}
 
 		plan, err := h.deps.Selector.SelectBucketBindings(ctx, bucket, model.ClampStorageCopies(upload.RequestedCopies))
 		if err != nil {

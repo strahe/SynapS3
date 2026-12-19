@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  APIError,
   addAuthInvalidationListener,
   api,
   maxFOCUploadSize,
@@ -820,11 +821,50 @@ test('object upload rejects a file above the size limit before XHR', async () =>
         key: 'huge.bin',
         file: hugeFile,
       }),
-      /EntityTooLarge/
+      { message: `File too large. Choose a file no larger than ${maxFOCUploadSize} bytes.` }
     )
+    const bucketLimit = maxFOCUploadSize - 1_048_576
+    const aboveBucketLimit = new File(['x'], 'above-bucket-limit.bin')
+    Object.defineProperty(aboveBucketLimit, 'size', { value: bucketLimit + 1 })
+    const aboveBucketLimitUpload = api.uploadBucketObject('bucket-a', {
+      key: 'above-bucket-limit.bin',
+      file: aboveBucketLimit,
+      maxObjectSize: bucketLimit,
+    })
+    assert.equal(FakeXMLHttpRequest.instances.length, 0)
+    await assert.rejects(aboveBucketLimitUpload, {
+      message: `File too large. Choose a file no larger than ${bucketLimit} bytes.`,
+    })
 
     assert.equal(validateFOCUploadSize(0), null)
+    assert.equal(validateFOCUploadSize(bucketLimit, bucketLimit), null)
     assert.equal(FakeXMLHttpRequest.instances.length, 0)
+  } finally {
+    restore()
+  }
+})
+
+test('upload size rejections hide server errors and distinguish bucket limits from proxy limits', async () => {
+  const restore = installFakeXMLHttpRequest()
+  const file = new File(['payload'], 'large.bin')
+  const maxObjectSize = maxFOCUploadSize - 1_048_576
+  try {
+    for (const [body, message] of [
+      [
+        JSON.stringify({ error: 'EntityTooLarge: writing cache file: internal details' }),
+        `File too large. Choose a file no larger than ${maxObjectSize} bytes.`,
+      ],
+      ['<html>Request too large</html>', 'File too large. Choose a smaller file.'],
+    ] as const) {
+      const upload = api.uploadBucketObject('bucket-a', { key: file.name, file, maxObjectSize })
+      const xhr = FakeXMLHttpRequest.instances.pop()
+      assert.ok(xhr)
+      xhr.load(413, body)
+      await assert.rejects(
+        upload,
+        (error) => error instanceof APIError && error.status === 413 && error.message === message
+      )
+    }
   } finally {
     restore()
   }

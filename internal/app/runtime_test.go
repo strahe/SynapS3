@@ -16,6 +16,7 @@ import (
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/strahe/synaps3/internal/walletoperation"
@@ -59,12 +60,12 @@ type identityWalletQuery struct {
 func (w identityWalletQuery) WalletIdentity() walletoperation.ExecutionIdentity { return w.identity }
 
 func TestRuntimeRejectsInconsistentSigningServices(t *testing.T) {
-	for _, scenario := range []string{"valid", "declared network", "probe network", "record keeper", "PDP verifier", "payment contracts"} {
+	for _, scenario := range []string{"valid", "declared network", "probe network", "record keeper", "PDP verifier", "payment contracts", "encryption wallet"} {
 		t.Run(scenario, func(t *testing.T) {
 			walletIdentity := testutil.DefaultWalletExecutionIdentity()
 			queryIdentity := testutil.DefaultWalletExecutionIdentity()
 			storage := identityStorage{StorageClient: &testutil.MockStorageClient{}, verifier: testutil.DefaultPDPVerifierAddress}
-			services := FilecoinServices{ChainID: uint64(testutil.DefaultContextIdentity.ChainID), Storage: storage}
+			services := FilecoinServices{ChainID: uint64(testutil.DefaultContextIdentity.ChainID), Storage: storage, ObjectCrypt: testutil.ObjectCrypt()}
 			network := "calibration"
 			switch scenario {
 			case "declared network":
@@ -80,6 +81,12 @@ func TestRuntimeRejectsInconsistentSigningServices(t *testing.T) {
 			case "payment contracts":
 				address := common.HexToAddress("0x00000000000000000000000000000000000000ee")
 				queryIdentity.Payments = &address
+			case "encryption wallet":
+				other, err := objectcrypt.New("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d")
+				if err != nil {
+					t.Fatal(err)
+				}
+				services.ObjectCrypt = other
 			}
 			services.Wallet = identityWallet{identity: walletIdentity}
 			services.WalletQuery = identityWalletQuery{identity: queryIdentity}

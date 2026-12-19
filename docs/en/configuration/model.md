@@ -36,7 +36,7 @@ Keep the configuration file, `.env`, and other credential files at mode `0600`, 
 | Section | Controls |
 | --- | --- |
 | `server` | S3 API listener, connection and request limits, and TLS. |
-| `s3` | Region reported to S3 clients. |
+| `s3` | Region reported to S3 clients, the bucket limit per user, and whether new buckets are encrypted. |
 | `filecoin` | Network, RPC endpoint, wallet, private-network storage provider URLs, CDN retrieval, default replica target, and storage provider selection. |
 | `filecoin.observability` | Storage provider and data set health checks. |
 | `filecoin.upload_speed_test` | Automatic upload speed tests. |
@@ -57,6 +57,7 @@ Keep the configuration file, `.env`, and other credential files at mode `0600`, 
 | `server.write_stall_timeout` | `1m` |
 | `s3.region` | `us-east-1` |
 | `s3.max_buckets_per_user` | `10` |
+| `s3.encrypt_new_buckets` | `false` |
 | `filecoin.network` | `calibration` |
 | `filecoin.rpc_url` | `https://api.calibration.node.glif.io/rpc/v1` |
 | `filecoin.default_copies` | `3` |
@@ -124,6 +125,8 @@ When more than `server.max_requests` S3 requests are in flight, extra requests r
 
 Once an S3 user with the `userplus` role owns `s3.max_buckets_per_user` buckets, its `CreateBucket` requests are refused. Buckets cannot be deleted, so this is a lifetime allowance. Buckets you create for the user in the dashboard count toward the limit but are not refused by it.
 
+`s3.encrypt_new_buckets` sets whether a bucket created without a choice is encrypted. S3 `CreateBucket` requests always use it, and the dashboard preselects it. Existing buckets keep their choice. See [Encrypted Buckets](../concepts/data-visibility.md#encrypted-buckets).
+
 SynapS3 closes an S3 connection that stops making progress. A connection may spend `server.read_stall_timeout` in total waiting for the client to send data, and `server.write_stall_timeout` in total waiting for the client to accept data. Moving 8 KiB in a direction starts that direction's time over, and sending response data also starts the read time over. A client that keeps SynapS3 waiting for a whole timeout without moving 8 KiB is cut off.
 
 ## Database
@@ -132,7 +135,7 @@ Connect to PostgreSQL directly or through a pooler in session mode. Transaction 
 
 ## Cache
 
-`cache.max_size_gb` caps local cache usage in GiB. A write that uses the cache reserves its full size before SynapS3 reads the body; if it does not fit, the write fails with `503 SlowDown`. See [Cache Full](../operations/troubleshooting.md#cache-full).
+`cache.max_size_gb` caps local cache usage in GiB, including [space reserved for writes](../concepts/write-path-cache.md#writes). If a write does not fit, it fails with `503 SlowDown`. See [Cache Full](../operations/troubleshooting.md#cache-full).
 
 | `cache.eviction_policy` | Behavior |
 | --- | --- |

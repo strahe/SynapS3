@@ -22,6 +22,7 @@ SynapS3 needs outbound access to `filecoin.rpc_url` and to the storage providers
 
 ## Data and Backups
 
+- Decide whether to encrypt each bucket when you create it. You cannot change this later. Anyone can download the data stored on Filecoin, including ciphertext. See [Data Visibility](../concepts/data-visibility.md).
 - Put the SynapS3 data directory (`~/.synaps3` or `/var/lib/synaps3`) and PostgreSQL on durable storage, and monitor free space on both.
 - The database and its backups contain S3 secret keys in plaintext. Restrict access to them as you would to S3 credentials.
 - Choose how to back up the database and the cache, and test a restore, as described in [Back Up](../configuration/runtime-data.md#back-up).
@@ -30,7 +31,7 @@ SynapS3 needs outbound access to `filecoin.rpc_url` and to the storage providers
 
 ## Secrets and Wallet
 
-- Keep `SYNAPS3_FILECOIN_PRIVATE_KEY` in the host environment, `.env`, or a secret manager.
+- Keep `SYNAPS3_FILECOIN_PRIVATE_KEY` in the host environment, `.env`, or a secret manager, and back it up. Anyone with this key can decrypt the data SynapS3 encrypts.
 - Keep the Admin password in a password manager. If it is lost or exposed, run `synaps3 admin-auth reset-password --config <path>` and restart SynapS3; this also signs out all browser sessions.
 - Fund the wallet before uploads: keep FIL for gas, deposit USDFC, and approve FWSS (an unlimited allowance). While SynapS3 runs, use the **Wallet** page; otherwise use the CLI:
 
@@ -52,6 +53,7 @@ synaps3 admin settings get
 | `admin.auth.enabled` | `true`. |
 | `filecoin.network`, `filecoin.rpc_url` | The intended network; one database per network. |
 | `filecoin.allow_private_networks` | `false`, unless you trust storage providers on private networks. |
+| `s3.encrypt_new_buckets` | `true` to encrypt data sent to Filecoin from new buckets created by S3 clients. |
 | `cache.max_size_gb` | Large enough for the upload backlog that is not yet on Filecoin. |
 | `logging.format` | `json` for log collection. The built-in default is `text`; the Docker deployment sets `json`. |
 

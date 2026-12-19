@@ -24,9 +24,9 @@ The CLI needs the Admin password; see [Admin Commands](../reference/cli.md#admin
 | `userplus` | **User+** | Creates buckets, which spend wallet funds and cannot be deleted, until it owns `s3.max_buckets_per_user`; accesses the buckets it owns. |
 | `admin` | **Admin** | Accesses all buckets and administers S3 API operations. |
 
-Bucket names are written to Filecoin data set metadata, which is public on-chain. Do not put sensitive information in bucket names.
+Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. Bucket names are public on chain, so keep sensitive information out of them. See [Data Visibility](../concepts/data-visibility.md).
 
-Objects can be at most 1,065,353,216 bytes. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits. The examples upload this test file, padded to 128 characters so that it is stored on Filecoin:
+Objects can be at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an encrypted bucket. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits. The examples upload this test file, padded to 128 characters so that it is stored on Filecoin:
 
 ```bash
 printf '%*s\n' 128 'hello synaps3' > hello.txt
@@ -98,5 +98,5 @@ mc cat synaps3/demo/hello.txt
 | `TooManyBuckets` | The user owns as many buckets as `s3.max_buckets_per_user` allows. Raise the limit, or create the bucket for the user in the dashboard. |
 | The client uses virtual-hosted bucket URLs | Enable path-style addressing. |
 | `503 SlowDown` | Read the error message and see [S3 Requests Return SlowDown](../operations/troubleshooting.md#s3-requests-return-slowdown). |
-| Object size is rejected | Keep the object at or below 1,065,353,216 bytes. |
+| Object size is rejected | See [Stable Limits](../reference/s3-compatibility.md#stable-limits). |
 | The upload succeeds but Filecoin storage is pending | Check the dashboard **Tasks** page or `synaps3 admin task list --status pending`. |

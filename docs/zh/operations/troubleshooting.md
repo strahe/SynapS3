@@ -67,7 +67,7 @@ S3 客户端默认只对 `SlowDown` 重试几次，可能在问题消除前就�
 
 ## 缓存已满
 
-缓存放不下的写入会失败并返回 `503 SlowDown`。进行中的写入会预留完整大小，因此报告的用量低于上限时，写入也可能被拒绝。
+缓存放不下的写入会失败并返回 `503 SlowDown`。即使报告的用量低于上限，[写入预留的空间](../concepts/write-path-cache.md#写入)也可能导致剩余空间不足。
 
 ```bash
 synaps3 admin status
@@ -162,5 +162,5 @@ curl -u admin http://127.0.0.1:9090/api/v1/observability/providers
 1. 客户端使用 path-style 寻址。
 2. Access key 和 secret key 正确，用户角色允许该操作，见[创建凭据](../getting-started/s3-clients.md#创建凭据)。
 3. 端点正确：本地评估用 `http://localhost:8080`，生产环境用你的 HTTPS 端点。
-4. 对象大小不超过 1,065,353,216 字节，对象键符合[稳定限制](../reference/s3-compatibility.md#稳定限制)。
+4. 对象大小和对象键符合[稳定限制](../reference/s3-compatibility.md#稳定限制)。
 5. 遇到 `503 SlowDown` 时，见 [S3 请求返回 SlowDown](#s3-请求返回-slowdown)。

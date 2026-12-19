@@ -30,7 +30,7 @@ func newTestBackendWithoutUploadPlanning(t *testing.T) *testBackend {
 	if err != nil {
 		t.Fatalf("creating task service: %v", err)
 	}
-	b := backend.New(repos, fsCache, &testutil.MockStorageClient{}, gate, tracker, slog.Default(),
+	b := backend.New(repos, fsCache, &testutil.MockStorageClient{}, gate, tracker, testutil.ObjectCrypt(), slog.Default(),
 		backend.WithTaskService(service))
 	return &testBackend{backend: b, repos: repos, cache: fsCache, gate: gate, db: db, tasks: service}
 }

@@ -39,6 +39,9 @@ func TestStartObjectUploadAttemptValidatesRequiredIdentity(t *testing.T) {
 		{name: "uppercase checksum", mutate: func(input *repository.EnsureContentInput) { input.Checksum = strings.Repeat("A", 64) }},
 		{name: "prefixed checksum", mutate: func(input *repository.EnsureContentInput) { input.Checksum = "sha256:" + strings.Repeat("a", 64) }},
 		{name: "non hex checksum", mutate: func(input *repository.EnsureContentInput) { input.Checksum = strings.Repeat("a", 63) + "g" }},
+		{name: "malformed plaintext checksum", mutate: encrypted(func(e *repository.ContentEncryption) { e.PlaintextChecksum = "object" })},
+		{name: "negative plaintext size", mutate: encrypted(func(e *repository.ContentEncryption) { e.PlaintextSize = -1 })},
+		{name: "plaintext as large as the stored bytes", mutate: encrypted(func(e *repository.ContentEncryption) { e.PlaintextSize = 400 })},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -55,6 +58,20 @@ func TestStartObjectUploadAttemptValidatesRequiredIdentity(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("storage upload count = %d after invalid writes, want 0", count)
+	}
+}
+
+// encrypted makes an input describe 400 stored bytes of an encrypted object,
+// then applies mutate to its encryption values.
+func encrypted(mutate func(*repository.ContentEncryption)) func(*repository.EnsureContentInput) {
+	return func(input *repository.EnsureContentInput) {
+		encryption := repository.ContentEncryption{
+			PlaintextChecksum: testutil.StorageChecksum("object"),
+			PlaintextSize:     100,
+		}
+		mutate(&encryption)
+		input.ContentSize = 400
+		input.Encryption = &encryption
 	}
 }
 

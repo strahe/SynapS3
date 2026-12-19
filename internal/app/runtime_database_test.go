@@ -37,7 +37,7 @@ func databaseRuntimeOptions(t *testing.T, database *bun.DB, cacheDir string) Run
 		t.Fatal(err)
 	}
 	cfg.Filecoin.Network = "calibration"
-	cfg.Filecoin.PrivateKey = "runtime-test-private-key"
+	cfg.Filecoin.PrivateKey = testutil.WalletPrivateKey
 	cfg.Database.DSN = "postgres://runtime-test@localhost/runtime-test"
 	cfg.Admin.Auth.PasswordHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi6r4aIvJrDWHtqK4V0GaQYe7TzTx6W"
 	cfg.Admin.Auth.SessionSecret = "runtime-test-session-secret-with-enough-entropy"
@@ -56,6 +56,7 @@ func databaseRuntimeOptions(t *testing.T, database *bun.DB, cacheDir string) Run
 		Epochs:        &testutil.MockChainEpochReader{},
 		CommitNonces:  struct{ synapse.CommitNonceReader }{},
 		RemovalChain:  struct{ synapse.RemovalChainReader }{},
+		ObjectCrypt:   testutil.ObjectCrypt(),
 	}
 	return RuntimeOptions{
 		Config: cfg, Database: database, Settings: &admin.SettingsService{}, Filecoin: services,

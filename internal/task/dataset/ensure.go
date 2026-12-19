@@ -14,6 +14,7 @@ import (
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/errtext"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
 	bindings "github.com/strahe/synaps3/internal/task/binding"
@@ -175,7 +176,7 @@ func (h *EnsureHandler) runDataSetEnsure(ctx context.Context, execution taskengi
 		return taskengine.Fail(err, storagepipeline.ExecutionIdentityFailure(err), nil)
 	}
 	provider, err := h.deps.Storage.OpenProviderTarget(ctx, binding.ProviderID.SDK(), storage.NewProviderContextOptions{
-		DataSetMetadata: map[string]string{"bucket": bucket.Name},
+		DataSetMetadata: objectcrypt.DataSetMetadata(bucket.Name, objectcrypt.KeyOf(bucket)),
 	})
 	if err != nil {
 		return retryTask(err, "provider_unavailable")

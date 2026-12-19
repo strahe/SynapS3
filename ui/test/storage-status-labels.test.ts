@@ -22,6 +22,13 @@ test('object state labels describe the derived storage position in user-facing t
   assert.equal(objectStateLabel('failed', 'warning'), 'Needs attention')
 })
 
+test('unavailable versions do not show an old upload state or hide pending confirmation', () => {
+  assert.equal(objectStateLabel('cached', 'unavailable'), 'Unavailable')
+  assert.equal(objectStateLabel('uploading', 'unavailable', 56), 'Unavailable')
+  assert.equal(objectStateLabel('failed', 'unavailable'), 'Unavailable')
+  assert.equal(objectStateLabel('committing', 'unavailable'), 'Submitting to Filecoin')
+})
+
 test('replica and transfer labels hide zero-based storage internals', () => {
   assert.equal(replicaLabel(0), 'Replica 1')
   assert.equal(replicaLabel(1), 'Replica 2')

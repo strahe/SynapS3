@@ -72,6 +72,7 @@ func (r *BunStorageContentRepo) AuthorizeCopyTask(ctx context.Context, copyID, g
 	q := r.db.NewSelect().Model(copyRow)
 	projectCommitRequest(q, "storage_copy")
 	err := q.
+		ColumnExpr(lostOnTakeoverSQL("storage_copy.content_id")+" AS lost_on_takeover").
 		Join("JOIN tasks AS copy_task ON copy_task.id = storage_copy.active_task_id").
 		Where("storage_copy.id = ? AND storage_copy.work_generation = ? AND storage_copy.active_task_id = ?", copyID, generation, taskID).
 		Where("copy_task.status = ? AND copy_task.claim_generation = ? AND copy_task.lease_until > ?", model.TaskStatusRunning, claimGeneration, time.Now()).

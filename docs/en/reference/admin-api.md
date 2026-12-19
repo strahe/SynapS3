@@ -84,7 +84,7 @@ While `/healthz` returns `{"status":"setup"}`, only these endpoints are availabl
 
 #### Replica Settings
 
-`POST /api/v1/buckets` accepts `name`, `owner_access_key`, and optional `default_copies`, `minimum_durable_copies`, and `provider_selection_strategy` (`distribution` or `speed`). Omitted values come from the configuration. A bucket keeps its values when the configuration changes later. Bucket responses include `default_copies`, `minimum_durable_copies`, `provider_selection_strategy`, `status`, and `setup_message` while storage is being prepared. See [Target and Minimum Replicas](../concepts/filecoin-storage-flow.md#target-and-minimum-replicas).
+`POST /api/v1/buckets` accepts `name`, `owner_access_key`, and optional `default_copies`, `minimum_durable_copies`, `provider_selection_strategy` (`distribution` or `speed`), and `encrypted`. Omitted values come from the configuration. A bucket keeps its values when the configuration changes later, and `encrypted` cannot be changed; see [Encrypted Buckets](../concepts/data-visibility.md#encrypted-buckets). Bucket responses include `default_copies`, `minimum_durable_copies`, `provider_selection_strategy`, `encrypted`, `max_object_size` in bytes, `status`, and `setup_message` while storage is being prepared. See [Target and Minimum Replicas](../concepts/filecoin-storage-flow.md#target-and-minimum-replicas).
 
 `PUT /api/v1/buckets/{name}/copy-policy` accepts `default_copies` and `minimum_durable_copies`:
 
@@ -262,7 +262,7 @@ In the wallet response, `payment_account.withdrawable_funds` is the most that ca
 | `POST` | `/api/v1/s3-users/{accessKey}/secret` | Rotate the secret key. |
 | `DELETE` | `/api/v1/s3-users/{accessKey}` | Delete an S3 user. |
 
-`GET /api/v1/settings` also returns `runtime_filecoin_default_copies`, the default replica target the running process uses; `config.filecoin.default_copies` is the saved value for the next restart.
+When `runtime_available` is `true`, `GET /api/v1/settings` includes `runtime_filecoin_default_copies` and `runtime_encrypt_new_buckets`, the running process's defaults for replica count and new-bucket encryption. Setup mode omits both fields. The saved values in `config.filecoin.default_copies` and `config.s3.encrypt_new_buckets` take effect on restart.
 
 `POST /api/v1/s3-users` accepts `role` (`user`, `userplus`, `admin`; default `user`) and an optional `name`. `PUT` accepts either field; `"name": ""` clears the name. Names are at most 128 characters, contain no control characters, and are unique (case-sensitive); a duplicate returns `409`. The create and rotate responses contain the secret key, which is not shown again.
 

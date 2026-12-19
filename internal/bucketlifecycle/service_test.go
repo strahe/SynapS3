@@ -10,6 +10,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/testutil"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/versity/versitygw/auth"
@@ -318,5 +319,48 @@ func TestServiceCreateBucketLimitAppliesOnlyToUserPlusOwners(t *testing.T) {
 		if _, err := s.CreateWithOptions(t.Context(), CreateOptions{Name: tc.name, OwnerAccessKey: tc.owner, OwnerBucketLimit: tc.limit}); err != nil {
 			t.Fatalf("create %s: %v", tc.name, err)
 		}
+	}
+}
+
+func TestServiceCreateEncryptsByChoiceOrByDefault(t *testing.T) {
+	repos := testutil.NewTestRepos(t)
+	ctx := t.Context()
+	s := newLifecycleTestService(t, repos, &testutil.MockCache{}, slog.Default())
+	yes, no := true, false
+
+	s.SetObjectCrypt(testutil.ObjectCrypt())
+	groupKeys := map[string]bool{}
+	for _, tc := range []struct {
+		name      string
+		byDefault bool
+		choice    *bool
+		want      bool
+	}{
+		{name: "default-off", want: false},
+		{name: "chosen-on", choice: &yes, want: true},
+		{name: "default-on", byDefault: true, want: true},
+		{name: "chosen-off", byDefault: true, choice: &no, want: false},
+	} {
+		s.SetEncryptNewBuckets(tc.byDefault)
+		if _, err := s.CreateWithOptions(ctx, CreateOptions{Name: tc.name, Encrypted: tc.choice}); err != nil {
+			t.Fatalf("CreateWithOptions(%s): %v", tc.name, err)
+		}
+		bucket, err := repos.Buckets.GetByName(ctx, tc.name)
+		if err != nil || bucket == nil || bucket.Encrypted() != tc.want {
+			t.Fatalf("bucket %s = %+v, err=%v; want encrypted=%t", tc.name, bucket, err, tc.want)
+		}
+		if !tc.want {
+			continue
+		}
+		// The wallet key derives the recorded key, and no two buckets share one.
+		sealed, err := testutil.ObjectCrypt().Seal(*objectcrypt.KeyOf(bucket), bytes.NewReader(nil), 0)
+		if err != nil {
+			t.Fatalf("Seal with the key of %s: %v", tc.name, err)
+		}
+		_ = sealed.Body.Close()
+		if groupKeys[*bucket.EncryptionGroupKeyID] {
+			t.Fatalf("bucket %s reuses a group key", tc.name)
+		}
+		groupKeys[*bucket.EncryptionGroupKeyID] = true
 	}
 }

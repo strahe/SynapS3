@@ -56,7 +56,11 @@ func (s *Server) handleAPIUploadObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.ContentLength > objectlimits.MaxFOCUploadSize {
-		s.writeObjectUploadSizeError(w, &objectlimits.SizeError{Size: r.ContentLength, Err: objectlimits.ErrTooLarge})
+		limit := objectlimits.MaxFOCUploadSize
+		if bucket, err := s.repos.Buckets.GetByName(ctx, bucketName); err == nil && bucket != nil {
+			limit = objectlimits.MaxObjectSize(bucket.Encrypted())
+		}
+		s.writeObjectUploadSizeError(w, objectlimits.TooLarge(r.ContentLength, limit))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, objectlimits.MaxFOCUploadSize)
@@ -103,7 +107,7 @@ func (s *Server) handleAPIUploadObject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeObjectUploadError(w http.ResponseWriter, err error, bucketName string, key string) {
 	if maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		s.writeObjectUploadSizeError(w, &objectlimits.SizeError{Size: maxBytesErr.Limit + 1, Err: objectlimits.ErrTooLarge})
+		s.writeObjectUploadSizeError(w, objectlimits.TooLarge(maxBytesErr.Limit+1, maxBytesErr.Limit))
 		return
 	}
 	if errors.Is(err, objectlimits.ErrTooSmall) || errors.Is(err, objectlimits.ErrTooLarge) {
@@ -124,12 +128,15 @@ func (s *Server) writeObjectUploadError(w http.ResponseWriter, err error, bucket
 		if status == 0 {
 			status = http.StatusInternalServerError
 		}
-		if apiErr.Code == "EntityTooLarge" {
-			status = http.StatusRequestEntityTooLarge
-		}
 		message := apiErr.Code
 		if message == "" {
 			message = apiErr.Description
+		}
+		if apiErr.Code == "EntityTooLarge" {
+			status = http.StatusRequestEntityTooLarge
+			if apiErr.Description != "" {
+				message += ": " + apiErr.Description
+			}
 		}
 		if message == "" {
 			message = "upload failed"
@@ -157,10 +164,13 @@ func slowDownReason(err error) (string, bool) {
 
 func (s *Server) writeObjectUploadSizeError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
-	code := "EntityTooSmall"
+	message := "EntityTooSmall"
 	if errors.Is(err, objectlimits.ErrTooLarge) {
 		status = http.StatusRequestEntityTooLarge
-		code = "EntityTooLarge"
+		message = "EntityTooLarge"
 	}
-	writeJSON(w, status, map[string]string{"error": code + ": " + err.Error()})
+	if sizeErr, ok := errors.AsType[*objectlimits.SizeError](err); ok {
+		message += ": " + sizeErr.Error()
+	}
+	writeJSON(w, status, map[string]string{"error": message})
 }
