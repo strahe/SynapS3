@@ -103,7 +103,7 @@ func requireEncrypted(t *testing.T, stored storedObject, object []byte) {
 	if stored.version.Size != int64(len(object)) || stored.version.Checksum != hex.EncodeToString(sum[:]) {
 		t.Fatalf("version size = %d checksum = %s, want those of the object", stored.version.Size, stored.version.Checksum)
 	}
-	if content.PieceSalt == nil || content.PlaintextSize == nil || *content.PlaintextSize != int64(len(object)) ||
+	if !content.Encrypted() || *content.PlaintextSize != int64(len(object)) || *content.PlaintextChecksum != stored.version.Checksum ||
 		content.ContentSize != int64(len(stored.cached)) || content.Checksum != hex.EncodeToString(cachedSum[:]) {
 		t.Fatalf("content = %+v, want an encrypted record of the %d cached bytes", content, len(stored.cached))
 	}
@@ -203,7 +203,7 @@ func TestEncryptedBucketRejectsWhatItCannotStore(t *testing.T) {
 	}
 }
 
-func TestEncryptedBucketRefusesAPartCopyAboveItsLimitWithoutOpeningIt(t *testing.T) {
+func TestEncryptedBucketRefusesOversizedCopiesBeforeDownload(t *testing.T) {
 	tb := newTestBackend(t)
 	const bucket = "encrypted-part-copy"
 	seedEncryptedBucket(t, tb, bucket)
@@ -212,19 +212,41 @@ func TestEncryptedBucketRefusesAPartCopyAboveItsLimitWithoutOpeningIt(t *testing
 	seedBackendObjectVersion(t, tb, source, "large.bin", objectlimits.MaxEncryptedObjectSize+1, "etag", "", "application/octet-stream", model.ObjectStateStored, &pieceCID, &retrievalURL)
 	tb.storage.DownloadFunc = func(context.Context, cid.Cid, *storage.DownloadOptions) (io.ReadCloser, error) {
 		t.Error("the refused copy downloaded its source")
-		return io.NopCloser(bytes.NewReader(nil)), nil
+		return nil, errors.New("provider unavailable")
 	}
 
 	key := "object.bin"
+	copySource := source.Name + "/large.bin"
+	_, err := tb.backend.CopyObject(t.Context(), s3response.CopyObjectInput{
+		Bucket: aws.String(bucket), Key: &key, CopySource: &copySource,
+	})
+	assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
+
 	upload, err := tb.backend.CreateMultipartUpload(t.Context(), s3response.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: &key})
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload: %v", err)
 	}
 	_, err = tb.backend.UploadPartCopy(t.Context(), &s3.UploadPartCopyInput{
 		Bucket: aws.String(bucket), Key: &key, UploadId: &upload.UploadId, PartNumber: aws.Int32(1),
-		CopySource: aws.String(source.Name + "/large.bin"),
+		CopySource: &copySource,
 	})
 	assertS3ErrorCode(t, err, s3err.ErrEntityTooLarge)
+}
+
+func TestEncryptedBucketRejectsContentWithoutEncryptionMetadata(t *testing.T) {
+	tb := newTestBackend(t)
+	const bucket = "encrypted-missing-metadata"
+	seedEncryptedBucket(t, tb, bucket)
+	putTestObject(t, tb, bucket, "source.bin", validTestObjectBody("plain"))
+
+	if err := readObjectError(t, tb, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("source.bin")}); err == nil {
+		t.Fatal("GetObject served unencrypted content in an encrypted bucket")
+	}
+	if _, err := tb.backend.CopyObject(t.Context(), s3response.CopyObjectInput{
+		Bucket: aws.String(bucket), Key: aws.String("copy.bin"), CopySource: aws.String(bucket + "/source.bin"),
+	}); err == nil {
+		t.Fatal("CopyObject accepted unencrypted content in an encrypted bucket")
+	}
 }
 
 func TestEncryptedBucketFailsReadsOfDamagedCacheFiles(t *testing.T) {
@@ -275,6 +297,17 @@ func TestEncryptedBucketReadsFromProviders(t *testing.T) {
 	}
 
 	evict()
+	opened, err := tb.backend.GetObject(t.Context(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("object.bin")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := opened.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if tb.cache.Exists(t.Context(), bucket, stored.version.CacheKey()) {
+		t.Fatal("closing after the envelope read left a partial cache entry")
+	}
+
 	data, got := readObject(t, tb, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("object.bin"), Range: aws.String("bytes=262100-262199")})
 	if !bytes.Equal(data, object[262100:262200]) || aws.ToInt64(got.ContentLength) != 100 {
 		t.Fatalf("ranged read from the provider returned %d bytes", len(data))
@@ -307,6 +340,55 @@ func TestEncryptedBucketReadsFromProviders(t *testing.T) {
 	if err := readObjectError(t, tb, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("object.bin")}); err == nil {
 		t.Fatal("a read of a damaged piece succeeded")
 	}
+}
+
+func TestEncryptedBucketReadsAndCopiesTheRequestedVersion(t *testing.T) {
+	tb := newTestBackendWithOptions(t, backend.WithEvictionPolicy(cache.EvictionPolicyAfterUpload))
+	const bucket = "encrypted-versions"
+	seedEncryptedBucket(t, tb, bucket)
+	old := objectBytes("old", 300_000)
+	first := putObjectBytes(t, tb, bucket, "source.bin", old)
+	stored := readStoredObject(t, tb, bucket, first.VersionID)
+	current := objectBytes("current", len(old))
+	putObjectBytes(t, tb, bucket, "source.bin", current)
+
+	check := func(t *testing.T) {
+		t.Helper()
+		input := &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("source.bin")}
+		if got, _ := readObject(t, tb, input); !bytes.Equal(got, current) {
+			t.Fatal("GetObject did not return the current version")
+		}
+		input.VersionId = &first.VersionID
+		if got, _ := readObject(t, tb, input); !bytes.Equal(got, old) {
+			t.Fatal("GetObject did not return the requested version")
+		}
+		input.Range = aws.String("bytes=262100-262199")
+		if got, _ := readObject(t, tb, input); !bytes.Equal(got, old[262100:262200]) {
+			t.Fatal("GetObject returned the wrong range of the requested version")
+		}
+		copied, err := tb.backend.CopyObject(t.Context(), s3response.CopyObjectInput{
+			Bucket: aws.String(bucket), Key: aws.String("copy.bin"),
+			CopySource: aws.String(bucket + "/source.bin?versionId=" + first.VersionID),
+		})
+		if err != nil {
+			t.Fatalf("CopyObject: %v", err)
+		}
+		if copy := readStoredObject(t, tb, bucket, aws.ToString(copied.VersionId)); !bytes.Equal(copy.cached, stored.cached) {
+			t.Fatal("CopyObject did not reuse the requested version's ciphertext")
+		}
+	}
+
+	t.Run("cached", check)
+	t.Run("provider", func(t *testing.T) {
+		acceptBackendVersionUpload(t, tb.db, tb.repos, first.VersionID, buildDummyCID(t), "https://provider.example/pieces/1")
+		if err := tb.cache.Delete(t.Context(), bucket, stored.version.CacheKey()); err != nil {
+			t.Fatal(err)
+		}
+		tb.storage.DownloadFunc = func(context.Context, cid.Cid, *storage.DownloadOptions) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(stored.cached)), nil
+		}
+		check(t)
+	})
 }
 
 func TestEncryptedBucketCopiesWithinTheBucketReuseTheStoredBytes(t *testing.T) {
@@ -382,7 +464,7 @@ func TestCopiesBetweenBucketsStoreTheDestinationsForm(t *testing.T) {
 	}
 
 	requireEncrypted(t, copyTo("encrypted-b", "encrypted-a"), object)
-	if plain := copyTo("plain", "encrypted-a"); !bytes.Equal(plain.cached, object) || plain.content.PieceSalt != nil {
+	if plain := copyTo("plain", "encrypted-a"); !bytes.Equal(plain.cached, object) || plain.content.Encrypted() {
 		t.Fatal("a copy to a bucket that is not encrypted is not stored as the object")
 	}
 	requireEncrypted(t, copyTo("encrypted-b", "plain"), object)

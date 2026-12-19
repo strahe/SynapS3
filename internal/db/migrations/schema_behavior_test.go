@@ -578,7 +578,6 @@ func TestCurrentSchemaEncryptionConstraints(t *testing.T) {
 		const (
 			groupKeyID = "0x00112233445566778899aabbccddeeff"
 			commitment = "v2.00112233445566778899aabbccddeeff"
-			salt       = "0xffeeddccbbaa99887766554433221100"
 		)
 		bucketID := insertSchemaTestBucket(t, db, "encrypted-bucket")
 		setBucketKey := `UPDATE buckets SET encryption_group_key_id = ?, encryption_commitment = ? WHERE id = ?`
@@ -597,19 +596,15 @@ func TestCurrentSchemaEncryptionConstraints(t *testing.T) {
 		stored := strings.Repeat("a", 64)
 		plaintext := strings.Repeat("b", 64)
 		insertContent := `INSERT INTO storage_contents
-			(bucket_id, content_size, checksum, piece_salt, plaintext_checksum, plaintext_size, requested_copies, created_at, updated_at)
-			VALUES (?, 10, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-		mustRejectStatement(t, db, insertContent, bucketID, stored, nil, plaintext, 4)
-		mustRejectStatement(t, db, insertContent, bucketID, stored, salt, nil, 4)
-		mustRejectStatement(t, db, insertContent, bucketID, stored, salt, plaintext, nil)
-		for _, malformed := range []string{"salt", "0Xffeeddccbbaa99887766554433221100", "0xFFEEDDCCBBAA99887766554433221100", salt + "00"} {
-			mustRejectStatement(t, db, insertContent, bucketID, stored, malformed, plaintext, 4)
-		}
-		mustRejectStatement(t, db, insertContent, bucketID, stored, salt, "plaintext", 4)
-		mustRejectStatement(t, db, insertContent, bucketID, stored, salt, plaintext, 10)
-		mustRejectStatement(t, db, insertContent, bucketID, stored, salt, plaintext, -1)
+			(bucket_id, content_size, checksum, plaintext_checksum, plaintext_size, requested_copies, created_at, updated_at)
+			VALUES (?, 10, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+		mustRejectStatement(t, db, insertContent, bucketID, stored, nil, 4)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, plaintext, nil)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, "plaintext", 4)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, plaintext, 10)
+		mustRejectStatement(t, db, insertContent, bucketID, stored, plaintext, -1)
 		var contentID int64
-		if err := db.QueryRow(insertContent+` RETURNING id`, bucketID, stored, salt, plaintext, 4).Scan(&contentID); err != nil {
+		if err := db.QueryRow(insertContent+` RETURNING id`, bucketID, stored, plaintext, 4).Scan(&contentID); err != nil {
 			t.Fatalf("insert encrypted content: %v", err)
 		}
 

@@ -861,6 +861,10 @@ type copyObjectVersionResult struct {
 }
 
 func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObjectVersionInput) (copyObjectVersionResult, error) {
+	limit := objectlimits.MaxObjectSize(input.DestinationBucket.Encrypted())
+	if input.SourceVersion.Size > limit {
+		return copyObjectVersionResult{}, objectlimits.TooLarge(input.SourceVersion.Size, limit)
+	}
 	metadata := make(map[string]string)
 	contentType := input.SourceVersion.ContentType
 	systemMetadata := input.SourceVersion.SystemMetadata
@@ -901,7 +905,6 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 		}
 	}
 
-	limit := objectlimits.MaxObjectSize(input.DestinationBucket.Encrypted())
 	var staged *stagedWrite
 	storedContent, err := b.storedContentForCopy(ctx, input)
 	if err != nil {
@@ -934,10 +937,6 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 				return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("creating copy destination version: %w", err))
 			}
 			return copied(), nil
-		}
-		if srcResult.Size > limit {
-			_ = srcResult.Body.Close()
-			return copyObjectVersionResult{}, objectlimits.TooLarge(srcResult.Size, limit)
 		}
 		staged, err = b.stageObject(ctx, input.DestinationBucket, stagingCacheKey(version.VersionID), objectlimits.LimitFOCUploadReader(srcResult.Body, limit), srcResult.Size)
 		_ = srcResult.Body.Close()

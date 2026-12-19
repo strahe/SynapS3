@@ -47,10 +47,11 @@ class CompatibilityReportTest(unittest.TestCase):
         changed = changed or {}
         events = [{"Action": changed.get(child, "pass"), "Test": f"{root}/{child}"} for child in children]
         events += [{"Action": root_action, "Test": root}]
+        encrypted_root = root + report.ENCRYPTED_SUFFIX
+        encrypted = {child: "pass" for child in children} if encrypted_action else {}
+        encrypted.update(encrypted_changed or {})
+        events += [{"Action": action, "Test": f"{encrypted_root}/{child}"} for child, action in encrypted.items() if action]
         if encrypted_action:
-            encrypted_root = root + report.ENCRYPTED_SUFFIX
-            encrypted = {child: "pass" for child in children} | (encrypted_changed or {})
-            events += [{"Action": action, "Test": f"{encrypted_root}/{child}"} for child, action in encrypted.items() if action]
             events += [{"Action": encrypted_action, "Test": encrypted_root}]
         events += [{"Action": package}]
         for event in events:
@@ -191,7 +192,37 @@ class CompatibilityReportTest(unittest.TestCase):
                     self.assertTrue(errors)
                     issues = summary.split("## Issues\n", 1)[1].split("## S3 operations\n", 1)[0]
                     self.assertIn(f"| {check} | {finding} |", issues)
+                    if action is None:
+                        self.assertIn(f"Missing **{len(children)}**", summary)
+                        self.assertEqual(issues.count("encrypted buckets"), 1)
             self.write_results(json_path, root, children)
+
+    def test_missing_encrypted_root_preserves_reported_failures(self):
+        self.write_results(
+            self.clients_json, report.CLIENT_ROOT, list(report.CLIENTS),
+            encrypted_action=None, encrypted_changed={"mc": "fail", "rclone": "pass"},
+        )
+        summary, errors = self.run_report()
+        self.assertTrue(errors)
+        self.assertIn("**0/3 clients**", summary)
+        self.assertIn("Failed **1** · Skipped **0** · Missing **2**", summary)
+        self.assertIn("| MinIO Client, encrypted buckets | ❌ Failed |", summary)
+
+    def test_encrypted_failures_take_priority_over_plain_skips(self):
+        self.write_results(
+            self.matrix_json, report.MATRIX_ROOT, ["GetObject"],
+            changed={"GetObject": "skip"}, encrypted_changed={"GetObject": "fail"},
+        )
+        self.write_results(
+            self.clients_json, report.CLIENT_ROOT, list(report.CLIENTS),
+            changed={"rclone": "skip"}, encrypted_changed={"rclone": "fail"},
+        )
+        summary, errors = self.run_report()
+        self.assertTrue(errors)
+        self.assertIn("Failed **2** · Skipped **0** · Missing **0**", summary)
+        self.assertIn("| Object | 0/1 | ❌ Failed |", summary)
+        self.assertIn("| <code>GetObject</code> | Supported | ❌ Failed |", summary)
+        self.assertIn("| rclone | test-version | ❌ Failed |", summary)
 
     def test_each_encrypted_operation_and_client_must_pass(self):
         for json_path, root, child, check in (

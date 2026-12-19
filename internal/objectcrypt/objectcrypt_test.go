@@ -18,7 +18,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	fee "github.com/filecoin-project/go-fee"
 	"github.com/filecoin-project/go-fee/aesstream"
-	"github.com/filecoin-project/go-fee/cose"
 	keysmith "github.com/strahe/go-keysmith"
 
 	"github.com/strahe/synaps3/internal/objectcrypt"
@@ -27,11 +26,10 @@ import (
 
 // The first two Anvil development keys. They are public.
 const (
-	walletKey      = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-	walletAddress  = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
-	otherKey       = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
-	chunkSize      = aesstream.DefaultChunkSize
-	appMetadataKey = int64(-65792)
+	walletKey     = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+	walletAddress = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+	otherKey      = "59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+	chunkSize     = aesstream.DefaultChunkSize
 )
 
 func referenceSigner(t *testing.T, keyHex string) keysmith.Signer {
@@ -73,13 +71,13 @@ func randomBytes(t *testing.T, n int) []byte {
 	return data
 }
 
-func seal(t *testing.T, service *objectcrypt.Service, key objectcrypt.BucketKey, plaintext []byte, size int64) (stored []byte, salt string) {
+func seal(t *testing.T, service *objectcrypt.Service, key objectcrypt.BucketKey, plaintext []byte, size int64) []byte {
 	t.Helper()
 	sealed, err := service.Seal(key, bytes.NewReader(plaintext), size)
 	if err != nil {
 		t.Fatalf("Seal() error = %v", err)
 	}
-	stored, err = io.ReadAll(sealed.Body)
+	stored, err := io.ReadAll(sealed.Body)
 	if err != nil {
 		t.Fatalf("reading sealed body: %v", err)
 	}
@@ -92,7 +90,7 @@ func seal(t *testing.T, service *objectcrypt.Service, key objectcrypt.BucketKey,
 	if int64(len(stored)) > sealed.StoredSize {
 		t.Fatalf("stored %d bytes, above the bound %d", len(stored), sealed.StoredSize)
 	}
-	return stored, sealed.Salt
+	return stored
 }
 
 type closeRecorder struct {
@@ -104,12 +102,12 @@ func (c *closeRecorder) Close() error {
 	return nil
 }
 
-func openStream(service *objectcrypt.Service, key objectcrypt.BucketKey, salt string, stored []byte) ([]byte, error) {
+func openStream(service *objectcrypt.Service, key objectcrypt.BucketKey, stored []byte) ([]byte, error) {
 	closer := &closeRecorder{}
-	body, err := service.Open(key, salt, struct {
+	body, err := service.Open(key, struct {
 		io.Reader
 		io.Closer
-	}{bytes.NewReader(stored), closer})
+	}{bytes.NewReader(stored), closer}, int64(len(stored)))
 	if err != nil {
 		return nil, err
 	}
@@ -144,18 +142,18 @@ func TestSealedObjectsReadBack(t *testing.T) {
 	for _, size := range []int{127, chunkSize - 1, chunkSize, chunkSize + 1, 2*chunkSize + 5} {
 		plaintext := randomBytes(t, size)
 		for _, declared := range []int64{int64(size), -1} {
-			stored, salt := seal(t, service, key, plaintext, declared)
+			stored := seal(t, service, key, plaintext, declared)
 			if bytes.Contains(stored, plaintext[:127]) {
 				t.Fatalf("size %d: stored bytes contain the plaintext", size)
 			}
 
-			got, err := openStream(service, key, salt, stored)
+			got, err := openStream(service, key, stored)
 			if err != nil || !bytes.Equal(got, plaintext) {
 				t.Fatalf("size %d declared %d: Open() read %d bytes, error = %v", size, declared, len(got), err)
 			}
 
 			closer := &closeRecorder{}
-			file, err := service.OpenFile(key, salt, bytes.NewReader(stored), int64(len(stored)), closer)
+			file, err := service.OpenFile(key, bytes.NewReader(stored), int64(len(stored)), closer)
 			if err != nil {
 				t.Fatalf("size %d: OpenFile() error = %v", size, err)
 			}
@@ -194,13 +192,10 @@ func TestEverySealUsesANewKey(t *testing.T) {
 	service := newService(t)
 	key := newBucketKey(t, service)
 	plaintext := randomBytes(t, 1024)
-	first, firstSalt := seal(t, service, key, plaintext, int64(len(plaintext)))
-	second, secondSalt := seal(t, service, key, plaintext, int64(len(plaintext)))
-	if firstSalt == secondSalt || bytes.Equal(first, second) {
+	first := seal(t, service, key, plaintext, int64(len(plaintext)))
+	second := seal(t, service, key, plaintext, int64(len(plaintext)))
+	if pieceLabels(t, first).Salt == pieceLabels(t, second).Salt || bytes.Equal(first, second) {
 		t.Fatal("two seals of the same plaintext share a salt or their bytes")
-	}
-	if _, err := openStream(service, key, secondSalt, first); err == nil {
-		t.Fatal("Open() with another piece's salt succeeded")
 	}
 }
 
@@ -210,7 +205,7 @@ func TestStoredBytesDecryptWithWalletKeyAlone(t *testing.T) {
 	service := newService(t)
 	key := newBucketKey(t, service)
 	plaintext := randomBytes(t, chunkSize+300)
-	stored, _ := seal(t, service, key, plaintext, int64(len(plaintext)))
+	stored := seal(t, service, key, plaintext, int64(len(plaintext)))
 	metadata := objectcrypt.DataSetMetadata("photos", &key)
 
 	id, hasID, err := keysmith.GroupKeyIDOf(metadata)
@@ -235,19 +230,7 @@ func TestStoredBytesDecryptWithWalletKeyAlone(t *testing.T) {
 		t.Fatalf("data set metadata = %v, want %v", metadata, want)
 	}
 
-	envelope, _, err := cose.DecodeReader(bytes.NewReader(stored), cose.WithExpectedType(fee.EnvelopeType))
-	if err != nil {
-		t.Fatalf("decoding the envelope: %v", err)
-	}
-	appMetadata, ok := envelope.Headers.Protected.Get(appMetadataKey)
-	if !ok {
-		t.Fatal("the envelope has no application metadata")
-	}
-	labels, err := keysmith.ParsePieceLabels(appMetadata)
-	if err != nil {
-		t.Fatalf("ParsePieceLabels() error = %v", err)
-	}
-	pieceKey, err := group.OpenPiece(labels)
+	pieceKey, err := group.OpenPiece(pieceLabels(t, stored))
 	if err != nil {
 		t.Fatalf("OpenPiece() error = %v", err)
 	}
@@ -261,11 +244,85 @@ func TestStoredBytesDecryptWithWalletKeyAlone(t *testing.T) {
 	}
 }
 
+func pieceLabels(t *testing.T, stored []byte) keysmith.PieceLabels {
+	t.Helper()
+	metadata, err := fee.AppMetadata(bytes.NewReader(stored), int64(len(stored)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, err := keysmith.ParsePieceLabels(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return labels
+}
+
+func TestOpenReplaysLongEnvelopeFromShortReads(t *testing.T) {
+	service := newService(t)
+	key := newBucketKey(t, service)
+	id, err := keysmith.ParseGroupKeyID(key.GroupKeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := keysmith.DeriveGroupKey(referenceSigner(t, walletKey), keysmith.GroupKeyRef{
+		Owner: keysmith.Address(service.Owner()), GroupKeyID: id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pieceKey, labels, err := group.NewPiece(keysmith.GroupPath{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := labels.AppMetadata()
+	metadata["description"] = strings.Repeat("x", 8192)
+	plaintext := randomBytes(t, chunkSize)
+	sealed, _, err := fee.EncryptWithCEK(bytes.NewReader(plaintext), pieceKey, nil, fee.WithAppMetadata(metadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sealed.Close() }()
+	stored, err := io.ReadAll(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := bytes.NewReader(stored)
+	body, err := service.Open(key, io.NopCloser(iotest.HalfReader(src)), int64(len(stored)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = body.Close() }()
+	if src.Len() == 0 {
+		t.Fatal("Open consumed the entire object before the first read")
+	}
+	if got, err := io.ReadAll(body); err != nil || !bytes.Equal(got, plaintext) {
+		t.Fatalf("read %d bytes, want %d, error = %v", len(got), len(plaintext), err)
+	}
+}
+
+func TestOpenPreservesEnvelopeReadError(t *testing.T) {
+	service := newService(t)
+	key := newBucketKey(t, service)
+	stored := seal(t, service, key, randomBytes(t, 127), 127)
+	sourceErr := errors.New("download failed")
+	closer := &closeRecorder{}
+	src := struct {
+		io.Reader
+		io.Closer
+	}{&failsWithLastBytes{data: stored, err: sourceErr}, closer}
+	if _, err := service.Open(key, src, int64(len(stored))); !errors.Is(err, sourceErr) {
+		t.Fatalf("Open() error = %v, want %v", err, sourceErr)
+	}
+	if closer.closed {
+		t.Fatal("Open closed the caller's stream on failure")
+	}
+}
+
 func TestDamagedStoredBytesFail(t *testing.T) {
 	service := newService(t)
 	key := newBucketKey(t, service)
 	plaintext := randomBytes(t, 3*chunkSize)
-	stored, salt := seal(t, service, key, plaintext, int64(len(plaintext)))
+	stored := seal(t, service, key, plaintext, int64(len(plaintext)))
 	header := len(stored) - int(aesstream.EncryptedSize(int64(len(plaintext)), chunkSize))
 	sealedChunk := chunkSize + aesstream.TagSize
 	secondChunk := header + sealedChunk
@@ -289,7 +346,7 @@ func TestDamagedStoredBytesFail(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := openStream(service, key, salt, tt.stored)
+			got, err := openStream(service, key, tt.stored)
 			if err == nil {
 				t.Fatal("Open() read damaged bytes without an error")
 			}
@@ -297,7 +354,7 @@ func TestDamagedStoredBytesFail(t *testing.T) {
 				t.Fatalf("Open() released %d bytes, at most %d are authentic", len(got), tt.intact)
 			}
 
-			file, err := service.OpenFile(key, salt, bytes.NewReader(tt.stored), int64(len(tt.stored)), &closeRecorder{})
+			file, err := service.OpenFile(key, bytes.NewReader(tt.stored), int64(len(tt.stored)), &closeRecorder{})
 			if err != nil {
 				return
 			}
@@ -376,7 +433,11 @@ func TestAnotherKeyIsRefused(t *testing.T) {
 	if _, err := other.Seal(key, bytes.NewReader(nil), 0); !errors.Is(err, objectcrypt.ErrKeyMismatch) {
 		t.Fatalf("Seal() with another wallet error = %v, want ErrKeyMismatch", err)
 	}
-	if _, err := other.Open(key, "0x00112233445566778899aabbccddeeff", io.NopCloser(bytes.NewReader(nil))); !errors.Is(err, objectcrypt.ErrKeyMismatch) {
+	stored := seal(t, service, key, randomBytes(t, 128), 128)
+	if _, err := openStream(service, newBucketKey(t, service), stored); !errors.Is(err, keysmith.ErrNotCovered) {
+		t.Fatalf("Open() with another bucket error = %v, want ErrNotCovered", err)
+	}
+	if _, err := openStream(other, key, stored); !errors.Is(err, objectcrypt.ErrKeyMismatch) {
 		t.Fatalf("Open() with another wallet error = %v, want ErrKeyMismatch", err)
 	}
 
@@ -439,7 +500,7 @@ func TestServiceIsSafeForConcurrentUse(t *testing.T) {
 				failures <- err
 				return
 			}
-			got, err := openStream(service, key, sealed.Salt, stored)
+			got, err := openStream(service, key, stored)
 			if err == nil && !bytes.Equal(got, plaintext) {
 				err = errors.New("read back different bytes")
 			}
@@ -474,13 +535,16 @@ func TestStoredObjectsDecrypt(t *testing.T) {
 			}
 			service := newService(t)
 			key := objectcrypt.BucketKey{GroupKeyID: tt.groupKeyID, Commitment: tt.commitment}
+			if labels := pieceLabels(t, stored); labels.Salt.String() != tt.salt || labels.GroupKeyID.String() != tt.groupKeyID {
+				t.Fatalf("unexpected piece labels: %+v", labels)
+			}
 			want := []byte(strings.Repeat(tt.line, tt.lines))
 
-			plaintext, err := openStream(service, key, tt.salt, stored)
+			plaintext, err := openStream(service, key, stored)
 			if err != nil || !bytes.Equal(plaintext, want) {
 				t.Fatalf("Open() read %d bytes, %v; want the %d of the object", len(plaintext), err, len(want))
 			}
-			file, err := service.OpenFile(key, tt.salt, bytes.NewReader(stored), int64(len(stored)), &closeRecorder{})
+			file, err := service.OpenFile(key, bytes.NewReader(stored), int64(len(stored)), &closeRecorder{})
 			if err != nil {
 				t.Fatalf("OpenFile() error = %v", err)
 			}

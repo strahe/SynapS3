@@ -19,6 +19,7 @@ CLIENT_ROOT = "TestS3Clients"
 ENCRYPTED_SUFFIX = "Encrypted"
 CLIENTS = {"AWS_CLI": ("aws", "--version"), "rclone": ("rclone", "version"), "mc": ("mc", "--version")}
 CLIENT_NAMES = {"AWS_CLI": "AWS CLI", "rclone": "rclone", "mc": "MinIO Client"}
+RESULT_ORDER = ("fail", "duplicate", "missing", "skip", "pass")
 RESULT_LABELS = {
     "pass": "✅ Passed",
     "fail": "❌ Failed",
@@ -190,14 +191,14 @@ def source_links(source_sha, github_context):
 def with_encrypted(result, tests, root, name, label, errors, issues):
     """Returns the worse of result and the item's result in the encrypted suite."""
     root += ENCRYPTED_SUFFIX
-    if result_status(tests, root) == "missing":
-        return result
     encrypted = result_status(tests, f"{root}/{name}")
-    if encrypted == "pass":
-        return result
-    errors.append(f"{name} test on encrypted buckets is {encrypted}")
-    issues.append((f"{label}, encrypted buckets", RESULT_LABELS[encrypted]))
-    return encrypted if result == "pass" else result
+    if encrypted != "pass" and (encrypted != "missing" or root in tests):
+        errors.append(f"{name} test on encrypted buckets is {encrypted}")
+        issues.append((f"{label}, encrypted buckets", RESULT_LABELS[encrypted]))
+    results = [result, encrypted]
+    if root not in tests:
+        results.append("missing")
+    return min(results, key=RESULT_ORDER.index)
 
 
 def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, github_context=None):
@@ -288,9 +289,7 @@ def report(root, matrix_json, clients_json, source_sha, checkout_sha, versions, 
         lines.extend(("| Area | Verified | Result |", "| :--- | ---: | :--- |"))
         for area, names in groups.items():
             group_counts = Counter(operations[name] for name in names)
-            result = next((
-                state for state in ("fail", "duplicate", "missing", "skip") if group_counts[state]
-            ), "pass")
+            result = min(group_counts, key=RESULT_ORDER.index)
             lines.append(f"| {cell(area)} | {group_counts['pass']}/{len(names)} | {RESULT_LABELS[result]} |")
     else:
         lines.append("Operation matrix unavailable.")

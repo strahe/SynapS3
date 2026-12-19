@@ -40,7 +40,7 @@ func (r *BunStorageContentRepo) EnsureContent(ctx context.Context, input EnsureC
 	if input.BucketID <= 0 || input.ContentSize < 0 || !validStorageContentChecksum(input.Checksum) {
 		return nil, fmt.Errorf("ensuring storage content: %w", ErrInvalidInput)
 	}
-	if e := input.Encryption; e != nil && (!validPieceSalt(e.PieceSalt) || e.PlaintextSize < 0 || e.PlaintextSize >= input.ContentSize || !validStorageContentChecksum(e.PlaintextChecksum)) {
+	if e := input.Encryption; e != nil && (e.PlaintextSize < 0 || e.PlaintextSize >= input.ContentSize || !validStorageContentChecksum(e.PlaintextChecksum)) {
 		return nil, fmt.Errorf("ensuring encrypted storage content: %w", ErrInvalidInput)
 	}
 	requestedCopies := input.RequestedCopies
@@ -56,7 +56,6 @@ func (r *BunStorageContentRepo) EnsureContent(ctx context.Context, input EnsureC
 		}
 		if input.Encryption != nil {
 			encryption := *input.Encryption
-			content.PieceSalt = &encryption.PieceSalt
 			content.PlaintextChecksum = &encryption.PlaintextChecksum
 			content.PlaintextSize = &encryption.PlaintextSize
 		}
@@ -82,29 +81,20 @@ func (r *BunStorageContentRepo) EnsureContent(ctx context.Context, input EnsureC
 }
 
 func sameContentEncryption(content *model.StorageContent, encryption *ContentEncryption) bool {
-	if content.PieceSalt == nil || encryption == nil {
-		return content.PieceSalt == nil && encryption == nil
+	if encryption == nil {
+		return content.PlaintextChecksum == nil && content.PlaintextSize == nil
 	}
-	return *content.PieceSalt == encryption.PieceSalt &&
+	return content.Encrypted() &&
 		*content.PlaintextChecksum == encryption.PlaintextChecksum &&
 		*content.PlaintextSize == encryption.PlaintextSize
 }
 
 func validStorageContentChecksum(checksum string) bool {
-	return lowerHex(checksum, 64)
-}
-
-func validPieceSalt(salt string) bool {
-	return strings.HasPrefix(salt, "0x") && lowerHex(salt[2:], 32)
-}
-
-// lowerHex reports whether text is digits lowercase hex digits.
-func lowerHex(text string, digits int) bool {
-	if len(text) != digits {
+	if len(checksum) != 64 {
 		return false
 	}
-	for i := range len(text) {
-		if (text[i] < '0' || text[i] > '9') && (text[i] < 'a' || text[i] > 'f') {
+	for i := range len(checksum) {
+		if (checksum[i] < '0' || checksum[i] > '9') && (checksum[i] < 'a' || checksum[i] > 'f') {
 			return false
 		}
 	}

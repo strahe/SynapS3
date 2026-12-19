@@ -39,10 +39,6 @@ func TestStartObjectUploadAttemptValidatesRequiredIdentity(t *testing.T) {
 		{name: "uppercase checksum", mutate: func(input *repository.EnsureContentInput) { input.Checksum = strings.Repeat("A", 64) }},
 		{name: "prefixed checksum", mutate: func(input *repository.EnsureContentInput) { input.Checksum = "sha256:" + strings.Repeat("a", 64) }},
 		{name: "non hex checksum", mutate: func(input *repository.EnsureContentInput) { input.Checksum = strings.Repeat("a", 63) + "g" }},
-		{name: "no salt", mutate: encrypted(func(e *repository.ContentEncryption) { e.PieceSalt = "" })},
-		{name: "salt without prefix", mutate: encrypted(func(e *repository.ContentEncryption) { e.PieceSalt = strings.Repeat("a", 32) })},
-		{name: "uppercase salt", mutate: encrypted(func(e *repository.ContentEncryption) { e.PieceSalt = "0x" + strings.Repeat("A", 32) })},
-		{name: "long salt", mutate: encrypted(func(e *repository.ContentEncryption) { e.PieceSalt += "00" })},
 		{name: "malformed plaintext checksum", mutate: encrypted(func(e *repository.ContentEncryption) { e.PlaintextChecksum = "object" })},
 		{name: "negative plaintext size", mutate: encrypted(func(e *repository.ContentEncryption) { e.PlaintextSize = -1 })},
 		{name: "plaintext as large as the stored bytes", mutate: encrypted(func(e *repository.ContentEncryption) { e.PlaintextSize = 400 })},
@@ -70,7 +66,6 @@ func TestStartObjectUploadAttemptValidatesRequiredIdentity(t *testing.T) {
 func encrypted(mutate func(*repository.ContentEncryption)) func(*repository.EnsureContentInput) {
 	return func(input *repository.EnsureContentInput) {
 		encryption := repository.ContentEncryption{
-			PieceSalt:         "0x00112233445566778899aabbccddeeff",
 			PlaintextChecksum: testutil.StorageChecksum("object"),
 			PlaintextSize:     100,
 		}

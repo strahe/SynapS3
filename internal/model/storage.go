@@ -81,10 +81,8 @@ type StorageContent struct {
 	Checksum    string  `bun:"type:text,notnull"`
 	ContentSize int64   `bun:",notnull"`
 	PieceCID    *string `bun:"type:text,nullzero"`
-	// PieceSalt, PlaintextChecksum and PlaintextSize are set together, only on
-	// encrypted content: PieceSalt names its piece key and the plaintext values
-	// describe the object.
-	PieceSalt         *string `bun:"type:text,nullzero"`
+	// PlaintextChecksum and PlaintextSize describe the original object and
+	// are set together only on encrypted content.
 	PlaintextChecksum *string `bun:"type:text,nullzero"`
 	PlaintextSize     *int64  `bun:",nullzero"`
 	// RequestedCopies is the durability target frozen when a version first
@@ -99,6 +97,11 @@ type StorageContent struct {
 	UpdatedAt         time.Time  `bun:",nullzero,notnull"`
 
 	Bucket *Bucket `bun:"rel:belongs-to,join:bucket_id=id"`
+}
+
+// Encrypted reports whether the stored bytes hold an encrypted object.
+func (c *StorageContent) Encrypted() bool {
+	return c != nil && c.PlaintextChecksum != nil && c.PlaintextSize != nil
 }
 
 // StorageDataSet records the bucket ownership of a provider-scoped data set.

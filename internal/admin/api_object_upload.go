@@ -56,7 +56,11 @@ func (s *Server) handleAPIUploadObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.ContentLength > objectlimits.MaxFOCUploadSize {
-		s.writeObjectUploadSizeError(w, objectlimits.TooLarge(r.ContentLength, objectlimits.MaxFOCUploadSize))
+		limit := objectlimits.MaxFOCUploadSize
+		if bucket, err := s.repos.Buckets.GetByName(ctx, bucketName); err == nil && bucket != nil {
+			limit = objectlimits.MaxObjectSize(bucket.Encrypted())
+		}
+		s.writeObjectUploadSizeError(w, objectlimits.TooLarge(r.ContentLength, limit))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, objectlimits.MaxFOCUploadSize)

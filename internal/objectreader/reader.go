@@ -120,9 +120,7 @@ func New(
 // file and its piece.
 type storedBytes struct {
 	size int64
-	// key and salt are set when reads decrypt the stored bytes.
-	key  *objectcrypt.BucketKey
-	salt string
+	key  *objectcrypt.BucketKey // Set when reads decrypt the stored bytes.
 }
 
 // storedBytesOf reads how a version with content is stored. With raw the
@@ -136,8 +134,11 @@ func (r *Reader) storedBytesOf(ctx context.Context, bucket *model.Bucket, versio
 	if err != nil {
 		return storedBytes{}, fmt.Errorf("querying content: %w", err)
 	}
-	if content == nil || content.PieceSalt == nil {
-		return stored, nil
+	if content == nil {
+		return storedBytes{}, ErrNoSuchVersion
+	}
+	if !content.Encrypted() {
+		return storedBytes{}, fmt.Errorf("object reader: content %d lacks encryption metadata", content.ID)
 	}
 	stored.size = content.ContentSize
 	if raw {
@@ -146,7 +147,7 @@ func (r *Reader) storedBytesOf(ctx context.Context, bucket *model.Bucket, versio
 	if r.crypt == nil {
 		return storedBytes{}, errors.New("object reader: encrypted content cannot be read without the wallet key")
 	}
-	stored.key, stored.salt = objectcrypt.KeyOf(bucket), *content.PieceSalt
+	stored.key = objectcrypt.KeyOf(bucket)
 	return stored, nil
 }
 
@@ -292,6 +293,12 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 		return resultFromVersion(version, databaseBody(version), SourceDatabase, cacheMiss), nil
 	}
 	stored, err := r.storedBytesOf(ctx, bucket, version, false)
+	if errors.Is(err, ErrNoSuchVersion) {
+		if allowRestart {
+			return r.open(ctx, bucketName, key, visible, false, cacheMiss, check...)
+		}
+		return nil, ErrNoSuchKey
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +359,7 @@ func (r *Reader) providerObject(body io.ReadCloser, version *model.ObjectVersion
 	if stored.key == nil {
 		return body, nil
 	}
-	object, err := r.crypt.Open(*stored.key, stored.salt, body)
+	object, err := r.crypt.Open(*stored.key, body, stored.size)
 	if err != nil {
 		_ = body.Close()
 		return nil, fmt.Errorf("opening the encrypted object: %w", err)
@@ -575,14 +582,14 @@ func (r *Reader) openCached(
 func (r *Reader) decryptCached(body io.ReadCloser, version *model.ObjectVersion, stored storedBytes) (io.ReadCloser, error) {
 	file, ok := body.(io.ReaderAt)
 	if !ok {
-		object, err := r.crypt.Open(*stored.key, stored.salt, body)
+		object, err := r.crypt.Open(*stored.key, body, stored.size)
 		if err != nil {
 			_ = body.Close()
 			return nil, err
 		}
 		return object, nil
 	}
-	object, err := r.crypt.OpenFile(*stored.key, stored.salt, file, stored.size, body)
+	object, err := r.crypt.OpenFile(*stored.key, file, stored.size, body)
 	if err != nil {
 		_ = body.Close()
 		return nil, err

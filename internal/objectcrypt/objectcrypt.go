@@ -3,13 +3,14 @@
 // An object is stored as a Filecoin Encryption Envelope (FRC-0120). Its key is
 // derived from the wallet key with go-keysmith: one group key per bucket and
 // one piece key per encryption. No key is stored: a bucket keeps the id and
-// commitment of its group key, and a content keeps the salt of its piece key.
+// commitment of its group key. The envelope carries the piece labels.
 //
 // Every Seal draws a new piece key, so sealing the same plaintext twice gives
 // different bytes. Stored bytes are reused as they are and never sealed again.
 package objectcrypt
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -145,16 +146,20 @@ func (s *Service) groupKey(key BucketKey) (*keysmith.GroupKey, error) {
 	return group, nil
 }
 
-func (s *Service) pieceKey(key BucketKey, salt string) (keysmith.PieceKey, error) {
+func (s *Service) pieceKey(key BucketKey, stored io.ReaderAt, storedSize int64) (keysmith.PieceKey, error) {
 	group, err := s.groupKey(key)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := keysmith.ParseSalt(salt)
+	metadata, err := fee.AppMetadata(stored, storedSize)
 	if err != nil {
-		return nil, fmt.Errorf("objectcrypt: piece salt: %w", err)
+		return nil, fmt.Errorf("objectcrypt: reading piece metadata: %w", err)
 	}
-	pieceKey, err := group.OpenPiece(keysmith.PieceLabels{Owner: s.owner, GroupKeyID: group.Ref().GroupKeyID, Salt: parsed})
+	labels, err := keysmith.ParsePieceLabels(metadata)
+	if err != nil {
+		return nil, fmt.Errorf("objectcrypt: parsing piece labels: %w", err)
+	}
+	pieceKey, err := group.OpenPiece(labels)
 	if err != nil {
 		return nil, fmt.Errorf("objectcrypt: deriving the piece key: %w", err)
 	}
@@ -166,8 +171,6 @@ type Sealed struct {
 	// Body yields the stored bytes: the envelope, then the ciphertext. Close
 	// it when done; it does not close the plaintext.
 	Body io.ReadCloser
-	// Salt is the piece salt to store with the content.
-	Salt string
 	// StoredSize is the length of Body when the plaintext size was given, and
 	// an upper bound otherwise.
 	StoredSize int64
@@ -205,7 +208,7 @@ func (s *Service) Seal(key BucketKey, plaintext io.Reader, size int64) (*Sealed,
 	if size >= 0 {
 		storedSize = descriptor.HeaderLen + aesstream.EncryptedSize(size, aesstream.DefaultChunkSize)
 	}
-	return &Sealed{Body: body, Salt: labels.Salt.String(), StoredSize: storedSize}, nil
+	return &Sealed{Body: body, StoredSize: storedSize}, nil
 }
 
 // plaintextSource keeps a failed read from ending the encryption cleanly. The
@@ -229,16 +232,36 @@ func (p *plaintextSource) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// envelopePrefix buffers only the bytes AppMetadata probes, including any
+// ciphertext it reads ahead. DecryptWithCEK reads the stream from byte zero.
+type envelopePrefix struct {
+	source io.Reader
+	buf    bytes.Buffer
+}
+
+func (p *envelopePrefix) ReadAt(b []byte, off int64) (int, error) {
+	if off < 0 || off > fee.MaxEnvelopeSize-int64(len(b)) {
+		return 0, errors.New("objectcrypt: invalid envelope read")
+	}
+	if need := off + int64(len(b)) - int64(p.buf.Len()); need > 0 {
+		if _, err := io.Copy(&p.buf, io.LimitReader(p.source, need)); err != nil {
+			return 0, err
+		}
+	}
+	return bytes.NewReader(p.buf.Bytes()).ReadAt(b, off)
+}
+
 // Open decrypts stored bytes read from their start. The returned reader
 // yields a chunk only after it has authenticated, and closing it closes
 // stored. On an error stored is left open.
-func (s *Service) Open(key BucketKey, salt string, stored io.ReadCloser) (io.ReadCloser, error) {
-	pieceKey, err := s.pieceKey(key, salt)
+func (s *Service) Open(key BucketKey, stored io.ReadCloser, storedSize int64) (io.ReadCloser, error) {
+	prefix := envelopePrefix{source: stored}
+	pieceKey, err := s.pieceKey(key, &prefix, storedSize)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(pieceKey)
-	plaintext, err := fee.DecryptWithCEK(stored, pieceKey)
+	plaintext, err := fee.DecryptWithCEK(io.MultiReader(&prefix.buf, stored), pieceKey)
 	if err != nil {
 		return nil, fmt.Errorf("objectcrypt: opening the envelope: %w", err)
 	}
@@ -273,12 +296,12 @@ type File struct {
 
 // OpenFile opens stored bytes of storedSize for reads at any plaintext offset.
 // Closing the File closes closer. On an error closer is left open.
-func (s *Service) OpenFile(key BucketKey, salt string, stored io.ReaderAt, storedSize int64, closer io.Closer) (*File, error) {
+func (s *Service) OpenFile(key BucketKey, stored io.ReaderAt, storedSize int64, closer io.Closer) (*File, error) {
 	size, err := fee.PlaintextSize(stored, storedSize)
 	if err != nil {
 		return nil, fmt.Errorf("objectcrypt: reading the envelope: %w", err)
 	}
-	pieceKey, err := s.pieceKey(key, salt)
+	pieceKey, err := s.pieceKey(key, stored, storedSize)
 	if err != nil {
 		return nil, err
 	}

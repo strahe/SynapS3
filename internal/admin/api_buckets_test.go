@@ -5108,49 +5108,49 @@ func TestAPIBucketObjectUpload_PassesSmallObjectsToUploader(t *testing.T) {
 }
 
 func TestAPIBucketObjectUpload_RejectsFOCSizeLimits(t *testing.T) {
-	tests := []struct {
-		name          string
-		body          string
-		contentLength int64
-		wantStatus    int
-		wantError     string
+	for _, tt := range []struct {
+		name      string
+		encrypted bool
+		limit     int64
 	}{
-		{
-			name:          "above maximum",
-			body:          "short body",
-			contentLength: objectlimits.MaxFOCUploadSize + 1,
-			wantStatus:    http.StatusRequestEntityTooLarge,
-			wantError:     "EntityTooLarge",
-		},
-	}
-
-	for _, tt := range tests {
+		{name: "plain", limit: objectlimits.MaxFOCUploadSize},
+		{name: "encrypted", encrypted: true, limit: objectlimits.MaxEncryptedObjectSize},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, repos := newBucketAPITestServer(t)
 			ctx := context.Background()
 			bucket := &model.Bucket{Name: "upload-size-limit-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
+			if tt.encrypted {
+				key, err := testutil.ObjectCrypt().NewBucketKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				bucket.EncryptionGroupKeyID = &key.GroupKeyID
+				bucket.EncryptionCommitment = &key.Commitment
+			}
 			if err := repos.Buckets.Create(ctx, bucket); err != nil {
 				t.Fatalf("Buckets.Create: %v", err)
 			}
 			uploader := &recordingObjectUploader{}
 			srv.WithObjectUploader(uploader)
 
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-size-limit-bucket/objects/upload?key=file.txt", strings.NewReader(tt.body))
-			req.ContentLength = tt.contentLength
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-size-limit-bucket/objects/upload?key=file.txt", strings.NewReader("short body"))
+			req.ContentLength = objectlimits.MaxFOCUploadSize + 1
 			req.SetPathValue("name", bucket.Name)
 			setBucketWriteHeaders(req)
 			rr := httptest.NewRecorder()
 
 			srv.handleAPIUploadObject(rr, req)
 
-			if rr.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d, body=%s", rr.Code, tt.wantStatus, rr.Body.String())
+			if rr.Code != http.StatusRequestEntityTooLarge {
+				t.Fatalf("status = %d, want 413, body=%s", rr.Code, rr.Body.String())
 			}
 			if uploader.calls != 0 {
 				t.Fatalf("uploader calls = %d, want 0", uploader.calls)
 			}
-			if !strings.Contains(rr.Body.String(), tt.wantError) {
-				t.Fatalf("body = %s, want %s", rr.Body.String(), tt.wantError)
+			want := "EntityTooLarge: " + objectlimits.TooLarge(req.ContentLength, tt.limit).Error()
+			if !strings.Contains(rr.Body.String(), want) {
+				t.Fatalf("body = %s, want %s", rr.Body.String(), want)
 			}
 		})
 	}

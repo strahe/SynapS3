@@ -1,7 +1,6 @@
 ALTER TABLE buckets ADD COLUMN IF NOT EXISTS encryption_group_key_id text;
 ALTER TABLE buckets ADD COLUMN IF NOT EXISTS encryption_commitment text;
 
-ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS piece_salt text;
 ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS plaintext_checksum text;
 ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS plaintext_size bigint;
 ALTER TABLE storage_contents ADD COLUMN IF NOT EXISTS object_size bigint
@@ -26,10 +25,9 @@ BEGIN
       AND conname = 'chk_storage_contents_encryption'
   ) THEN
     ALTER TABLE storage_contents ADD CONSTRAINT chk_storage_contents_encryption CHECK (
-      (piece_salt IS NULL AND plaintext_checksum IS NULL AND plaintext_size IS NULL) OR
-      (piece_salt IS NOT NULL AND plaintext_checksum IS NOT NULL AND plaintext_size IS NOT NULL AND
-        piece_salt ~ '^0x[0-9a-f]{32}$' AND plaintext_checksum ~ '^[0-9a-f]{64}$' AND
-        plaintext_size >= 0 AND plaintext_size < content_size)
+      (plaintext_checksum IS NULL AND plaintext_size IS NULL) OR
+      (plaintext_checksum IS NOT NULL AND plaintext_size IS NOT NULL AND
+        plaintext_checksum ~ '^[0-9a-f]{64}$' AND plaintext_size >= 0 AND plaintext_size < content_size)
     );
   END IF;
   IF NOT EXISTS (

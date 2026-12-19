@@ -15,7 +15,7 @@ func TestEncryptedContentGivesVersionsThePlaintextIdentity(t *testing.T) {
 	bucket := seedBucket(t, db, "encrypted-content-bucket")
 	stored := testutil.StorageChecksum("stored bytes")
 	object := testutil.StorageChecksum("object")
-	encryption := &repository.ContentEncryption{PieceSalt: "0x00112233445566778899aabbccddeeff", PlaintextChecksum: object, PlaintextSize: 100}
+	encryption := &repository.ContentEncryption{PlaintextChecksum: object, PlaintextSize: 100}
 
 	content, err := repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 		BucketID: bucket.ID, ContentSize: 400, Checksum: stored, RequestedCopies: 1, Encryption: encryption,
@@ -28,16 +28,15 @@ func TestEncryptedContentGivesVersionsThePlaintextIdentity(t *testing.T) {
 		t.Fatalf("GetByID: %v", err)
 	}
 	if saved.Checksum != stored || saved.ContentSize != 400 ||
-		saved.PieceSalt == nil || *saved.PieceSalt != encryption.PieceSalt ||
-		saved.PlaintextChecksum == nil || *saved.PlaintextChecksum != object ||
-		saved.PlaintextSize == nil || *saved.PlaintextSize != 100 {
+		!saved.Encrypted() || *saved.PlaintextChecksum != object || *saved.PlaintextSize != 100 {
 		t.Fatalf("encrypted content = %+v", saved)
 	}
 
 	// The same stored bytes cannot be another object.
 	for name, other := range map[string]*repository.ContentEncryption{
-		"no encryption":     nil,
-		"another plaintext": {PieceSalt: encryption.PieceSalt, PlaintextChecksum: stored, PlaintextSize: 100},
+		"no encryption":    nil,
+		"another checksum": {PlaintextChecksum: stored, PlaintextSize: 100},
+		"another size":     {PlaintextChecksum: object, PlaintextSize: 99},
 	} {
 		if _, err := repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 			BucketID: bucket.ID, ContentSize: 400, Checksum: stored, RequestedCopies: 1, Encryption: other,

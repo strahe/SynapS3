@@ -227,10 +227,8 @@ type EnsureContentInput struct {
 	Encryption *ContentEncryption
 }
 
-// ContentEncryption is the piece salt and the plaintext checksum and size of
-// encrypted content.
+// ContentEncryption describes the plaintext of encrypted content.
 type ContentEncryption struct {
-	PieceSalt         string
 	PlaintextChecksum string
 	PlaintextSize     int64
 }

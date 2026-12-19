@@ -15,6 +15,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/objectlimits"
+	"github.com/strahe/synaps3/internal/objectreader"
 )
 
 // stagedWrite is an object staged in the cache in the form its bucket stores.
@@ -57,7 +58,6 @@ type sealing struct {
 	crypt  *objectcrypt.Service
 	key    objectcrypt.BucketKey
 	object *objectDigest
-	salt   string
 }
 
 func (s *sealing) form(object io.Reader, size int64) (io.ReadCloser, int64, error) {
@@ -66,20 +66,17 @@ func (s *sealing) form(object io.Reader, size int64) (io.ReadCloser, int64, erro
 	if err != nil {
 		return nil, 0, err
 	}
-	s.salt = sealed.Salt
 	return sealed.Body, sealed.StoredSize, nil
 }
 
 // staged describes the object once its stored form is staged in file.
 func (s *sealing) staged(file *cache.StagedObject) *stagedWrite {
-	checksum := s.object.checksum()
 	return &stagedWrite{
 		file: file,
 		size: s.object.size,
 		etag: s.object.etag(),
 		encryption: &repository.ContentEncryption{
-			PieceSalt:         s.salt,
-			PlaintextChecksum: checksum,
+			PlaintextChecksum: s.object.checksum(),
 			PlaintextSize:     s.object.size,
 		},
 	}
@@ -124,8 +121,11 @@ func (b *SynapseBackend) storedContentForCopy(ctx context.Context, input copyObj
 	if err != nil {
 		return nil, fmt.Errorf("querying copy source content: %w", err)
 	}
-	if content == nil || content.PieceSalt == nil {
-		return nil, nil
+	if content == nil {
+		return nil, objectreader.ErrNoSuchVersion
+	}
+	if !content.Encrypted() {
+		return nil, fmt.Errorf("copy source content %d lacks encryption metadata", content.ID)
 	}
 	return content, nil
 }
@@ -165,7 +165,7 @@ func (b *SynapseBackend) verifyRestagedContent(file *cache.StagedObject, key *ob
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := b.crypt.Open(*key, *content.PieceSalt, stored)
+	plaintext, err := b.crypt.Open(*key, stored, content.ContentSize)
 	if err != nil {
 		_ = stored.Close()
 		return nil, err
@@ -183,7 +183,6 @@ func (b *SynapseBackend) verifyRestagedContent(file *cache.StagedObject, key *ob
 		size: object.size,
 		etag: object.etag(),
 		encryption: &repository.ContentEncryption{
-			PieceSalt:         *content.PieceSalt,
 			PlaintextChecksum: *content.PlaintextChecksum,
 			PlaintextSize:     *content.PlaintextSize,
 		},
