@@ -1692,8 +1692,12 @@ type seededCopyPipeline struct {
 
 func seedCopyPipeline(t *testing.T, runtime handlerTestRuntime, targetStatus model.StorageCopyStatus) seededCopyPipeline {
 	t.Helper()
+	return seedCopyPipelineAt(t, runtime, targetStatus, storedObjectSequence.Add(1))
+}
+
+func seedCopyPipelineAt(t *testing.T, runtime handlerTestRuntime, targetStatus model.StorageCopyStatus, sequence int64) seededCopyPipeline {
+	t.Helper()
 	ctx := t.Context()
-	sequence := storedObjectSequence.Add(1)
 	bucket := &model.Bucket{Name: fmt.Sprintf("copy-task-%d", sequence), Status: model.BucketStatusActive, DefaultCopies: 2, MinimumDurableCopies: 2}
 	if err := runtime.repos.Buckets.Create(ctx, bucket); err != nil {
 		t.Fatalf("create copy bucket: %v", err)
@@ -2235,6 +2239,82 @@ func testBucketProvisionCreatesDataSets(t *testing.T, encrypted bool) {
 			t.Fatalf("binding[%d] = %#v", i, bindings[i])
 		}
 	}
+}
+
+func TestUploadPlanRechecksFundingForExistingDataSets(t *testing.T) {
+	ctx := t.Context()
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{})
+	bucket := testutil.SeedBucketWithCopies(t, runtime.db, "append-funding", model.BucketStatusActive, 3)
+	for i := range bucket.DefaultCopies {
+		binding, err := runtime.repos.Contents.EnsureDataSetBinding(ctx, repository.EnsureDataSetBindingInput{
+			BucketID: bucket.ID, ProviderID: testOnChainID(t, int64(101+i)), CopyIndex: i,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := markTestDataSetReady(t, runtime, ctx, repository.MarkDataSetReadyInput{
+			ID: binding.ID, DataSetID: testOnChainID(t, int64(201+i)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := providerSelectionWork(t, runtime, bucket, model.TaskTypeUploadPlan)
+	var input storagepipeline.UploadPlanInput
+	if err := json.Unmarshal(row.Input, &input); err != nil {
+		t.Fatal(err)
+	}
+	requireCopies := func(want int) {
+		t.Helper()
+		copies, err := runtime.repos.Contents.ListCopies(ctx, input.ContentID)
+		if err != nil || len(copies) != want {
+			t.Fatalf("copies = %d, want %d, err=%v", len(copies), want, err)
+		}
+		for _, copyRow := range copies {
+			if copyRow.WorkTaskID() == nil {
+				t.Fatalf("copy %d has no transfer task after funding", copyRow.ID)
+			}
+		}
+	}
+
+	railErr := errors.New("could not read PDP rail")
+	var checks atomic.Int32
+	runtime.storage.PrepareUploadFunc = func(_ context.Context, _ uint64, targets []synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
+		if len(targets) != bucket.DefaultCopies {
+			return nil, fmt.Errorf("got %d targets, want %d", len(targets), bucket.DefaultCopies)
+		}
+		for _, target := range targets {
+			if _, bound := target.DataSetRef(); !bound {
+				return nil, errors.New("expected an existing data set")
+			}
+		}
+		switch checks.Add(1) {
+		case 1:
+			return nil, railErr
+		case 2:
+			return &sdkcosts.MultiContextCosts{DepositNeeded: big.NewInt(123), NeedsFWSSMaxApproval: true}, nil
+		default:
+			return &sdkcosts.MultiContextCosts{Ready: true}, nil
+		}
+	}
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	if row.RetryCount != 1 || row.LastError == nil || *row.LastError != railErr.Error() {
+		t.Fatalf("rail read failure did not schedule a retry: %s", describeTask(row))
+	}
+	requireCopies(0)
+
+	wakeTask(t, runtime, row.ID)
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	if row.WaitReason == nil || *row.WaitReason != "funding" || row.LastError != nil || row.RetryCount != 1 {
+		t.Fatalf("expected a funding wait without another retry: %s", describeTask(row))
+	}
+	requireCopies(0)
+
+	wakeTask(t, runtime, row.ID)
+	runOneStorageTask(t, runtime, row, model.TaskStatusCompleted)
+	if checks.Load() != 3 {
+		t.Fatalf("funding checks = %d, want one per claim", checks.Load())
+	}
+	requireCopies(bucket.DefaultCopies)
 }
 
 func TestStoragePlanningFailuresConsumeBudgetAndKeepSanitizedErrors(t *testing.T) {
@@ -3206,6 +3286,7 @@ func TestPullClientErrorsRetainAttemptAndCopy(t *testing.T) {
 	}{
 		{name: "bad request", err: &pdp.HTTPError{StatusCode: http.StatusBadRequest}},
 		{name: "invalid arguments", err: storage.ErrInvalidArgument},
+		{name: "payment terminated", err: &storage.DataSetPDPPaymentTerminatedError{DataSetID: sdktypes.NewBigInt(202), PDPEndEpoch: 123}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3216,6 +3297,28 @@ func TestPullClientErrorsRetainAttemptAndCopy(t *testing.T) {
 				t.Fatalf("pull calls = %d, want 1", pullCalls.Load())
 			}
 		})
+	}
+}
+
+func TestPullPaymentTerminationAfterAcceptanceKeepsAuthorization(t *testing.T) {
+	var calls atomic.Int64
+	runtime, pipeline, row := newPullTask(t, func(_ context.Context, request storage.PullRequest) (*storage.PullResult, error) {
+		if calls.Add(1) == 1 {
+			return pullStatusResult(request, storage.PullStatusPending), nil
+		}
+		return nil, fmt.Errorf("pull: %w", &storage.DataSetPDPPaymentTerminatedError{DataSetID: sdktypes.NewBigInt(202), PDPEndEpoch: 123})
+	}, nil, nil)
+	pending := runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	attempt, err := runtime.repos.Contents.GetUnresolvedPullAttempt(t.Context(), pipeline.target.ContentID, pipeline.target.StorageDataSetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wakeTask(t, runtime, row.ID)
+	failed := assertProtectedPullFailure(t, runtime, pipeline, pending, storagepull.FailureOutcomeUnknown)
+	retained, err := runtime.repos.Contents.GetUnresolvedPullAttempt(t.Context(), pipeline.target.ContentID, pipeline.target.StorageDataSetID)
+	if err != nil || retained.AttemptID != attempt.AttemptID || retained.ExtraDataHex != attempt.ExtraDataHex ||
+		failed.RetryCount != 0 || calls.Load() != 2 {
+		t.Fatalf("payment termination changed the request or consumed retries: %#v, %v, %s, calls=%d", retained, err, describeTask(failed), calls.Load())
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 
 	"github.com/ipfs/go-cid"
 	"github.com/strahe/synaps3/internal/synapse"
-	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
 	"golang.org/x/sync/errgroup"
@@ -198,8 +197,7 @@ type SendKind uint8
 const (
 	// SendAccepted means the provider returned a submission.
 	SendAccepted SendKind = iota
-	// SendRefused means the provider answered with a 4xx. Curio answers every
-	// add-pieces 4xx before sending that call's transaction.
+	// SendRefused means the provider explicitly rejected this submission.
 	SendRefused
 	// SendNotSent means the SDK refused the data set before contacting the
 	// provider.
@@ -318,7 +316,7 @@ func (a *Advancer) Observe(ctx context.Context, c Commit) (observation Observati
 		if context.Cause(ctx) != nil {
 			return Observation{Kind: ObservePending}, nil
 		}
-		if errors.Is(err, storage.ErrInvalidArgument) || errors.Is(err, pdp.ErrInvalidStatus) {
+		if errors.Is(err, storage.ErrInvalidArgument) || synapse.IsPDPStatusMismatch(err) {
 			return a.unobserved(ctx, c, true)
 		}
 		code := AttentionConfirmationTimeout

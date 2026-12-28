@@ -70,6 +70,9 @@ func TestReadinessCheckerUsesProviderInventoryAndCostEstimate(t *testing.T) {
 	if len(client.storage.costRefs) != cfg.DefaultCopies {
 		t.Fatalf("cost refs = %d, want %d", len(client.storage.costRefs), cfg.DefaultCopies)
 	}
+	if client.storage.costOptions.BufferEpochs != nil {
+		t.Fatal("readiness overrides the SDK deposit buffer")
+	}
 	if len(client.storage.costPieceSizes) != 1 || client.storage.costPieceSizes[0] != uint64(objectlimits.MinFOCUploadSize) {
 		t.Fatalf("cost piece sizes = %v, want [%d]", client.storage.costPieceSizes, objectlimits.MinFOCUploadSize)
 	}
@@ -590,6 +593,7 @@ type fakeReadinessStorage struct {
 	costs          *sdkcosts.MultiContextCosts
 	costErr        error
 	costRefs       []storage.ContextCostRef
+	costOptions    storage.MultiCostOptions
 	costPayer      common.Address
 	costPieceSizes []uint64
 }
@@ -602,10 +606,11 @@ func (f *fakeReadinessStorage) CalculateMultiContextCosts(
 	_ context.Context,
 	pieceSizes []uint64,
 	refs []storage.ContextCostRef,
-	_ storage.MultiCostOptions,
+	opts storage.MultiCostOptions,
 	payer common.Address,
 ) (*sdkcosts.MultiContextCosts, error) {
 	f.costRefs = append([]storage.ContextCostRef(nil), refs...)
+	f.costOptions = opts
 	f.costPayer = payer
 	f.costPieceSizes = append([]uint64(nil), pieceSizes...)
 	return f.costs, f.costErr

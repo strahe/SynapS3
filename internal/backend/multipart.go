@@ -445,8 +445,6 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 	}
 
 	if staged.size < objectlimits.MinFOCUploadSize {
-		// Too small for Filecoin: the assembled bytes go into the version and the
-		// staged file is discarded.
 		data, err := readStaged(file)
 		if err != nil {
 			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(fmt.Errorf("reading assembled parts: %w", err))

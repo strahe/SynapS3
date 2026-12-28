@@ -34,7 +34,6 @@ import (
 	"github.com/strahe/synaps3/internal/objectreader"
 	"github.com/strahe/synaps3/internal/observability"
 	synaps3testutil "github.com/strahe/synaps3/internal/testutil"
-	"github.com/strahe/synapse-go/chain"
 	"github.com/strahe/synapse-go/storage"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/s3err"
@@ -578,9 +577,9 @@ func TestPutObjectRejectsInvalidBodySize(t *testing.T) {
 		{
 			name:          "body longer than declared length",
 			body:          validTestObjectBody("body") + "x",
-			contentLength: ptrInt64(chain.MinUploadSize),
+			contentLength: ptrInt64(objectlimits.MinFOCUploadSize),
 			wantCode:      s3err.ErrContentLengthMismatch,
-			wantBytes:     chain.MinUploadSize + 1,
+			wantBytes:     objectlimits.MinFOCUploadSize + 1,
 		},
 	}
 
@@ -810,7 +809,7 @@ func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
 				Bucket:        aws.String(bucket),
 				Key:           aws.String("new.txt"),
 				Body:          unreadObjectBody{t},
-				ContentLength: ptrInt64(chain.MinUploadSize),
+				ContentLength: ptrInt64(objectlimits.MinFOCUploadSize),
 			})
 			return err
 		}},
@@ -829,7 +828,7 @@ func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
 				UploadId:      aws.String(upload.UploadId),
 				PartNumber:    &secondPart,
 				Body:          unreadObjectBody{t},
-				ContentLength: ptrInt64(chain.MinUploadSize),
+				ContentLength: ptrInt64(objectlimits.MinFOCUploadSize),
 			})
 			return err
 		}},

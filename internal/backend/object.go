@@ -92,8 +92,8 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 	}
 	condition := writeObjectCondition(input.IfMatch, input.IfNoneMatch)
 
-	// A declared length of at least the Filecoin minimum goes to the cache
-	// unread. Zero is what a request without a length declares.
+	// A zero length can mean the size is unknown. When the declared size
+	// requires caching, defer reading the body until cache admission.
 	if input.ContentLength == nil || *input.ContentLength < objectlimits.MinFOCUploadSize {
 		small, rest, err := splitSmallBody(body)
 		if err != nil {

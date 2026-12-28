@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -114,7 +116,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		default:
 			p.nonces.ConsumeRequest(request.ExtraData, p.dataSet, sdktypes.NewBigInt(p.nextID), pieces)
 		}
-		tx := fmt.Sprintf("0xtx-%d", len(p.sends))
+		tx := fmt.Sprintf("0x%064x", len(p.sends))
 		ids := make([]sdktypes.BigInt, len(pieces))
 		for i := range ids {
 			ids[i] = sdktypes.NewBigInt(p.nextID + uint64(i))
@@ -126,7 +128,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		}
 		ref, _ := p.target.DataSetRef()
 		submission := storage.CommitSubmission{
-			Kind: storage.CommitKindAddPieces, TransactionID: tx, StatusURL: "https://provider.example/status/" + tx,
+			Kind: storage.CommitKindAddPieces, TransactionID: tx, StatusURL: p.target.ServiceURL() + "/status/" + tx,
 			DataSet: &ref, PieceCIDs: pieces,
 		}
 		request.OnSubmitted(submission)
@@ -138,7 +140,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		if p.statusDown {
 			return nil, &pdp.HTTPError{StatusCode: 503, Body: "unavailable"}
 		}
-		tx := statusURL[len("https://provider.example/status/"):]
+		tx := strings.TrimPrefix(statusURL, p.target.ServiceURL()+"/status/")
 		ref, _ := p.target.DataSetRef()
 		return &storage.CommitStatus{
 			Kind: storage.CommitKindAddPieces, State: storage.CommitStateConfirmed, TransactionID: tx,
@@ -1372,6 +1374,82 @@ func TestLostSendThatLandedIsConfirmedWithoutSendingAgain(t *testing.T) {
 	// carried them.
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusConfirmed || request.ConfirmedTxHash != nil {
 		t.Fatalf("request = %#v, want confirmed by its nonce", request)
+	}
+}
+
+func TestCommitRecoveryKeepsReceiptOnMalformedStatus(t *testing.T) {
+	f := newRegistrationFixture(t, 2, nil, 0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"txHash":`))
+	}))
+	defer server.Close()
+	f.provider.target.ServiceURLValue = server.URL
+	f.provider.script = []sendOutcome{sendAcceptUnlanded}
+	requestID, taskID := f.collect(t)
+	row, err := f.runtime.repos.Tasks.GetByID(t.Context(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row = runOneStorageTask(t, f.runtime, row, model.TaskStatusPending)
+	original := f.request(t, requestID)
+	if original.TxHash == nil || original.StatusURL == nil {
+		t.Fatal("missing original submission receipt")
+	}
+
+	// The first resend deadline has passed, but the request has not reached
+	// the attention threshold. Restore the checkpoint in its v0.8.0 format.
+	sentAt := time.Now().UTC().Add(-6 * time.Minute).Truncate(time.Microsecond)
+	checkpoint := fmt.Sprintf(`{%s, "request_id":%q, "transaction_id":%q,
+		"sends":1, "sent_at":%q, "next_resend_at":%q}`, synapseV080Identity, requestID,
+		*original.TxHash, sentAt.Format(time.RFC3339Nano), sentAt.Add(5*time.Minute).Format(time.RFC3339Nano))
+	if _, err := f.runtime.db.NewRaw(`UPDATE storage_commit_requests SET first_sent_at = ?, submitted_at = ?, last_sent_at = ? WHERE request_id = ?`,
+		sentAt, sentAt, sentAt, requestID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.runtime.db.NewRaw(`UPDATE tasks SET checkpoint_json = ? WHERE id = ?`, json.RawMessage(checkpoint), taskID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := pdp.New(server.URL, pdp.WithHTTPClient(server.Client()), pdp.WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := f.provider.target.GetCommitStatusFunc
+	polls := 0
+	f.provider.target.GetCommitStatusFunc = func(ctx context.Context, url string) (*storage.CommitStatus, error) {
+		polls++
+		if url != *original.StatusURL {
+			t.Errorf("status URL = %q, want %q", url, *original.StatusURL)
+		}
+		_, err := client.GetAddPiecesStatus(ctx, url)
+		if !errors.Is(err, pdp.ErrInvalidStatus) {
+			t.Errorf("expected malformed SDK status, got %v", err)
+		}
+		return nil, err
+	}
+	for i, chainErr := range []error{nil, errors.New("RPC unavailable")} {
+		f.provider.nonces.Err = chainErr
+		wakeTask(t, f.runtime, taskID)
+		row = runOneStorageTask(t, f.runtime, row, model.TaskStatusPending)
+		if polls != i+1 {
+			t.Fatalf("status queries = %d, want %d", polls, i+1)
+		}
+		request := f.request(t, requestID)
+		if request.TxHash == nil || *request.TxHash != *original.TxHash || request.StatusURL == nil || *request.StatusURL != *original.StatusURL ||
+			request.Sends != 1 || request.AttentionAt != nil || row.ResumeMode != model.TaskResumeModeRecover || row.RetryCount != 0 {
+			t.Fatalf("malformed status with chain error %v changed submission evidence or retry policy: %#v, %s", chainErr, request, describeTask(row))
+		}
+	}
+
+	f.provider.nonces.Err = nil
+	f.provider.target.GetCommitStatusFunc = status
+	sends, extras := f.provider.sent()
+	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, sdktypes.NewBigInt(100), sends[0])
+	wakeTask(t, f.runtime, taskID)
+	runOneStorageTask(t, f.runtime, row, model.TaskStatusCompleted)
+	request := f.request(t, requestID)
+	if request.Sends != 1 || request.ConfirmedTxHash == nil || *request.ConfirmedTxHash != *original.TxHash {
+		t.Fatalf("want confirmation of the original transaction without a resend: %#v", request)
 	}
 }
 

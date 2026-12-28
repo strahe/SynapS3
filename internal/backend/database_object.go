@@ -11,11 +11,9 @@ import (
 	"github.com/strahe/synaps3/internal/objectlimits"
 )
 
-// splitSmallBody reads body far enough to tell whether it holds an object too
-// small for Filecoin. It returns the whole object when it does, and otherwise a
-// nil small and a reader that replays body from its first byte. Only a clean
-// end of body ends a small object: a read error, including a truncated body, is
-// returned.
+// splitSmallBody returns the whole object only on a clean EOF below the
+// inline limit. Otherwise it returns a read error or a reader that replays
+// body from its first byte.
 func splitSmallBody(body io.Reader) (small []byte, rest io.Reader, err error) {
 	head, err := io.ReadAll(io.LimitReader(body, objectlimits.MinFOCUploadSize))
 	if err != nil {
@@ -27,7 +25,6 @@ func splitSmallBody(body io.Reader) (small []byte, rest io.Reader, err error) {
 	return nil, io.MultiReader(bytes.NewReader(head), body), nil
 }
 
-// readStaged returns the bytes of a staged object too small for Filecoin.
 func readStaged(staged *cache.StagedObject) ([]byte, error) {
 	file, err := staged.Open()
 	if err != nil {

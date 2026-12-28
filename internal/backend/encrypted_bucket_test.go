@@ -522,7 +522,7 @@ func TestEncryptedBucketMultipartUpload(t *testing.T) {
 		t.Fatal("the object assembled from a copied part does not hold the source object")
 	}
 
-	// An object too small for Filecoin stays in the database as it is.
+	// Inline objects stay unencrypted even in an encrypted bucket.
 	small := completeMultipartTestObject(t, tb, bucket, "small.bin", []string{"tiny"})
 	version, err := tb.repos.Objects.GetVersionByID(t.Context(), small.VersionID)
 	if err != nil || version == nil || version.ContentID != nil {

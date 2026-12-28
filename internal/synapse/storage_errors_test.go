@@ -6,12 +6,96 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/ipfs/go-cid"
 	"github.com/strahe/synapse-go/pdp"
+	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/spregistry"
 	"github.com/strahe/synapse-go/storage"
 )
+
+func providerReply(t *testing.T, code int, body string) *dataSetTargetAdapter {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+		_, _ = fmt.Fprint(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return testDataSetTarget(t, server.URL, server.Client())
+}
+
+func TestCommitStatusDistinguishesUnreadableAndMismatchedReceipts(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		body     string
+		mismatch bool
+	}{
+		{"truncated", `{"txHash":`, false},
+		{"wrong field type", `{"pieceCount":"two"}`, false},
+		{"invalid piece ID", fmt.Sprintf(`{"txHash":%q,"confirmedPieceIds":[-1]}`, testCreateDataSetTxHash), false},
+		{"different transaction", `{"txHash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, true},
+		{"nonconsecutive pieces", fmt.Sprintf(`{"txHash":%q,"dataSetId":202,"txStatus":"confirmed","pieceCount":2,"addMessageOk":true,"piecesAdded":true,"confirmedPieceIds":[40,42]}`, testCreateDataSetTxHash), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			target := providerReply(t, http.StatusOK, tt.body)
+			_, err := target.GetCommitStatus(t.Context(), target.ServiceURL()+"/pdp/data-sets/202/pieces/added/"+testCreateDataSetTxHash)
+			if !errors.Is(err, pdp.ErrInvalidStatus) || IsPDPStatusMismatch(err) != tt.mismatch {
+				t.Fatalf("status error = %v, want invalid status with mismatch=%t", err, tt.mismatch)
+			}
+		})
+	}
+}
+
+func TestCommitSubmissionTimeoutIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	info, err := piece.CalculateFromBytes(make([]byte, 127))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := storage.CommitRequest{Pieces: []storage.PieceInput{{PieceCID: info.CIDv2}}, ExtraData: []byte{1}}
+	for _, tt := range []struct {
+		code int
+		want CommitRejection
+	}{
+		{http.StatusRequestTimeout, CommitNotRejected},
+		{http.StatusBadRequest, CommitRejectedByProvider},
+	} {
+		t.Run(http.StatusText(tt.code), func(t *testing.T) {
+			_, err := providerReply(t, tt.code, "").SubmitCommit(t.Context(), req)
+			response, ok := errors.AsType[*pdp.HTTPError](err)
+			if !ok || response.StatusCode != tt.code || ClassifyCommitRejection(err) != tt.want {
+				t.Fatalf("submit error = %v, want HTTP %d with disposition %d", err, tt.code, tt.want)
+			}
+		})
+	}
+}
+
+func TestPullMissingPieceIsNotAConfirmedFailure(t *testing.T) {
+	t.Parallel()
+	info, err := piece.CalculateFromBytes(make([]byte, 127))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := storage.PullRequest{
+		Pieces: []cid.Cid{info.CIDv2}, ExtraData: []byte{1},
+		From: func(c cid.Cid) string { return "https://source.example/download/" + c.String() },
+	}
+	for _, status := range []string{"complete", "failed"} {
+		target := providerReply(t, http.StatusOK, fmt.Sprintf(`{"status":%q,"pieces":[]}`, status))
+		_, err := target.SubmitPull(t.Context(), req)
+		if !errors.Is(err, pdp.ErrInvalidStatus) || ClassifyPullError(err) != PullErrorUnknown {
+			t.Fatalf("missing piece in %s response = %v, want an unknown outcome", status, err)
+		}
+	}
+	target := providerReply(t, http.StatusOK, fmt.Sprintf(`{"status":"failed","pieces":[{"pieceCid":%q,"status":"failed"}]}`, info.CIDv2))
+	result, err := target.SubmitPull(t.Context(), req)
+	if err != nil || result == nil || len(result.Pieces) != 1 || result.Pieces[0].Status != storage.PullStatusFailed {
+		t.Fatalf("reported piece failure = %#v, %v", result, err)
+	}
+}
 
 func TestClassifyPullError(t *testing.T) {
 	t.Parallel()

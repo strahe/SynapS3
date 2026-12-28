@@ -13,6 +13,13 @@ import (
 	"github.com/strahe/synaps3/internal/testutil"
 )
 
+// Captured from commit and pull checkpoints written with synapse-go v0.8.0.
+const synapseV080Identity = `"identity": {
+	"payer": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+	"chainId": 314159,
+	"recordKeeper": "0x00000000000000000000000000000000000000b2"
+}, "pdp_verifier": "0x00000000000000000000000000000000000000c3"`
+
 func testStorageExecutionIdentity() storagepipeline.ExecutionIdentity {
 	return storagepipeline.NewExecutionIdentity(testutil.DefaultContextIdentity, testutil.DefaultPDPVerifierAddress)
 }

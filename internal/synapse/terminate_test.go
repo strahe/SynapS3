@@ -442,7 +442,9 @@ func terminationObserver(t *testing.T, transport terminationStatusTransport, cha
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := storage.NewDataSetContext(storage.Provider{ID: ref.ProviderID(), ServiceURL: "https://provider.example"}, &inertPDPProviderClient{}, nil, ref,
+	provider := storage.Provider{ID: ref.ProviderID(), ServiceURL: "https://provider.example"}
+	target, err := storage.NewDataSetContext(provider, testPDPClient(t, provider.ServiceURL), nil, ref,
+		storage.WithFWSSDataSetReader(testDataSetReader(ref, payer)),
 		storage.WithPayer(payer), storage.WithChainID(chainID), storage.WithRecordKeeper(recordKeeper))
 	if err != nil {
 		t.Fatal(err)
