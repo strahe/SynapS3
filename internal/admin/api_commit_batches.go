@@ -83,7 +83,7 @@ func (s *Server) commitBatchResponse(row *repository.CommitBatch) commitBatchRes
 	}
 	canSeal := row.Status == storagecommit.RequestStatusCollecting && row.MemberCount > 0 && row.SealRequestedAt == nil &&
 		row.TaskStatus != nil && (*row.TaskStatus == model.TaskStatusPending || *row.TaskStatus == model.TaskStatusRunning)
-	lastError := row.TaskError
+	lastError := taskLastError(model.TaskTypeStorageCommit, row.TaskFailureReason, row.TaskError)
 	if lastError == nil {
 		lastError = row.LastError
 	}

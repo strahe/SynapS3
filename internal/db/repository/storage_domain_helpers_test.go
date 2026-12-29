@@ -1060,7 +1060,8 @@ func TestTerminationAttemptAdmissionPreservesRevertedEvidence(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			admitted <- repos.Replacements.BeginTerminationAttempt(ctx, admission)
+			_, err := repos.Replacements.BeginTerminationAttempt(ctx, admission)
+			admitted <- err
 		}()
 	}
 	close(start)
@@ -1079,7 +1080,7 @@ func TestTerminationAttemptAdmissionPreservesRevertedEvidence(t *testing.T) {
 	previousTaskID := evidence.TaskID
 	nextID := retirementSuccessor(t, db, repos, evidence)
 	admission.TaskID, admission.PreviousAttemptNo, admission.AttemptNo = nextID, 1, 2
-	if err := repos.Replacements.BeginTerminationAttempt(ctx, admission); !errors.Is(err, repository.ErrConflict) {
+	if _, err := repos.Replacements.BeginTerminationAttempt(ctx, admission); !errors.Is(err, repository.ErrConflict) {
 		t.Fatalf("admit another request before a failed receipt: %v", err)
 	}
 	if err := repos.Replacements.RecordTerminationEvidence(ctx, evidence); !errors.Is(err, repository.ErrConflict) {
@@ -1090,7 +1091,7 @@ func TestTerminationAttemptAdmissionPreservesRevertedEvidence(t *testing.T) {
 		t.Fatalf("retain reverted receipt: %v", err)
 	}
 	for range 2 {
-		if err := repos.Replacements.BeginTerminationAttempt(ctx, admission); err != nil {
+		if _, err := repos.Replacements.BeginTerminationAttempt(ctx, admission); err != nil {
 			t.Fatalf("admit authorized successor request: %v", err)
 		}
 	}
@@ -1144,7 +1145,7 @@ func TestTerminationAttemptAdmissionPreservesRevertedEvidence(t *testing.T) {
 		t.Fatalf("completed termination = %#v, err=%v", stored, err)
 	}
 	admission.PreviousAttemptNo, admission.AttemptNo = 2, 3
-	if err := repos.Replacements.BeginTerminationAttempt(ctx, admission); !errors.Is(err, repository.ErrConflict) {
+	if _, err := repos.Replacements.BeginTerminationAttempt(ctx, admission); !errors.Is(err, repository.ErrConflict) {
 		t.Fatalf("admit a request after service termination: %v", err)
 	}
 }
@@ -1172,7 +1173,7 @@ func TestUnresolvedTerminationAttemptIsResumedByAnAuthorizedSuccessor(t *testing
 				ReplacementID: evidence.ReplacementID, DataSetID: evidence.DataSetID, Generation: evidence.Generation,
 				TaskID: evidence.TaskID, Role: evidence.Role, AttemptNo: 1, AttemptedAt: time.Now().UTC(),
 			}
-			if err := repos.Replacements.BeginTerminationAttempt(ctx, admission); err != nil {
+			if _, err := repos.Replacements.BeginTerminationAttempt(ctx, admission); err != nil {
 				t.Fatal(err)
 			}
 			if tc.txHash != "" {
@@ -1184,9 +1185,17 @@ func TestUnresolvedTerminationAttemptIsResumedByAnAuthorizedSuccessor(t *testing
 			firstTaskID := evidence.TaskID
 			admission.TaskID = retirementSuccessor(t, db, repos, evidence)
 			admission.PreviousAttemptNo, admission.ResumeUnresolved = 1, tc.authorized
-			for range 2 {
-				if err := repos.Replacements.BeginTerminationAttempt(ctx, admission); !errors.Is(err, tc.wantErr) {
+			for i := range 2 {
+				prior, err := repos.Replacements.BeginTerminationAttempt(ctx, admission)
+				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("resume the unresolved attempt: %v, want %v", err, tc.wantErr)
+				}
+				if i == 0 && tc.wantErr == nil {
+					if prior == nil || prior.TaskID == nil || *prior.TaskID != firstTaskID || prior.AttemptedAt == nil {
+						t.Fatalf("missing original relay admission: %#v", prior)
+					}
+				} else if prior != nil {
+					t.Fatalf("unexpected relay takeover: %#v", prior)
 				}
 			}
 			attempts, err := repos.Replacements.ListTerminationAttempts(ctx, []int64{replacement.ID})
@@ -1214,10 +1223,11 @@ func TestReleasedTerminationAttemptIsAdmittedAgainInPlace(t *testing.T) {
 	ctx := t.Context()
 	replacement, evidence := abandonedTermination(t, db, repos, "termination-release")
 	admit := func(taskID int64) error {
-		return repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
+		_, err := repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
 			ReplacementID: evidence.ReplacementID, DataSetID: evidence.DataSetID, Generation: evidence.Generation,
 			TaskID: taskID, Role: evidence.Role, AttemptNo: 1, PreviousAttemptNo: 1, AttemptedAt: time.Now().UTC(),
 		})
+		return err
 	}
 	attempt := func() storagereplacement.TerminationAttempt {
 		t.Helper()
@@ -1227,7 +1237,7 @@ func TestReleasedTerminationAttemptIsAdmittedAgainInPlace(t *testing.T) {
 		}
 		return attempts[0]
 	}
-	if err := repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
+	if _, err := repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
 		ReplacementID: evidence.ReplacementID, DataSetID: evidence.DataSetID, Generation: evidence.Generation,
 		TaskID: evidence.TaskID, Role: evidence.Role, AttemptNo: 1, AttemptedAt: time.Now().UTC(),
 	}); err != nil {

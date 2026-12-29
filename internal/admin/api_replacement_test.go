@@ -793,6 +793,114 @@ func TestAPIRetryStorageReplacementStates(t *testing.T) {
 	}
 }
 
+func TestRetirementRetryWarningMatchesManualRetry(t *testing.T) {
+	ctx := t.Context()
+	f := newReplacementAPIFixture(t, &stubProviderSelector{providers: []string{"202"}})
+	created := decodeReplacement(t, f.start(t, `{"mode":"manual","provider_id":"202"}`))
+	repos := f.srv.repos
+	row, err := repos.Replacements.GetByID(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.Contents.MarkDataSetReady(ctx, repository.MarkDataSetReadyInput{ID: row.TargetDataSetID, DataSetID: onChainIDValue("2002")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.Replacements.Activate(ctx, row.ID, row.TaskGeneration, *row.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.Replacements.BeginRetirement(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	task, _, err := f.srv.taskService.Enqueue(ctx, taskengine.EnqueueRequest{
+		Type:  model.TaskTypeStorageDataSetRetire,
+		Input: storagereplacement.RetireInput{ReplacementID: row.ID, DataSetID: row.SourceDataSetID, Generation: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repos.Contents.BindDataSetRetirementTask(ctx, row.SourceDataSetID, 1, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.mux.HandleFunc("GET /api/v1/tasks", f.srv.handleAPITasks)
+	f.mux.HandleFunc("GET /api/v1/tasks/{id}", f.srv.handleAPIGetTask)
+	request := func(method, path string, status int, body any) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		f.mux.ServeHTTP(rr, httptest.NewRequest(method, path, nil))
+		if rr.Code != status {
+			t.Fatalf("%s %s = %d %s", method, path, rr.Code, rr.Body.String())
+		}
+		decodeJSON(t, rr, body)
+	}
+	for _, tc := range []struct {
+		reason, checkpoint         string
+		relay, reverted, relayRisk bool
+	}{
+		{"attempts_exhausted", `{"evidence_version":1,"relay_only":true,"relay_pending":true}`, false, false, false},
+		{"attempts_exhausted", `{"evidence_version":1,"relay_only":true,"relay_pending":true,"relay_observation_exhausted":true}`, true, false, true},
+		{"termination_confirmation_failed", `{"evidence_version":1,"direct":true,"attempt_no":1,"transaction_hash":"0xsubmitted","confirmed_tx_hash":"0xfailed","receipt_status":0}`, false, true, false},
+		{"termination_confirmation_failed", `{"attempt_no":1,"retry_unresolved_relay":true,"transaction_hash":"0xsubmitted","confirmed_tx_hash":"0xfailed","receipt_status":0}`, false, true, true},
+	} {
+		if _, err := f.srv.db.NewUpdate().Model((*model.Task)(nil)).Set("status = ?", model.TaskStatusFailed).
+			Set("failure_reason = ?", tc.reason).Set("checkpoint_json = ?", json.RawMessage(tc.checkpoint)).
+			Set("last_error = ?", "Once retries run out, Retry may submit a paid termination from your wallet. HTTP 503").
+			Set("finished_at = ?", time.Now()).Where("id = ?", task.ID).Exec(ctx); err != nil {
+			t.Fatal(err)
+		}
+		path := "/api/v1/tasks/" + strconv.FormatInt(task.ID, 10)
+		var list taskListResponse
+		var detail struct {
+			Task taskListItem `json:"task"`
+		}
+		var bucket bucketDetailResponse
+		request(http.MethodGet, "/api/v1/tasks?type=storage_dataset_retire&status=failed", http.StatusOK, &list)
+		request(http.MethodGet, path, http.StatusOK, &detail)
+		request(http.MethodGet, "/api/v1/buckets/"+f.bucket.Name, http.StatusOK, &bucket)
+		if len(list.Tasks) != 1 || len(bucket.Replacements) != 1 {
+			t.Fatalf("tasks = %d, replacements = %d", len(list.Tasks), len(bucket.Replacements))
+		}
+		warning := detail.Task.RetryWarning
+		if warning == nil || strings.Contains(*warning, "fee") != (tc.relay || tc.reverted) || strings.Contains(*warning, "provider") != tc.relayRisk {
+			t.Fatalf("retry warning for %s = %#v", tc.checkpoint, detail.Task)
+		}
+		wantError := "Could not confirm whether the service has ended."
+		if tc.reverted {
+			wantError = "Could not end the service. The transaction reverted."
+		}
+		for _, got := range []*string{detail.Task.LastError, list.Tasks[0].LastError, bucket.Replacements[0].LastError} {
+			if got == nil || *got != wantError {
+				t.Fatalf("unexpected retirement error: %v", got)
+			}
+		}
+		for _, got := range []*string{list.Tasks[0].RetryWarning, bucket.Replacements[0].RetryWarning} {
+			if got == nil || *got != *warning {
+				t.Fatalf("retry warning differs from task detail %q", *warning)
+			}
+		}
+		var started, replay struct {
+			TaskID int64 `json:"task_id"`
+		}
+		request(http.MethodPost, path+"/retry", http.StatusAccepted, &started)
+		request(http.MethodPost, path+"/retry", http.StatusAccepted, &replay)
+		if replay != started || started.TaskID == task.ID {
+			t.Fatalf("retry = %v, replay = %v", started, replay)
+		}
+		task, err = repos.Tasks.GetByID(ctx, started.TaskID)
+		if err != nil || task == nil {
+			t.Fatalf("successor = %#v, %v", task, err)
+		}
+		var next storagereplacement.RetirementEvidence
+		if err := json.Unmarshal(task.Checkpoint, &next); err != nil || next.RetryFailedTransaction != tc.reverted || next.RetryUnresolvedRelay != tc.relay {
+			t.Fatalf("successor authorization = %s, %v", task.Checkpoint, err)
+		}
+		detail.Task = taskListItem{}
+		request(http.MethodGet, path, http.StatusOK, &detail)
+		if detail.Task.Retryable || detail.Task.RetryWarning != nil {
+			t.Fatalf("superseded task still offers a retry: %#v", detail.Task)
+		}
+	}
+}
+
 func TestReplacementResponseShowsBoundRetirementFailureWithoutChangingDomainEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -835,6 +943,15 @@ func TestReplacementResponseShowsBoundRetirementFailureWithoutChangingDomainEvid
 					t.Fatal(err)
 				}
 			}
+			if tc.cleanupAttention {
+				if err := f.srv.repos.Replacements.MarkCleanupAttention(ctx, row.ID, "private retirement diagnostic"); err != nil {
+					t.Fatal(err)
+				}
+				listed := f.srv.bucketReplacementResponses(ctx, f.bucket.Name, f.bucket.ID)
+				if len(listed) != 1 || listed[0].LastError == nil || *listed[0].LastError != "Could not confirm whether the service has ended." {
+					t.Fatalf("retirement without a bound task = %#v", listed)
+				}
+			}
 			retirement, _, err := f.srv.taskService.Enqueue(ctx, taskengine.EnqueueRequest{
 				Type:  model.TaskTypeStorageDataSetRetire,
 				Input: storagereplacement.RetireInput{ReplacementID: row.ID, DataSetID: dataSetID, Generation: 1},
@@ -853,7 +970,7 @@ func TestReplacementResponseShowsBoundRetirementFailureWithoutChangingDomainEvid
 				ReplacementID: row.ID, DataSetID: dataSetID, Generation: 1, TaskID: retirement.ID, Role: role,
 				AttemptNo: 1, TxHash: "0xtermination",
 			}
-			if err := f.srv.repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
+			if _, err := f.srv.repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
 				ReplacementID: row.ID, DataSetID: dataSetID, Generation: 1, TaskID: retirement.ID, Role: role,
 				AttemptNo: 1, AttemptedAt: time.Now().UTC(),
 			}); err != nil {
@@ -895,7 +1012,7 @@ func TestReplacementResponseShowsBoundRetirementFailureWithoutChangingDomainEvid
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.srv.repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
+			if _, err := f.srv.repos.Replacements.BeginTerminationAttempt(ctx, repository.BeginTerminationAttemptInput{
 				ReplacementID: row.ID, DataSetID: dataSetID, Generation: 1, TaskID: retirement.ID, Role: role,
 				PreviousAttemptNo: 1, AttemptNo: 2, AttemptedAt: time.Now().UTC(),
 			}); err != nil {
@@ -911,13 +1028,8 @@ func TestReplacementResponseShowsBoundRetirementFailureWithoutChangingDomainEvid
 			if err := f.srv.repos.Replacements.RecordTerminationEvidence(ctx, evidence); err != nil {
 				t.Fatal(err)
 			}
-			if tc.cleanupAttention {
-				if err := f.srv.repos.Replacements.MarkCleanupAttention(ctx, row.ID, "Earlier retirement stopped"); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if _, err := f.srv.db.NewUpdate().Model((*model.Task)(nil)).Set("status = ?", model.TaskStatusFailed).
-				Set("failure_reason = ?", "attempts_exhausted").Set("last_error = ?", "Could not check retirement").
+				Set("failure_reason = ?", "attempts_exhausted").Set("last_error = ?", "private retirement diagnostic").
 				Set("finished_at = ?", time.Now()).Where("id = ?", retirement.ID).Exec(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -933,7 +1045,7 @@ func TestReplacementResponseShowsBoundRetirementFailureWithoutChangingDomainEvid
 			if abandoned {
 				wantStatus = string(storagereplacement.StatusSuperseded)
 			}
-			if response.Status != wantStatus || !response.RetirementAttention || !response.Retryable || response.RetryTaskID == nil || *response.RetryTaskID != retirement.ID || response.LastError == nil || *response.LastError != "Could not check retirement" {
+			if response.Status != wantStatus || !response.RetirementAttention || !response.Retryable || response.RetryTaskID == nil || *response.RetryTaskID != retirement.ID || response.LastError == nil || *response.LastError != "Could not confirm whether the service has ended." {
 				t.Fatalf("retirement response = %#v", response)
 			}
 			termination = response.Source.Termination

@@ -152,12 +152,29 @@ func TestAPICommitBatchesPagingAndSealIntent(t *testing.T) {
 			t.Fatalf("%s = %d", method, rr.Code)
 		}
 	}
-	// Qualification and HTTP conflict come from the same stopped task state.
 	row, err := f.repos.Contents.GetCommitRequest(t.Context(), "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.NewUpdate().Model((*model.Task)(nil)).Set("status = ?", model.TaskStatusFailed).Set("finished_at = ?", time.Now()).Set("failure_reason = ?", "handler_panic").Set("last_error = ?", "stopped").Where("id = ?", *row.TaskID).Exec(t.Context()); err != nil {
+	if _, err := f.db.NewUpdate().Model((*model.Task)(nil)).
+		Set("failure_reason = ?", "storage_funding_failed").Set("last_error = ?", "private estimate error HTTP 503").
+		Where("id = ?", *row.TaskID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rr = request(http.MethodGet, "/api/v1/commit-batches", nil)
+	decodeJSON(t, rr, &page)
+	const fundingError = "Could not check the funds available for storage."
+	if len(page.Batches) != 3 || page.Batches[1].RequestID != "b" || page.Batches[1].LastError == nil || *page.Batches[1].LastError != fundingError {
+		t.Fatalf("funding error on batch list = %s", rr.Body.String())
+	}
+	rr = request(http.MethodGet, "/api/v1/commit-batches/b", nil)
+	var pending commitBatchResponse
+	decodeJSON(t, rr, &pending)
+	if pending.LastError == nil || *pending.LastError != fundingError || pending.Task == nil || pending.Task.LastError == nil || *pending.Task.LastError != fundingError || !pending.CanSeal {
+		t.Fatalf("funding error on batch detail = %s", rr.Body.String())
+	}
+	// Qualification and HTTP conflict come from the same stopped task state.
+	if _, err := f.db.NewUpdate().Model((*model.Task)(nil)).Set("status = ?", model.TaskStatusFailed).Set("finished_at = ?", time.Now()).Set("failure_reason = ?", "attempts_exhausted").Where("id = ?", *row.TaskID).Exec(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	f.repos.Contents = &commitAttentionTaskRepo{StorageContentRepository: f.repos.Contents, records: []storagecommit.AttentionRecord{{
@@ -169,6 +186,9 @@ func TestAPICommitBatchesPagingAndSealIntent(t *testing.T) {
 	decodeJSON(t, rr, &stopped)
 	if stopped.CanSeal || stopped.Task == nil || !stopped.Task.Retryable {
 		t.Fatalf("stopped = %#v", stopped)
+	}
+	if stopped.LastError == nil || *stopped.LastError != "Could not complete the batch after repeated attempts." || stopped.Task.LastError == nil || *stopped.Task.LastError != *stopped.LastError {
+		t.Fatalf("exhausted batch = %s", rr.Body.String())
 	}
 	if stopped.Task.StorageConfirmation == nil || stopped.Task.StorageConfirmation.ProviderIdentity == nil || stopped.Task.StorageConfirmation.ProviderIdentity.Name != "North" || stopped.Task.ProviderIdentity != nil {
 		t.Fatalf("stopped task provider = %#v", stopped.Task)

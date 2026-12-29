@@ -100,6 +100,30 @@ func TestRemovalPreflightReserveAndLockupBoundaries(t *testing.T) {
 	}
 }
 
+func TestRemovalPreflightRequiresCompleteReserveState(t *testing.T) {
+	dataSets, payer, identity := newRemovalPreflightStubs()
+	reader := NewRemovalChainReader(dataSets, payer, identity, removalEpochStub{})
+	id := dataSets.info.DataSetID
+	dataSets.err = errors.New("data set RPC unavailable")
+	if got, err := reader.Preflight(t.Context(), id); !errors.Is(err, dataSets.err) || got.DataSetMissing || dataSets.priceCalls != 0 {
+		t.Fatalf("failed lookup = %+v, err=%v, price reads=%d", got, err, dataSets.priceCalls)
+	}
+
+	dataSets.err = nil
+	dataSets.info.LifecycleReserveBalance.SetInt64(32)
+	dataSets.info.PendingOneTimePayments = nil
+	if got, err := reader.Preflight(t.Context(), id); err == nil || got.DataSetMissing || payer.calls != 0 {
+		t.Fatalf("unknown pending fees = %+v, err=%v, payment reads=%d", got, err, payer.calls)
+	}
+
+	dataSets.info.PendingOneTimePayments = big.NewInt(1)
+	payer.rail.LockupFixed.SetInt64(32)
+	got, err := reader.Preflight(t.Context(), id)
+	if err != nil || got.ReserveTopUp == nil || got.ReserveTopUp.Int64() != 476 {
+		t.Fatalf("reserve one below threshold = %+v, err=%v, want top-up of 500 + 1 + 7 - 32", got, err)
+	}
+}
+
 func TestRemovalPreflightSkipsUnnecessaryPaymentReads(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

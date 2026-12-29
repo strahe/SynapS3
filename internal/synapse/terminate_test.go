@@ -11,88 +11,60 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/strahe/synapse-go/pdp"
+	"github.com/strahe/synapse-go/signer"
+	"github.com/strahe/synapse-go/spregistry"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
 	"github.com/strahe/synapse-go/warmstorage"
 )
 
-type terminatorCall struct {
-	opts *storage.TerminateServiceOptions
-}
-
-// stubStorageServiceTerminator answers submission i from results[i] and
-// errors[i]: a wait-stage TerminateServiceError and every result come from the
-// wait, and any other error fails the submission. waits, when set, answers
-// successive wait calls instead, repeating its last entry.
 type stubStorageServiceTerminator struct {
-	calls         []terminatorCall
-	results       []*storage.TerminateServiceResult
-	errors        []error
+	calls         []*storage.TerminateServiceOptions
 	submittedHash common.Hash
-	waits         []func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error)
-	waitCalls     []storage.TerminateServiceWaitOptions
+	submitErr     error
+	waitCalls     int
+	waitResult    *storage.TerminateServiceResult
+	waitErr       error
 }
 
 func (s *stubStorageServiceTerminator) SubmitTerminateService(
 	_ context.Context,
-	_ sdktypes.BigInt,
+	id sdktypes.BigInt,
 	opts *storage.TerminateServiceOptions,
 ) (*storage.TerminateServiceSubmission, error) {
-	s.calls = append(s.calls, terminatorCall{opts: opts})
-	sub := &storage.TerminateServiceSubmission{Direct: opts.SkipProvider, Accepted: true}
+	s.calls = append(s.calls, opts)
+	if s.submitErr != nil {
+		return nil, s.submitErr
+	}
+	sub := &storage.TerminateServiceSubmission{DataSetID: id, Direct: opts.SkipProvider, Accepted: true}
+	if !sub.Direct {
+		sub.ProviderID = testTerminationTarget().ProviderID
+	}
 	if s.submittedHash != (common.Hash{}) {
 		sub.TransactionID = s.submittedHash.Hex()
-		if opts.OnSubmitted != nil {
-			opts.OnSubmitted(*sub)
-		}
 	}
-	if err := s.callError(); err != nil && !waitStageFailure(err) {
-		return nil, err
+	if opts.OnSubmitted != nil {
+		opts.OnSubmitted(*sub)
 	}
 	return sub, nil
 }
 
 func (s *stubStorageServiceTerminator) WaitForTerminateService(
-	ctx context.Context,
-	sub storage.TerminateServiceSubmission,
-	opts *storage.TerminateServiceWaitOptions,
+	_ context.Context,
+	_ storage.TerminateServiceSubmission,
+	_ *storage.TerminateServiceWaitOptions,
 ) (*storage.TerminateServiceResult, error) {
-	s.waitCalls = append(s.waitCalls, *opts)
-	if len(s.waits) > 0 {
-		return s.waits[min(len(s.waitCalls), len(s.waits))-1](ctx, sub)
-	}
-	var result *storage.TerminateServiceResult
-	if index := len(s.calls) - 1; index < len(s.results) {
-		result = s.results[index]
-	}
-	return result, s.callError()
+	s.waitCalls++
+	return s.waitResult, s.waitErr
 }
 
-func (s *stubStorageServiceTerminator) callError() error {
-	if index := len(s.calls) - 1; index < len(s.errors) {
-		return s.errors[index]
-	}
-	return nil
-}
-
-func waitStageFailure(err error) bool {
-	failure, ok := errors.AsType[*storage.TerminateServiceError](err)
-	return ok && failure.Stage == storage.TerminateServiceStageWait
-}
-
-// terminationFailure builds the error shape the SDK returns from TerminateService.
-func terminationFailure(stage storage.TerminateServiceStage, hash common.Hash, cause error) error {
-	failure := &storage.TerminateServiceError{Stage: stage, Cause: cause}
-	if hash != (common.Hash{}) {
-		failure.Submission = &storage.TerminateServiceSubmission{Accepted: true, TransactionID: hash.Hex()}
-	}
-	return fmt.Errorf("storage.Service.TerminateService: %w", failure)
+func terminationFailure(stage storage.TerminateServiceStage, cause error) error {
+	return &storage.TerminateServiceError{Stage: stage, Cause: cause}
 }
 
 // stubDataSetStateReader reports successive PDP end epochs, repeating the last.
@@ -115,81 +87,68 @@ func (s *stubDataSetStateReader) GetDataSet(context.Context, sdktypes.BigInt) (*
 	if len(s.endEpochs) > 0 {
 		epoch = s.endEpochs[min(s.reads, len(s.endEpochs))-1]
 	}
-	return &warmstorage.DataSetInfo{PDPEndEpoch: sdktypes.Epoch(epoch), Payer: s.payer}, nil
+	payer := s.payer
+	if payer == (common.Address{}) {
+		payer = common.HexToAddress("0x1001")
+	}
+	target := testTerminationTarget()
+	return &warmstorage.DataSetInfo{
+		DataSetID: target.DataSetID, ProviderID: target.ProviderID, ClientDataSetID: target.ClientDataSetID,
+		PDPEndEpoch: sdktypes.Epoch(epoch), Payer: payer,
+	}, nil
 }
 
 func runningService() *stubDataSetStateReader { return &stubDataSetStateReader{} }
 
-// relaySubmitFailure builds the SDK's failed relay submission, whose handle
-// can resume the request.
-func relaySubmitFailure(cause error) error {
-	return fmt.Errorf("storage.Service.SubmitTerminateService: %w", &storage.TerminateServiceError{
-		Stage: storage.TerminateServiceStageSubmit, Submission: &storage.TerminateServiceSubmission{ProviderID: sdktypes.NewBigInt(7)}, Cause: cause,
-	})
+func testTerminationTarget() TerminationTarget {
+	return TerminationTarget{DataSetID: sdktypes.NewBigInt(42), ProviderID: sdktypes.NewBigInt(101), ClientDataSetID: sdktypes.NewBigInt(303)}
 }
 
-// The payer wallet follows a failed relay only when the relay cannot also land:
-// its request never reached the provider, or the provider holds none. Any other
-// relay outcome is left to observation.
-func TestStorageServiceAdapterTerminationFallsBackOnlyWhenTheRelayHoldsNoRequest(t *testing.T) {
-	type wait = func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error)
-	absent := terminationFailure(storage.TerminateServiceStageWait, common.Hash{}, &pdp.WaitForTerminateServiceNotFoundError{})
-	unsettled := relaySubmitFailure(errors.New("provider returned 502"))
-	ended := func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-		hash := common.HexToHash("0x456")
-		return &storage.TerminateServiceResult{TxHash: &hash, ConfirmedTxHash: &hash, EndEpoch: 84}, nil
+func terminationAdapter(terminator storageServiceTerminator, state dataSetStateReader) *StorageServiceAdapter {
+	adapter := &StorageServiceAdapter{terminator: terminator, dataSets: state, identity: storage.ContextIdentity{Payer: common.HexToAddress("0x1001")}}
+	adapter.submitRelay = func(ctx context.Context, target TerminationTarget, opts *storage.TerminateServiceOptions) (*storage.TerminateServiceSubmission, error) {
+		return terminator.SubmitTerminateService(ctx, target.DataSetID, opts)
 	}
+	adapter.ConfigureTerminationChain(&terminationChainStub{}, newMockWalletPayments(), common.HexToAddress("0x4004"))
+	return adapter
+}
+
+func TestStorageServiceAdapterDefersRelayObservationToTheTask(t *testing.T) {
+	target := testTerminationTarget()
 	for _, tc := range []struct {
-		name       string
-		errs       []error
-		waits      []wait
-		wantDirect bool
+		name  string
+		cause error
 	}{
-		{name: "relay never connected", errs: []error{relaySubmitFailure(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")})}, waits: []wait{ended}, wantDirect: true},
-		{name: "provider holds no request", errs: []error{absent}, waits: []wait{func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-			return nil, absent
-		}, ended}, wantDirect: true},
-		{name: "resumed request is absent", errs: []error{unsettled}, waits: []wait{func(_ context.Context, sub storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-			if sub.Direct || !sub.ProviderID.Equal(sdktypes.NewBigInt(7)) {
-				return nil, fmt.Errorf("resumed %#v instead of the relayed handle", sub)
-			}
-			return nil, absent
-		}, ended}, wantDirect: true},
-		{name: "resumed request is unresolved", errs: []error{unsettled}, waits: []wait{func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-			return nil, terminationFailure(storage.TerminateServiceStageWait, common.Hash{}, errors.New("provider status unavailable"))
-		}}},
-		{name: "accepted without a hash in time", errs: []error{terminationFailure(storage.TerminateServiceStageWait, common.Hash{}, context.DeadlineExceeded)}},
-		{name: "provider sub-timeout", errs: []error{context.DeadlineExceeded}},
-		{name: "unknown relay failure", errs: []error{errors.New("provider relay failed")}},
+		{"accepted without a hash", nil},
+		{"last dial failed", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}},
+		{"provider error", &pdp.HTTPError{StatusCode: http.StatusServiceUnavailable}},
+		{"provider timeout", context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stub := &stubStorageServiceTerminator{errors: tc.errs, waits: tc.waits}
-			state := runningService()
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: state}
-			got, err := adapter.TerminateService(t.Context(), sdktypes.NewBigInt(42), TerminationHooks{})
-			if stub.calls[0].opts.SkipProvider || stub.calls[0].opts.ProviderWaitTimeout != providerTerminationWaitTimeout {
-				t.Fatalf("first request = %#v, want a relay bounded by %s", stub.calls[0].opts, providerTerminationWaitTimeout)
-			}
-			if !tc.wantDirect {
-				if len(stub.calls) != 1 || !errors.Is(err, ErrTerminationTransactionNotSent) || errors.Is(err, ErrTerminationNotSent) {
-					t.Fatalf("requests=%d err=%v, want the unresolved relay left to observation", len(stub.calls), err)
+			stub := &stubStorageServiceTerminator{}
+			if tc.cause != nil {
+				stub.submitErr = &storage.TerminateServiceError{
+					Stage: storage.TerminateServiceStageSubmit, Cause: tc.cause,
+					Submission: &storage.TerminateServiceSubmission{ProviderID: target.ProviderID, DataSetID: target.DataSetID},
 				}
-				return
 			}
-			if err != nil || len(stub.calls) != 2 || !stub.calls[1].opts.SkipProvider || got == nil || got.EndEpoch == nil || *got.EndEpoch != 84 {
-				t.Fatalf("requests=%d result=%#v err=%v, want a direct termination after the relay", len(stub.calls), got, err)
+			adapter := terminationAdapter(stub, runningService())
+			got, err := adapter.TerminateService(t.Context(), target, TerminationHooks{})
+			if len(stub.calls) != 1 || stub.calls[0].SkipProvider || stub.calls[0].ProviderWaitTimeout != providerTerminationSubmitTimeout || stub.waitCalls != 0 {
+				t.Fatalf("calls=%v waits=%d, want only a bounded relay submission", stub.calls, stub.waitCalls)
 			}
-			if state.reads != 2 {
-				t.Fatalf("service state reads = %d, want only the initial and fallback prechecks", state.reads)
+			if got == nil || got.TxHash != "" || got.EndEpoch != nil || !errors.Is(err, tc.cause) ||
+				errors.Is(err, ErrTerminationTransactionNotSent) != (tc.cause != nil) || errors.Is(err, ErrTerminationNotSent) {
+				t.Fatalf("result=%+v err=%v, want unresolved relay", got, err)
 			}
 		})
 	}
 }
 
 func TestStorageServiceAdapterTerminationDoesNotDuplicatePendingRelay(t *testing.T) {
-	stub := &stubStorageServiceTerminator{errors: []error{&pdp.TerminateServicePendingError{Message: "queued"}}}
-	adapter := &StorageServiceAdapter{terminator: stub, dataSets: runningService()}
-	_, err := adapter.TerminateService(context.Background(), sdktypes.NewBigInt(42), TerminationHooks{})
+	stub := &stubStorageServiceTerminator{submitErr: &pdp.TerminateServicePendingError{Message: "queued"}}
+	adapter := terminationAdapter(stub, runningService())
+	_, err := adapter.TerminateService(context.Background(), testTerminationTarget(), TerminationHooks{})
 	if !IsProviderUnavailable(err) {
 		t.Fatalf("error = %T %v, want dependency wait", err, err)
 	}
@@ -201,9 +160,9 @@ func TestStorageServiceAdapterTerminationDoesNotDuplicatePendingRelay(t *testing
 func TestStorageServiceAdapterTerminationHonorsCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stub := &stubStorageServiceTerminator{errors: []error{context.Canceled}}
-	adapter := &StorageServiceAdapter{terminator: stub, dataSets: runningService()}
-	_, err := adapter.TerminateService(ctx, sdktypes.NewBigInt(42), TerminationHooks{})
+	stub := &stubStorageServiceTerminator{submitErr: context.Canceled}
+	adapter := terminationAdapter(stub, runningService())
+	_, err := adapter.TerminateService(ctx, testTerminationTarget(), TerminationHooks{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context cancellation", err)
 	}
@@ -212,26 +171,14 @@ func TestStorageServiceAdapterTerminationHonorsCallerCancellation(t *testing.T) 
 	}
 }
 
-func TestStorageServiceAdapterTerminationPreservesDirectFailure(t *testing.T) {
-	directErr := errors.New("rpc unavailable")
-	stub := &stubStorageServiceTerminator{
-		errors: []error{relaySubmitFailure(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("provider unavailable")}), directErr},
-	}
-	adapter := &StorageServiceAdapter{terminator: stub, dataSets: runningService()}
-	_, err := adapter.TerminateService(context.Background(), sdktypes.NewBigInt(42), TerminationHooks{})
-	if !errors.Is(err, directErr) || !strings.Contains(err.Error(), "provider unavailable") {
-		t.Fatalf("error = %v, want both provider and direct evidence", err)
-	}
-}
-
 // Payment debt needs the operator. Falling back to the direct path would hide
 // it behind whatever that path reports.
 func TestStorageServiceAdapterTerminationReportsPaymentDebtWithoutFallback(t *testing.T) {
-	stub := &stubStorageServiceTerminator{errors: []error{
-		terminationFailure(storage.TerminateServiceStagePrepare, common.Hash{}, &storage.TerminateServiceDebtError{Shortfall: big.NewInt(1)}),
-	}}
-	adapter := &StorageServiceAdapter{terminator: stub, dataSets: runningService()}
-	_, err := adapter.TerminateService(context.Background(), sdktypes.NewBigInt(42), TerminationHooks{})
+	stub := &stubStorageServiceTerminator{
+		submitErr: terminationFailure(storage.TerminateServiceStagePrepare, &storage.TerminateServiceDebtError{Shortfall: big.NewInt(1)}),
+	}
+	adapter := terminationAdapter(stub, runningService())
+	_, err := adapter.TerminateService(context.Background(), testTerminationTarget(), TerminationHooks{})
 	if !IsTerminationBlocked(err) {
 		t.Fatalf("error = %T %v, want a blocked termination", err, err)
 	}
@@ -245,18 +192,16 @@ func TestStorageServiceAdapterTerminationReportsPaymentDebtWithoutFallback(t *te
 func TestStorageServiceAdapterTerminationReportsWhatWasNotSent(t *testing.T) {
 	ours := common.HexToAddress("0x00000000000000000000000000000000000000a1")
 	prepare := func(cause error) error {
-		return terminationFailure(storage.TerminateServiceStagePrepare, common.Hash{}, cause)
+		return terminationFailure(storage.TerminateServiceStagePrepare, cause)
 	}
 	submit := func(cause error) error {
-		return terminationFailure(storage.TerminateServiceStageSubmit, common.Hash{}, cause)
+		return terminationFailure(storage.TerminateServiceStageSubmit, cause)
 	}
-	absent := terminationFailure(storage.TerminateServiceStageWait, common.Hash{}, &pdp.WaitForTerminateServiceNotFoundError{})
-	unreachable := relaySubmitFailure(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")})
 	rpcErr, hookErr := errors.New("rpc unavailable"), errors.New("checkpoint unavailable")
 	for _, tc := range []struct {
 		name          string
 		chain         *stubDataSetStateReader
-		errs          []error
+		submitErr     error
 		direct        bool
 		cancel        bool
 		hookErr       error
@@ -268,17 +213,14 @@ func TestStorageServiceAdapterTerminationReportsWhatWasNotSent(t *testing.T) {
 	}{
 		{name: "chain unreadable before sending", chain: &stubDataSetStateReader{err: rpcErr}, wantNotSent: true, wantIs: rpcErr},
 		{name: "paid by another wallet", chain: &stubDataSetStateReader{payer: common.HexToAddress("0xc3")}, wantNotSent: true, wantIs: ErrServicePaidByAnother},
-		{name: "payment debt", errs: []error{prepare(&storage.TerminateServiceDebtError{Shortfall: big.NewInt(1)})}, wantCalls: 1, wantNotSent: true},
-		{name: "cancelled before relay", cancel: true, errs: []error{prepare(context.Canceled)}, wantCalls: 1, wantNotSent: true, wantIs: context.Canceled},
-		{name: "relay unknown and chain unreadable", chain: &stubDataSetStateReader{payer: ours, err: rpcErr, errFrom: 1}, errs: []error{submit(errors.New("relay reset"))}, wantCalls: 1, wantTxNotSent: true, wantIs: rpcErr},
-		{name: "relay and direct prepared", errs: []error{prepare(errors.New("no provider")), prepare(errors.New("gas estimate failed"))}, wantCalls: 2, wantHook: true, wantNotSent: true},
-		{name: "relay unknown", errs: []error{submit(errors.New("relay reset"))}, wantCalls: 1, wantTxNotSent: true},
-		{name: "relay unreachable and direct prepared", errs: []error{unreachable, prepare(errors.New("gas estimate failed"))}, wantCalls: 2, wantHook: true, wantNotSent: true},
-		{name: "relay absent and direct prepared", errs: []error{absent, prepare(errors.New("gas estimate failed"))}, wantCalls: 2, wantHook: true, wantTxNotSent: true},
-		{name: "direct broadcast unknown", errs: []error{absent, submit(errors.New("broadcast reset"))}, wantCalls: 2, wantHook: true},
-		{name: "direct hook refuses", errs: []error{absent}, hookErr: hookErr, wantCalls: 1, wantHook: true, wantTxNotSent: true, wantIs: hookErr},
-		{name: "direct only prepared", direct: true, errs: []error{prepare(errors.New("gas estimate failed"))}, wantCalls: 1, wantHook: true, wantNotSent: true},
-		{name: "direct only unknown", direct: true, errs: []error{submit(errors.New("broadcast reset"))}, wantCalls: 1, wantHook: true},
+		{name: "payment debt", submitErr: prepare(&storage.TerminateServiceDebtError{Shortfall: big.NewInt(1)}), wantCalls: 1, wantNotSent: true},
+		{name: "cancelled before relay", cancel: true, submitErr: prepare(context.Canceled), wantCalls: 1, wantNotSent: true, wantIs: context.Canceled},
+		{name: "relay unknown and chain unreadable", chain: &stubDataSetStateReader{payer: ours, err: rpcErr, errFrom: 1}, submitErr: submit(errors.New("relay reset")), wantCalls: 1, wantTxNotSent: true, wantIs: rpcErr},
+		{name: "relay preparation failed", submitErr: prepare(rpcErr), wantCalls: 1, wantNotSent: true, wantIs: rpcErr},
+		{name: "registry changed during preparation", submitErr: prepare(spregistry.ErrNotFound), wantCalls: 1, wantNotSent: true, wantIs: spregistry.ErrNotFound},
+		{name: "relay unknown", submitErr: submit(errors.New("relay reset")), wantCalls: 1, wantTxNotSent: true},
+		{name: "direct only prepared", direct: true, submitErr: prepare(errors.New("gas estimate failed")), wantCalls: 1, wantHook: true, wantNotSent: true},
+		{name: "direct only unknown", direct: true, submitErr: submit(errors.New("broadcast reset")), wantCalls: 1, wantHook: true},
 		{name: "direct only hook refuses", direct: true, hookErr: hookErr, wantHook: true, wantNotSent: true, wantIs: hookErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,8 +228,9 @@ func TestStorageServiceAdapterTerminationReportsWhatWasNotSent(t *testing.T) {
 			if chain == nil {
 				chain = &stubDataSetStateReader{payer: ours}
 			}
-			stub := &stubStorageServiceTerminator{errors: tc.errs}
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: chain, identity: storage.ContextIdentity{Payer: ours}}
+			stub := &stubStorageServiceTerminator{submitErr: tc.submitErr}
+			adapter := terminationAdapter(stub, chain)
+			adapter.identity.Payer = ours
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.cancel {
@@ -298,12 +241,12 @@ func TestStorageServiceAdapterTerminationReportsWhatWasNotSent(t *testing.T) {
 			if tc.direct {
 				terminate = adapter.TerminateServiceDirect
 			}
-			_, err := terminate(ctx, sdktypes.NewBigInt(42), TerminationHooks{BeforeDirect: func() error {
+			_, err := terminate(ctx, testTerminationTarget(), TerminationHooks{BeforeDirect: func() error {
 				hooks++
 				sendsBeforeHook = len(stub.calls)
 				return tc.hookErr
 			}})
-			if err == nil || len(stub.calls) != tc.wantCalls || errors.Is(err, ErrTerminationNotSent) != tc.wantNotSent ||
+			if err == nil || len(stub.calls) != tc.wantCalls || errors.Is(err, ErrTerminationRelayUnavailable) || errors.Is(err, ErrTerminationNotSent) != tc.wantNotSent ||
 				errors.Is(err, ErrTerminationTransactionNotSent) != tc.wantTxNotSent || (tc.wantIs != nil && !errors.Is(err, tc.wantIs)) {
 				t.Fatalf("err=%v calls=%d; want calls=%d notSent=%t txNotSent=%t", err, len(stub.calls), tc.wantCalls, tc.wantNotSent, tc.wantTxNotSent)
 			}
@@ -314,16 +257,12 @@ func TestStorageServiceAdapterTerminationReportsWhatWasNotSent(t *testing.T) {
 				!strings.Contains(err.Error(), "the provider may still terminate the data set")) {
 				t.Fatalf("diagnostic does not distinguish the wallet from the unresolved provider request: %v", err)
 			}
-			wantSendsBeforeHook := 1
-			if tc.direct {
-				wantSendsBeforeHook = 0
+			if (hooks == 1) != tc.wantHook || hooks > 1 || (tc.wantHook && sendsBeforeHook != 0) {
+				t.Fatalf("BeforeDirect calls=%d after %d requests, want called=%t before submission", hooks, sendsBeforeHook, tc.wantHook)
 			}
-			if (hooks == 1) != tc.wantHook || hooks > 1 || (tc.wantHook && sendsBeforeHook != wantSendsBeforeHook) {
-				t.Fatalf("BeforeDirect calls=%d after %d requests, want called=%t after %d", hooks, sendsBeforeHook, tc.wantHook, wantSendsBeforeHook)
-			}
-			for i, call := range stub.calls {
-				if call.opts.SkipProvider != (tc.direct || i > 0) {
-					t.Fatalf("request %d SkipProvider = %t", i, call.opts.SkipProvider)
+			for _, call := range stub.calls {
+				if call.SkipProvider != tc.direct {
+					t.Fatalf("SkipProvider = %t, want %t", call.SkipProvider, tc.direct)
 				}
 			}
 		})
@@ -336,23 +275,26 @@ func TestStorageServiceAdapterTerminationReadsTheChainBeforeSending(t *testing.T
 	tests := []struct {
 		name      string
 		endEpochs []int64
-		errs      []error
+		submitErr error
 		wantEpoch int64
+		direct    bool
 		wantCalls int
 	}{
 		{name: "already terminated", endEpochs: []int64{77}, wantEpoch: 77},
-		{name: "relay landed despite its error", endEpochs: []int64{0, 77}, errs: []error{errors.New("provider relay failed")}, wantEpoch: 77, wantCalls: 1},
-		{
-			name: "direct path failed after the service ended", endEpochs: []int64{0, 0, 88},
-			errs: []error{terminationFailure(storage.TerminateServiceStageWait, common.Hash{}, &pdp.WaitForTerminateServiceNotFoundError{}), errors.New("already terminated")}, wantEpoch: 88, wantCalls: 2,
-		},
+		{name: "relay landed despite its error", endEpochs: []int64{0, 77}, submitErr: errors.New("provider relay failed"), wantEpoch: 77, wantCalls: 1},
+		{name: "already terminated before direct", direct: true, endEpochs: []int64{88}, wantEpoch: 88},
+		{name: "direct landed despite its error", direct: true, endEpochs: []int64{0, 88}, submitErr: errors.New("already terminated"), wantEpoch: 88, wantCalls: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stub := &stubStorageServiceTerminator{errors: tt.errs}
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: &stubDataSetStateReader{endEpochs: tt.endEpochs}}
-			got, err := adapter.TerminateService(context.Background(), sdktypes.NewBigInt(42), TerminationHooks{})
-			if err != nil || got == nil || (got.EndEpoch == nil || *got.EndEpoch != tt.wantEpoch) {
+			stub := &stubStorageServiceTerminator{submitErr: tt.submitErr}
+			adapter := terminationAdapter(stub, &stubDataSetStateReader{endEpochs: tt.endEpochs})
+			terminate := adapter.TerminateService
+			if tt.direct {
+				terminate = adapter.TerminateServiceDirect
+			}
+			got, err := terminate(t.Context(), testTerminationTarget(), TerminationHooks{})
+			if err != nil || got == nil || got.AlreadyEnded != (tt.wantCalls == 0) || got.EndEpoch == nil || *got.EndEpoch != tt.wantEpoch {
 				t.Fatalf("result = %#v err=%v, want recorded end epoch %d", got, err, tt.wantEpoch)
 			}
 			if len(stub.calls) != tt.wantCalls {
@@ -364,8 +306,8 @@ func TestStorageServiceAdapterTerminationReadsTheChainBeforeSending(t *testing.T
 
 func TestStorageServiceAdapterTerminationRefusesToSendWhileStateIsUnknown(t *testing.T) {
 	stub := &stubStorageServiceTerminator{}
-	adapter := &StorageServiceAdapter{terminator: stub, dataSets: &stubDataSetStateReader{err: errors.New("rpc unavailable")}}
-	if _, err := adapter.TerminateService(context.Background(), sdktypes.NewBigInt(42), TerminationHooks{}); err == nil {
+	adapter := terminationAdapter(stub, &stubDataSetStateReader{err: errors.New("rpc unavailable")})
+	if _, err := adapter.TerminateService(context.Background(), testTerminationTarget(), TerminationHooks{}); err == nil {
 		t.Fatal("termination succeeded without knowing the service state")
 	}
 	if len(stub.calls) != 0 {
@@ -373,45 +315,51 @@ func TestStorageServiceAdapterTerminationRefusesToSendWhileStateIsUnknown(t *tes
 	}
 }
 
-// A data set ID is only a number, and the record it names may be paid for by
-// another wallet. The direct FWSS path carries no payer check of its own, so
-// the adapter refuses a record it does not pay for rather than ending it.
-func TestStorageServiceAdapterTerminationRefusesADataSetItDoesNotPayFor(t *testing.T) {
-	t.Parallel()
-
-	ours := common.HexToAddress("0x00000000000000000000000000000000000000a1")
-	theirs := common.HexToAddress("0x00000000000000000000000000000000000000c3")
-	tests := []struct {
-		name      string
-		payer     common.Address
-		wantCalls int
+func TestTerminationChecksTheOriginalBindingBeforeAcceptingServiceState(t *testing.T) {
+	target := testTerminationTarget()
+	target.ClientDataSetID = sdktypes.NewBigInt(0)
+	for _, tc := range []struct {
+		name    string
+		change  func(*warmstorage.DataSetInfo)
+		wantErr error
 	}{
-		{name: "someone else's data set", payer: theirs},
-		{name: "our own data set", payer: ours, wantCalls: 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			stub := &stubStorageServiceTerminator{results: []*storage.TerminateServiceResult{{EndEpoch: 84}}}
-			adapter := &StorageServiceAdapter{
-				terminator: stub, dataSets: &stubDataSetStateReader{payer: tt.payer},
-				identity: storage.ContextIdentity{Payer: ours},
+		{"recorded client ID zero", func(*warmstorage.DataSetInfo) {}, nil},
+		{"payer", func(info *warmstorage.DataSetInfo) { info.Payer = common.HexToAddress("0xc3") }, ErrServicePaidByAnother},
+		{"data set ID", func(info *warmstorage.DataSetInfo) { info.DataSetID = sdktypes.NewBigInt(43) }, ErrTerminationTargetMismatch},
+		{"provider ID", func(info *warmstorage.DataSetInfo) { info.ProviderID = sdktypes.NewBigInt(102) }, ErrTerminationTargetMismatch},
+		{"client ID", func(info *warmstorage.DataSetInfo) { info.ClientDataSetID = sdktypes.NewBigInt(1) }, ErrTerminationTargetMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &warmstorage.DataSetInfo{
+				Payer: common.HexToAddress("0x1001"), ProviderID: target.ProviderID,
+				DataSetID: target.DataSetID, ClientDataSetID: target.ClientDataSetID, PDPEndEpoch: 84,
 			}
-			refused := tt.wantCalls == 0
-			err := adapter.VerifyServicePayer(context.Background(), sdktypes.NewBigInt(42))
-			if refused != errors.Is(err, ErrServicePaidByAnother) || (!refused && err != nil) {
-				t.Fatalf("VerifyServicePayer err = %v, want refused=%v", err, refused)
+			tc.change(info)
+			stub := &stubStorageServiceTerminator{}
+			adapter := terminationAdapter(stub, &removalStorageStub{info: info})
+			ended, err := adapter.VerifyTerminationTarget(t.Context(), target)
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr != nil && ended != nil) ||
+				(tc.wantErr == nil && (ended == nil || ended.EndEpoch == nil || *ended.EndEpoch != 84)) {
+				t.Fatalf("verification result = %+v, error = %v, want %v", ended, err, tc.wantErr)
 			}
-			_, err = adapter.TerminateService(context.Background(), sdktypes.NewBigInt(42), TerminationHooks{})
-			if refused && (!errors.Is(err, ErrServicePaidByAnother) || !strings.Contains(err.Error(), theirs.Hex())) {
-				t.Fatalf("err = %v, want a refusal naming the paying wallet", err)
+			for _, observe := range []func(context.Context, TerminationTarget, TerminationResult) (*TerminationResult, bool, error){
+				adapter.ObserveTermination, adapter.ObserveTerminationDirect,
+			} {
+				result, pending, err := observe(t.Context(), target, TerminationResult{})
+				if pending || !errors.Is(err, tc.wantErr) || (result != nil) != (tc.wantErr == nil) {
+					t.Fatalf("observation = %+v, pending=%t, error=%v", result, pending, err)
+				}
 			}
-			if !refused && err != nil {
-				t.Fatalf("terminating our own data set: %v", err)
+			if tc.wantErr != nil {
+				info.PDPEndEpoch = 0
 			}
-			if len(stub.calls) != tt.wantCalls {
-				t.Fatalf("termination requests = %d, want %d", len(stub.calls), tt.wantCalls)
+			for _, terminate := range []func(context.Context, TerminationTarget, TerminationHooks) (*TerminationResult, error){
+				adapter.TerminateService, adapter.TerminateServiceDirect,
+			} {
+				result, err := terminate(t.Context(), target, TerminationHooks{})
+				if !errors.Is(err, tc.wantErr) || errors.Is(err, ErrTerminationNotSent) != (tc.wantErr != nil) || len(stub.calls) != 0 {
+					t.Fatalf("termination = %+v, requests=%d, error=%v", result, len(stub.calls), err)
+				}
 			}
 		})
 	}
@@ -419,6 +367,13 @@ func TestStorageServiceAdapterTerminationRefusesADataSetItDoesNotPayFor(t *testi
 
 type terminationContextResolver struct {
 	target *storage.DataSetContext
+}
+
+func (r terminationContextResolver) ResolveProvider(_ context.Context, id sdktypes.BigInt) (storage.Provider, error) {
+	if !id.Equal(r.target.ProviderID()) {
+		return storage.Provider{}, errors.New("unexpected provider ID")
+	}
+	return storage.Provider{ID: id, ServiceURL: r.target.ServiceURL()}, nil
 }
 
 func (r terminationContextResolver) ResolveProviderContext(context.Context, sdktypes.BigInt, storage.NewProviderContextOptions) (*storage.ProviderContext, error) {
@@ -433,27 +388,42 @@ type terminationStatusTransport func(*http.Request) (*http.Response, error)
 
 func (f terminationStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func terminationObserver(t *testing.T, transport terminationStatusTransport, chain *stubDataSetStateReader) *StorageServiceAdapter {
+func terminationObserver(t *testing.T, transport terminationStatusTransport, chain dataSetStateReader) *StorageServiceAdapter {
 	t.Helper()
 	payer := common.HexToAddress("0x1001")
 	recordKeeper := common.HexToAddress("0x2002")
 	chainID := sdktypes.ChainID(314159)
-	ref, err := storage.NewDataSetRef(sdktypes.NewBigInt(101), sdktypes.NewBigInt(42), sdktypes.NewBigInt(303))
+	binding := testTerminationTarget()
+	ref, err := storage.NewDataSetRef(binding.ProviderID, binding.DataSetID, binding.ClientDataSetID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	provider := storage.Provider{ID: ref.ProviderID(), ServiceURL: "https://provider.example"}
+	reader := testDataSetReader(ref, payer)
 	target, err := storage.NewDataSetContext(provider, testPDPClient(t, provider.ServiceURL), nil, ref,
-		storage.WithFWSSDataSetReader(testDataSetReader(ref, payer)),
+		storage.WithFWSSDataSetReader(reader),
 		storage.WithPayer(payer), storage.WithChainID(chainID), storage.WithRecordKeeper(recordKeeper))
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := storage.New(storage.Options{ContextResolver: terminationContextResolver{target: target}, PayerAddress: payer, ChainID: chainID, RecordKeeper: recordKeeper})
+	sg, err := signer.NewSecp256k1SignerFromBytes(common.LeftPadBytes([]byte{1}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &StorageServiceAdapter{service: service, dataSets: chain, identity: storage.ContextIdentity{Payer: payer}, providerHTTP: &http.Client{Transport: transport}}
+	resolver := terminationContextResolver{target: target}
+	client := &http.Client{Transport: transport}
+	service, err := storage.New(storage.Options{
+		Signer: sg, ChainID: chainID, PayerAddress: payer, RecordKeeper: recordKeeper,
+		FWSSDataSetReader: reader, ContextResolver: resolver, ProviderResolver: resolver, PaymentStateReader: newMockWalletPayments(),
+		PaymentToken: common.HexToAddress("0x4004"), EpochReader: stubBlockNumberSource{height: 42}, HTTPClient: client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &StorageServiceAdapter{service: service, terminator: service, dataSets: chain, identity: storage.ContextIdentity{Payer: payer, ChainID: chainID, RecordKeeper: recordKeeper}, providerHTTP: client}
+	adapter.ConfigureTerminationChain(&terminationChainStub{}, newMockWalletPayments(), common.HexToAddress("0x4004"))
+	adapter.ConfigureTerminationRelay(sg, reader)
+	return adapter
 }
 
 func TestTerminationObservationSeparatesProviderOutagesFromBackpressure(t *testing.T) {
@@ -464,15 +434,15 @@ func TestTerminationObservationSeparatesProviderOutagesFromBackpressure(t *testi
 		body         string
 		transportErr error
 		cancel       bool
-		wantFallback bool
+		wantOutage   bool
 		wantError    bool
 		wantPending  bool
 		wantAbsent   bool
 	}{
-		{name: "provider server error", status: 500, wantFallback: true, wantError: true},
-		{name: "provider unavailable", status: 503, wantFallback: true, wantError: true},
-		{name: "provider timeout", transportErr: context.DeadlineExceeded, wantFallback: true, wantError: true},
-		{name: "provider network failure", transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, wantFallback: true, wantError: true},
+		{name: "provider server error", status: 500, wantOutage: true, wantError: true},
+		{name: "provider unavailable", status: 503, wantOutage: true, wantError: true},
+		{name: "provider timeout", transportErr: context.DeadlineExceeded, wantOutage: true, wantError: true},
+		{name: "provider network failure", transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, wantOutage: true, wantError: true},
 		{name: "rate limited", status: 429, wantError: true},
 		{name: "unauthorized", status: 401, wantError: true},
 		{name: "invalid response", status: 200, body: `{"terminationTxHash":"invalid"}`, wantError: true},
@@ -496,10 +466,10 @@ func TestTerminationObservationSeparatesProviderOutagesFromBackpressure(t *testi
 			if tt.cancel {
 				cancel()
 			}
-			ended, pending, err := adapter.ObserveTermination(ctx, sdktypes.NewBigInt(42), TerminationResult{})
-			if ended != nil || pending != tt.wantPending || (err != nil) != tt.wantError || errors.Is(err, ErrTerminationObservationUnavailable) != tt.wantFallback ||
-				errors.Is(err, ErrTerminationRequestAbsent) != tt.wantAbsent {
-				t.Fatalf("observation = %#v, pending=%t, err=%v; want pending=%t, error=%t, fallback=%t, absent=%t", ended, pending, err, tt.wantPending, tt.wantError, tt.wantFallback, tt.wantAbsent)
+			ended, pending, err := adapter.ObserveTermination(ctx, testTerminationTarget(), TerminationResult{})
+			if ended != nil || pending != tt.wantPending || (err != nil) != tt.wantError || errors.Is(err, ErrTerminationObservationUnavailable) != tt.wantOutage ||
+				errors.Is(err, ErrTerminationRequestAbsent) != tt.wantAbsent || errors.Is(err, ErrTerminationRelayUnavailable) {
+				t.Fatalf("observation = %#v, pending=%t, err=%v; want pending=%t, error=%t, outage=%t, absent=%t", ended, pending, err, tt.wantPending, tt.wantError, tt.wantOutage, tt.wantAbsent)
 			}
 		})
 	}
@@ -523,8 +493,8 @@ func TestTerminationObservationKeepsChainAndPayerFailuresOutOfFallback(t *testin
 				t.Fatal("provider read must follow a live payer-checked chain record")
 				return nil, errors.New("unexpected provider read")
 			}, tt.chain)
-			ended, pending, err := adapter.ObserveTermination(t.Context(), sdktypes.NewBigInt(42), TerminationResult{})
-			if pending || (ended != nil) != tt.wantEnded || (err != nil) != tt.wantError || errors.Is(err, ErrTerminationObservationUnavailable) {
+			ended, pending, err := adapter.ObserveTermination(t.Context(), testTerminationTarget(), TerminationResult{})
+			if pending || (ended != nil) != tt.wantEnded || (err != nil) != tt.wantError || errors.Is(err, ErrTerminationObservationUnavailable) || errors.Is(err, ErrTerminationRelayUnavailable) {
 				t.Fatalf("observation = %#v, pending=%t, err=%v", ended, pending, err)
 			}
 		})
@@ -633,105 +603,93 @@ func TestChainEpochReaderRefusesToGuess(t *testing.T) {
 }
 
 func TestStorageServiceAdapterTerminationRetainsSubmittedEvidence(t *testing.T) {
+	target := testTerminationTarget()
 	original, confirmed := common.HexToHash("0x123"), common.HexToHash("0x456")
 	writeErr := errors.New("could not record submitted transaction")
 	for _, tc := range []struct {
-		name                   string
-		callbackErr, remoteErr error
-		confirmed              bool
-		direct                 bool
+		name             string
+		direct           bool
+		failedSubmission bool
+		callbackErr      error
+		waitErr          error
+		wantErr          error
+		wantConfirmed    bool
 	}{
-		{name: "relay wait timeout", remoteErr: terminationFailure(storage.TerminateServiceStageWait, original, context.DeadlineExceeded)},
-		{name: "replacement confirmed", confirmed: true},
-		{name: "direct receipt timeout", direct: true, remoteErr: terminationFailure(storage.TerminateServiceStageWait, original, context.DeadlineExceeded)},
-		{name: "direct persistence failure", direct: true, callbackErr: writeErr, remoteErr: context.Canceled},
-		{name: "direct confirmed", direct: true, confirmed: true},
+		{name: "relay callback"},
+		{name: "relay error carries a hash", failedSubmission: true, wantErr: context.DeadlineExceeded},
+		{name: "relay persistence failure", callbackErr: writeErr, wantErr: writeErr},
+		{name: "direct receipt timeout", direct: true, waitErr: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+		{name: "direct persistence failure", direct: true, callbackErr: writeErr, wantErr: writeErr},
+		{name: "direct confirmed", direct: true, wantConfirmed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stub := &stubStorageServiceTerminator{errors: []error{tc.remoteErr}}
-			// A relay reports its transaction only in the wait's result or error,
-			// and that hash is recorded as soon as the wait returns.
-			if tc.direct {
-				stub.submittedHash = original
+			stub := &stubStorageServiceTerminator{submittedHash: original}
+			if tc.failedSubmission {
+				stub.submitErr = &storage.TerminateServiceError{
+					Stage: storage.TerminateServiceStageSubmit, Cause: context.DeadlineExceeded,
+					Submission: &storage.TerminateServiceSubmission{DataSetID: target.DataSetID, ProviderID: target.ProviderID, TransactionID: original.Hex()},
+				}
 			}
-			if tc.confirmed {
-				stub.results = []*storage.TerminateServiceResult{{TxHash: &original, ConfirmedTxHash: &confirmed, EndEpoch: 84}}
+			if tc.waitErr != nil {
+				stub.waitErr = &storage.TerminateServiceError{
+					Stage: storage.TerminateServiceStageWait, Cause: tc.waitErr,
+					Submission: &storage.TerminateServiceSubmission{DataSetID: target.DataSetID, Direct: true, TransactionID: original.Hex()},
+				}
 			}
-			state := &stubDataSetStateReader{endEpochs: []int64{0, 84}}
-			if tc.direct {
-				state = &stubDataSetStateReader{err: errors.New("unexpected service state read"), errFrom: 1}
+			if tc.wantConfirmed {
+				stub.waitResult = &storage.TerminateServiceResult{DataSetID: target.DataSetID, TxHash: &original, ConfirmedTxHash: &confirmed, EndEpoch: 84}
 			}
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: state}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			calls := 0
+			state := &stubDataSetStateReader{err: errors.New("unexpected service state read"), errFrom: 1}
+			adapter := terminationAdapter(stub, state)
 			terminate := adapter.TerminateService
 			if tc.direct {
 				terminate = adapter.TerminateServiceDirect
 			}
-			got, err := terminate(ctx, sdktypes.NewBigInt(42), TerminationHooks{OnSubmitted: func(hash string) error {
+			calls := 0
+			got, err := terminate(t.Context(), target, TerminationHooks{OnSubmitted: func(hash string) error {
 				calls++
-				if hash != original.Hex() {
-					t.Fatalf("submitted hash = %s", hash)
+				if hash != original.Hex() || stub.waitCalls != 0 {
+					t.Fatalf("submitted hash=%s after %d waits", hash, stub.waitCalls)
 				}
 				return tc.callbackErr
 			}})
-			if calls != 1 || len(stub.calls) != 1 || ctx.Err() != nil || got == nil || got.TxHash != original.Hex() {
-				t.Fatalf("result=%#v error=%v callbacks=%d requests=%d", got, err, calls, len(stub.calls))
+			wantWaits := 0
+			if tc.direct && tc.callbackErr == nil {
+				wantWaits = 1
 			}
-			if stub.calls[0].opts.SkipProvider != tc.direct {
-				t.Fatalf("SkipProvider = %t, want %t", stub.calls[0].opts.SkipProvider, tc.direct)
+			if calls != 1 || len(stub.calls) != 1 || stub.calls[0].SkipProvider != tc.direct ||
+				stub.waitCalls != wantWaits || state.reads != 1 ||
+				!errors.Is(err, tc.wantErr) || errors.Is(err, ErrTerminationNotSent) || errors.Is(err, ErrTerminationTransactionNotSent) ||
+				got == nil || got.TxHash != original.Hex() {
+				t.Fatalf("result=%+v err=%v callbacks=%d requests=%d waits=%d", got, err, calls, len(stub.calls), stub.waitCalls)
 			}
-			if tc.confirmed {
-				if err != nil || got.ConfirmedTxHash != confirmed.Hex() || got.EndEpoch == nil || *got.EndEpoch != 84 {
-					t.Fatalf("confirmed evidence=%#v error=%v", got, err)
+			if tc.wantConfirmed {
+				if got.ConfirmedTxHash != confirmed.Hex() || got.EndEpoch == nil || *got.EndEpoch != 84 ||
+					got.ReceiptStatus == nil || *got.ReceiptStatus != ethtypes.ReceiptStatusSuccessful {
+					t.Fatalf("confirmed evidence = %+v", got)
 				}
-				if tc.direct {
-					if got.ReceiptStatus == nil || *got.ReceiptStatus != ethtypes.ReceiptStatusSuccessful || state.reads != 1 {
-						t.Fatalf("direct evidence=%#v reads=%d", got, state.reads)
-					}
-				} else if got.ReceiptStatus != nil {
-					t.Fatalf("provider status inferred a receipt: %#v", got)
-				}
-			} else if err == nil || got.EndEpoch != nil || (tc.callbackErr != nil && !errors.Is(err, writeErr)) {
-				t.Fatalf("pending evidence=%#v error=%v", got, err)
+			} else if got.EndEpoch != nil || got.ReceiptStatus != nil {
+				t.Fatalf("pending evidence = %+v", got)
 			}
 		})
 	}
 }
 
-func TestStorageServiceAdapterTerminationConfirmsRelayOnChain(t *testing.T) {
-	original, confirmed := common.HexToHash("0x123"), common.HexToHash("0x456")
-	rpcErr := errors.New("rpc unavailable after relay success")
+func TestStorageServiceAdapterRejectsConflictingTerminationEvidence(t *testing.T) {
+	target := testTerminationTarget()
+	original, other := common.HexToHash("0x123"), common.HexToHash("0x456")
 	for _, tc := range []struct {
-		name      string
-		chain     *stubDataSetStateReader
-		wantEpoch *int64
-		wantErr   error
+		name   string
+		result storage.TerminateServiceResult
 	}{
-		{name: "provider reports termination while chain is running", chain: runningService()},
-		{name: "chain records a different termination epoch", chain: &stubDataSetStateReader{endEpochs: []int64{0, 91}}, wantEpoch: new(int64(91))},
-		{name: "chain query fails after relay success", chain: &stubDataSetStateReader{err: rpcErr, errFrom: 1}, wantErr: rpcErr},
+		{"different hash", storage.TerminateServiceResult{DataSetID: target.DataSetID, TxHash: &other}},
+		{"different data set", storage.TerminateServiceResult{DataSetID: sdktypes.NewBigInt(43), TxHash: &original}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stub := &stubStorageServiceTerminator{results: []*storage.TerminateServiceResult{{TxHash: &original, ConfirmedTxHash: &confirmed, EndEpoch: 84}}}
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: tc.chain}
-			got, err := adapter.TerminateService(t.Context(), sdktypes.NewBigInt(42), TerminationHooks{})
-			if !errors.Is(err, tc.wantErr) || errors.Is(err, ErrTerminationNotSent) || errors.Is(err, ErrTerminationTransactionNotSent) {
-				t.Fatalf("error=%v, want %v without an unsent marker", err, tc.wantErr)
-			}
-			if got == nil || got.TxHash != original.Hex() || got.ConfirmedTxHash != confirmed.Hex() || got.ReceiptStatus != nil {
-				t.Fatalf("relay evidence=%#v, error=%v", got, err)
-			}
-			if tc.wantEpoch == nil {
-				if got.EndEpoch != nil {
-					t.Fatalf("unconfirmed relay epoch=%d", *got.EndEpoch)
-				}
-			} else if got.EndEpoch == nil || *got.EndEpoch != *tc.wantEpoch {
-				t.Fatalf("termination evidence=%#v, want epoch=%d", got, *tc.wantEpoch)
-			}
-			if len(stub.calls) != 1 || stub.calls[0].opts.SkipProvider || tc.chain.reads != 2 {
-				t.Fatalf("requests=%#v, chain reads=%d", stub.calls, tc.chain.reads)
+			stub := &stubStorageServiceTerminator{submittedHash: original, waitResult: &tc.result}
+			got, err := terminationAdapter(stub, runningService()).TerminateServiceDirect(t.Context(), target, TerminationHooks{})
+			if !errors.Is(err, ErrTerminationEvidenceConflict) || got == nil || got.TxHash != original.Hex() || got.EndEpoch != nil {
+				t.Fatalf("conflicting evidence = %+v err=%v", got, err)
 			}
 		})
 	}
@@ -751,11 +709,11 @@ func TestStorageServiceAdapterTerminationRequiresDirectConfirmationEvidence(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &stubStorageServiceTerminator{
 				submittedHash: original,
-				results:       []*storage.TerminateServiceResult{{TxHash: &original, ConfirmedTxHash: tc.confirmed, EndEpoch: tc.epoch}},
+				waitResult:    &storage.TerminateServiceResult{DataSetID: testTerminationTarget().DataSetID, TxHash: &original, ConfirmedTxHash: tc.confirmed, EndEpoch: tc.epoch},
 			}
 			state := &stubDataSetStateReader{err: errors.New("unexpected service state read"), errFrom: 1}
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: state}
-			got, err := adapter.TerminateServiceDirect(t.Context(), sdktypes.NewBigInt(42), TerminationHooks{})
+			adapter := terminationAdapter(stub, state)
+			got, err := adapter.TerminateServiceDirect(t.Context(), testTerminationTarget(), TerminationHooks{})
 			confirmed := ""
 			if tc.confirmed != nil && *tc.confirmed != (common.Hash{}) {
 				confirmed = tc.confirmed.Hex()
@@ -763,86 +721,110 @@ func TestStorageServiceAdapterTerminationRequiresDirectConfirmationEvidence(t *t
 			if err != nil || got == nil || got.TxHash != original.Hex() || got.ConfirmedTxHash != confirmed || got.EndEpoch != nil || got.ReceiptStatus != nil {
 				t.Fatalf("incomplete direct confirmation=%#v, error=%v", got, err)
 			}
-			if len(stub.calls) != 1 || !stub.calls[0].opts.SkipProvider || state.reads != 1 {
+			if len(stub.calls) != 1 || !stub.calls[0].SkipProvider || state.reads != 1 {
 				t.Fatalf("requests=%#v, chain reads=%d", stub.calls, state.reads)
 			}
 		})
 	}
 }
 
-// A relayed hash the SDK has polled is recorded when its wait slice ends,
-// before waiting continues, so a shutdown during a later slice keeps it.
-func TestStorageServiceAdapterTerminationRecordsRelayHashBetweenWaitSlices(t *testing.T) {
-	relayed, other := common.HexToHash("0x789"), common.HexToHash("0xabc")
-	type wait = func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error)
-	polled := func(ctx context.Context, _ storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-		<-ctx.Done()
-		return nil, terminationFailure(storage.TerminateServiceStageWait, relayed, ctx.Err())
-	}
+func TestTerminationAfterRelayEndsBeforeFirstObservation(t *testing.T) {
+	original, confirmed := common.HexToHash("0x123"), common.HexToHash("0x456")
 	for _, tc := range []struct {
-		name    string
-		next    wait
-		stop    bool
-		wantErr error
+		name            string
+		providerOffline bool
+		receipt         *ethtypes.Receipt
+		wantReceipt     bool
 	}{
-		{name: "confirmed in a later slice", next: func(_ context.Context, sub storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-			if sub.TransactionID != relayed.Hex() {
-				return nil, fmt.Errorf("later slice waits on %q", sub.TransactionID)
-			}
-			return &storage.TerminateServiceResult{TxHash: &relayed, EndEpoch: 84}, nil
-		}},
-		{name: "shutdown during a later slice", next: polled, stop: true, wantErr: context.Canceled},
-		{name: "later slice reports another hash", next: func(context.Context, storage.TerminateServiceSubmission) (*storage.TerminateServiceResult, error) {
-			return nil, terminationFailure(storage.TerminateServiceStageWait, other, errors.New("provider status changed"))
-		}, wantErr: ErrTerminationEvidenceConflict},
+		{name: "published transaction", receipt: &ethtypes.Receipt{TxHash: confirmed, Status: ethtypes.ReceiptStatusSuccessful}, wantReceipt: true},
+		{name: "provider unavailable", providerOffline: true},
+		{name: "receipt unavailable"},
+		{name: "receipt does not match", receipt: &ethtypes.Receipt{TxHash: original, Status: ethtypes.ReceiptStatusSuccessful}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stub := &stubStorageServiceTerminator{waits: []wait{polled, tc.next}}
-			adapter := &StorageServiceAdapter{terminator: stub, dataSets: &stubDataSetStateReader{endEpochs: []int64{0, 84}}, relayWaitSlice: 20 * time.Millisecond}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var recorded []string
-			waitsBeforeRecord := -1
-			got, err := adapter.TerminateService(ctx, sdktypes.NewBigInt(42), TerminationHooks{OnSubmitted: func(hash string) error {
-				recorded = append(recorded, hash)
-				waitsBeforeRecord = len(stub.waitCalls)
-				if tc.stop {
-					cancel()
+			posts, gets := 0, 0
+			state := runningService()
+			adapter := terminationObserver(t, func(req *http.Request) (*http.Response, error) {
+				status, body := http.StatusAccepted, ""
+				if req.Method == http.MethodPost {
+					posts++
+				} else {
+					gets++
+					if tc.providerOffline {
+						return nil, errors.New("unavailable")
+					}
+					status = http.StatusOK
+					body = fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q,"fwssTerminated":true,"serviceTerminationEpoch":91}`, original.Hex(), confirmed.Hex())
 				}
-				return nil
-			}})
-			if len(recorded) != 1 || recorded[0] != relayed.Hex() || waitsBeforeRecord != 1 || len(stub.calls) != 1 || got == nil || got.TxHash != relayed.Hex() {
-				t.Fatalf("recorded=%v after %d waits, requests=%d result=%#v err=%v", recorded, waitsBeforeRecord, len(stub.calls), got, err)
+				return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			}, state)
+			chain := &terminationChainStub{receipt: tc.receipt}
+			adapter.terminationChain = chain
+			target := testTerminationTarget()
+			submitted, err := adapter.TerminateService(t.Context(), target, TerminationHooks{})
+			if err != nil || submitted == nil || submitted.TxHash != "" || posts != 1 || gets != 0 {
+				t.Fatalf("submit=%+v err=%v", submitted, err)
 			}
-			if stub.waitCalls[0].PollInterval != terminationPollInterval {
-				t.Fatalf("relay poll interval = %s, want %s", stub.waitCalls[0].PollInterval, terminationPollInterval)
+			state.endEpochs = []int64{84}
+			result, pending, err := adapter.ObserveTermination(t.Context(), target, *submitted)
+			if err != nil || pending || result == nil || result.EndEpoch == nil || *result.EndEpoch != 84 || posts != 1 || gets != 1 {
+				t.Fatalf("completion=%+v err=%v posts=%d gets=%d", result, err, posts, gets)
 			}
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("error = %v, want %v", err, tc.wantErr)
+			if tc.providerOffline {
+				if result.TxHash != "" || result.ConfirmedTxHash != "" || result.ReceiptStatus != nil || len(chain.queried) != 0 {
+					t.Fatalf("invented evidence: %+v", result)
 				}
 				return
 			}
-			if err != nil || got.EndEpoch == nil || *got.EndEpoch != 84 {
-				t.Fatalf("confirmed relay = %#v, err=%v", got, err)
+			if result.TxHash != original.Hex() || result.ConfirmedTxHash != confirmed.Hex() || len(chain.queried) != 1 || chain.queried[0] != confirmed ||
+				(result.ReceiptStatus != nil) != tc.wantReceipt || (tc.wantReceipt && *result.ReceiptStatus != ethtypes.ReceiptStatusSuccessful) {
+				t.Fatalf("saved evidence=%+v queries=%v", result, chain.queried)
 			}
 		})
 	}
 }
 
-func TestTerminationObservationPreservesProviderHashesWithoutConfirmingEpoch(t *testing.T) {
+func TestTerminationSDKRecoversLateRelayHashesAndUsesTheChainEndEpoch(t *testing.T) {
 	original, confirmed := common.HexToHash("0x123"), common.HexToHash("0x456")
+	state := runningService()
+	posts, gets := 0, 0
 	adapter := terminationObserver(t, func(r *http.Request) (*http.Response, error) {
-		body := fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q,"fwssTerminated":true,"serviceTerminationEpoch":84}`, original.Hex(), confirmed.Hex())
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
-	}, &stubDataSetStateReader{payer: common.HexToAddress("0x1001")})
-	got, pending, err := adapter.ObserveTermination(t.Context(), sdktypes.NewBigInt(42), TerminationResult{})
-	if err != nil || !pending || got == nil || got.TxHash != original.Hex() || got.ConfirmedTxHash != confirmed.Hex() || got.EndEpoch != nil {
-		t.Fatalf("observation=%#v pending=%t error=%v", got, pending, err)
+		status, body := http.StatusAccepted, ""
+		if r.Method == http.MethodPost {
+			posts++
+		} else {
+			gets++
+			hash := original
+			if gets > 1 {
+				hash = common.HexToHash("0x789")
+			}
+			status = http.StatusOK
+			body = fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q,"fwssTerminated":true,"serviceTerminationEpoch":84}`, hash.Hex(), confirmed.Hex())
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+	}, state)
+	target := testTerminationTarget()
+	submitted, err := adapter.TerminateService(t.Context(), target, TerminationHooks{})
+	if err != nil || submitted == nil || submitted.TxHash != "" || submitted.EndEpoch != nil || posts != 1 || gets != 0 {
+		t.Fatalf("submission=%+v err=%v posts=%d gets=%d", submitted, err, posts, gets)
+	}
+	known, pending, err := adapter.ObserveTermination(t.Context(), target, *submitted)
+	if err != nil || !pending || known == nil || known.TxHash != original.Hex() || known.ConfirmedTxHash != confirmed.Hex() || known.EndEpoch != nil || known.ReceiptStatus != nil {
+		t.Fatalf("observation=%+v pending=%t err=%v", known, pending, err)
+	}
+	got, pending, err := adapter.ObserveTermination(t.Context(), target, *known)
+	if !errors.Is(err, ErrTerminationEvidenceConflict) || !pending || got == nil || got.TxHash != original.Hex() || got.ConfirmedTxHash != confirmed.Hex() {
+		t.Fatalf("conflicting observation=%+v pending=%t err=%v", got, pending, err)
+	}
+	state.endEpochs = []int64{91}
+	ended, pending, err := adapter.ObserveTermination(t.Context(), target, *known)
+	if err != nil || pending || ended == nil || ended.EndEpoch == nil || *ended.EndEpoch != 91 || posts != 1 || gets != 2 {
+		t.Fatalf("end=%+v pending=%t err=%v posts=%d gets=%d", ended, pending, err, posts, gets)
 	}
 }
 
 type terminationChainStub struct {
+	stubBlockNumberSource
 	receipt    *ethtypes.Receipt
 	receiptErr error
 	tx         *ethtypes.Transaction
@@ -859,6 +841,30 @@ func (c *terminationChainStub) TransactionReceipt(_ context.Context, hash common
 func (c *terminationChainStub) TransactionByHash(_ context.Context, hash common.Hash) (*ethtypes.Transaction, bool, error) {
 	c.queried = append(c.queried, hash)
 	return c.tx, c.pending, c.txErr
+}
+
+func TestTerminationDoesNotCombineUnrelatedPartialReports(t *testing.T) {
+	a, b := common.HexToHash("0x123"), common.HexToHash("0x456")
+	for _, tc := range []struct {
+		name  string
+		known TerminationResult
+		body  string
+	}{
+		{"original first", TerminationResult{TxHash: a.Hex()}, fmt.Sprintf(`{"confirmedTxHash":%q}`, b.Hex())},
+		{"confirmed first", TerminationResult{ConfirmedTxHash: b.Hex()}, fmt.Sprintf(`{"terminationTxHash":%q}`, a.Hex())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := terminationObserver(t, func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body)), Header: http.Header{}, Request: req}, nil
+			}, runningService())
+			chain := &terminationChainStub{receipt: &ethtypes.Receipt{TxHash: b, Status: ethtypes.ReceiptStatusFailed}}
+			adapter.terminationChain = chain
+			got, pending, err := adapter.ObserveTermination(t.Context(), testTerminationTarget(), tc.known)
+			if !errors.Is(err, ErrTerminationEvidenceConflict) || !pending || got == nil || *got != tc.known || len(chain.queried) != 0 {
+				t.Fatalf("unrelated hashes merged: got=%+v err=%v queried=%v", got, err, chain.queried)
+			}
+		})
+	}
 }
 
 func TestTerminationObservationChecksSavedTransactionWithoutInferringAnEpoch(t *testing.T) {
@@ -882,6 +888,7 @@ func TestTerminationObservationChecksSavedTransactionWithoutInferringAnEpoch(t *
 		{name: "transaction not found", providerStatus: 404, chain: terminationChainStub{receiptErr: ethereum.NotFound, txErr: ethereum.NotFound}, wantHash: original, wantErr: ethereum.NotFound},
 		{name: "original pending", providerStatus: 503, chain: terminationChainStub{receiptErr: ethereum.NotFound, tx: tx, pending: true}, wantHash: original},
 		{name: "failed receipt", providerStatus: 404, chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: original, Status: ethtypes.ReceiptStatusFailed}}, wantHash: original, wantConfirmed: original, wantErr: ErrTerminationTransactionFailed, wantReceipt: new(uint64(0))},
+		{name: "wallet reverted as relay ended service", direct: true, chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: original, Status: ethtypes.ReceiptStatusFailed}}, epochs: []int64{0, 84}, wantHash: original, wantConfirmed: original, wantReceipt: new(uint64(0)), wantEpoch: true},
 		{name: "replacement receipt without epoch", providerStatus: 200, providerBody: fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q}`, original.Hex(), replacement.Hex()), chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: replacement, Status: ethtypes.ReceiptStatusSuccessful}}, wantHash: replacement, wantConfirmed: replacement, wantReceipt: new(uint64(1))},
 		{name: "replacement receipt and verified epoch", providerStatus: 200, providerBody: fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q}`, original.Hex(), replacement.Hex()), chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: replacement, Status: ethtypes.ReceiptStatusSuccessful}}, epochs: []int64{0, 84}, wantHash: replacement, wantConfirmed: replacement, wantEpoch: true, wantReceipt: new(uint64(1))},
 		{name: "direct pending ignores preceding provider request", direct: true, providerStatus: 200, providerBody: fmt.Sprintf(`{"terminationTxHash":%q}`, replacement.Hex()), chain: terminationChainStub{receiptErr: ethereum.NotFound, tx: tx, pending: true}, wantHash: original},
@@ -894,12 +901,12 @@ func TestTerminationObservationChecksSavedTransactionWithoutInferringAnEpoch(t *
 				}
 				return &http.Response{StatusCode: tc.providerStatus, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.providerBody)), Request: req}, nil
 			}, &stubDataSetStateReader{endEpochs: tc.epochs, payer: common.HexToAddress("0x1001")})
-			adapter.ConfigureTerminationChain(&tc.chain)
+			adapter.ConfigureTerminationChain(&tc.chain, nil, common.Address{})
 			observe := adapter.ObserveTermination
 			if tc.direct {
 				observe = adapter.ObserveTerminationDirect
 			}
-			got, pending, err := observe(t.Context(), sdktypes.NewBigInt(42), TerminationResult{TxHash: original.Hex()})
+			got, pending, err := observe(t.Context(), testTerminationTarget(), TerminationResult{TxHash: original.Hex()})
 			if got == nil || got.TxHash != original.Hex() || (got.EndEpoch != nil) != tc.wantEpoch || pending == tc.wantEpoch || (tc.wantErr != nil && !errors.Is(err, tc.wantErr)) {
 				t.Fatalf("observation=%#v pending=%t error=%v", got, pending, err)
 			}

@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import type { TaskEvents, TaskItem, TaskPolicy, TaskSubjectInfo } from '../src/api/client'
 import { expect, test } from './fixtures'
 
@@ -63,6 +63,52 @@ async function pauseClock(page: Page) {
 async function blockServerEvents(page: Page) {
   await page.route('**/api/v1/events', (route) => route.fulfill({ status: 204 }))
 }
+
+test('Tasks and task details show the server fee warning only on the affected retry', async ({
+  page,
+  systemServer,
+}) => {
+  const warning = 'Your wallet may pay a transaction fee. The provider may still submit the earlier request.'
+  const retirement: TaskItem = {
+    ...task(201),
+    type: 'storage_dataset_retire',
+    operation: 'Terminate data set',
+    subject_type: 'storage_data_set',
+    acknowledgeable: true,
+    retry_warning: warning,
+  }
+  const rows = [retirement, task(200)]
+  for (const row of rows) {
+    row.status = 'failed'
+    row.presentation_status = 'failed'
+    row.retryable = true
+    row.retry_task_id = row.id
+    await page.route(`**/api/v1/tasks/${row.id}`, (route) => route.fulfill({ json: { task: row, policy: null } }))
+    await page.route(`**/api/v1/tasks/${row.id}/history*`, (route) => route.fulfill({ json: { tasks: [row] } }))
+    await page.route(`**/api/v1/tasks/${row.id}/events*`, (route) => route.fulfill({ json: { events: [] } }))
+  }
+  await openTasks(page, systemServer.adminURL, rows)
+  const checkRetry = async (view: Locator, message?: string) => {
+    const retry = view.getByRole('button', { name: 'Retry', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(retry).toHaveAccessibleDescription(message ?? '')
+    if (message) {
+      await expect(view.getByText(message, { exact: true })).toBeVisible()
+      await expect(view.getByRole('alert')).toBeInViewport({ ratio: 1 })
+    } else {
+      await expect(view.getByRole('alert')).toHaveCount(0)
+    }
+  }
+  for (const row of rows) {
+    const open = page.getByRole('button', { name: `Details for task ${row.id}`, exact: true })
+    await checkRetry(page.getByRole('row').filter({ has: open }), row.retry_warning)
+    await open.click()
+    const details = page.getByRole('dialog', { name: row.operation, exact: true })
+    await checkRetry(details, row.retry_warning)
+    await page.keyboard.press('Escape')
+    await expect(details).toBeHidden()
+  }
+})
 
 test('task details explain the current retry policy, independent limits and recorded provider exclusions', async ({
   page,

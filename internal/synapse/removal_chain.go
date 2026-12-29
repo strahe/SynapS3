@@ -87,7 +87,7 @@ func (r *removalChainReader) Preflight(ctx context.Context, dataSetID sdktypes.B
 	if err != nil {
 		return result, fmt.Errorf("reading removal price list: %w", err)
 	}
-	if prices == nil || prices.Token == (common.Address{}) || !removalAmountsValid(info.PendingOneTimePayments, info.LifecycleReserveBalance,
+	if prices == nil || prices.Token == (common.Address{}) || !paymentAmountsValid(info.PendingOneTimePayments, info.LifecycleReserveBalance,
 		prices.Fees.SchedulePieceRemovalsFee, prices.Lockups.ReplenishThreshold, prices.Lockups.LifecycleReserveTarget, prices.Lockups.DefaultLockupPeriod) {
 		return result, errors.New("removal reserve state is incomplete")
 	}
@@ -102,7 +102,7 @@ func (r *removalChainReader) Preflight(ctx context.Context, dataSetID sdktypes.B
 		return result, fmt.Errorf("reading removal payment rail: %w", err)
 	}
 	if rail == nil || rail.Token != prices.Token || rail.From != r.identity.Payer || rail.Operator != r.identity.RecordKeeper ||
-		!removalAmountsValid(rail.PaymentRate, rail.LockupPeriod, rail.LockupFixed, rail.EndEpoch) || rail.EndEpoch.Sign() != 0 {
+		!paymentAmountsValid(rail.PaymentRate, rail.LockupPeriod, rail.LockupFixed, rail.EndEpoch) || rail.EndEpoch.Sign() != 0 {
 		return result, errors.New("removal payment rail identity or lifecycle does not match the data set")
 	}
 	account, err := r.payments.AccountInfo(ctx, prices.Token, r.identity.Payer)
@@ -113,7 +113,7 @@ func (r *removalChainReader) Preflight(ctx context.Context, dataSetID sdktypes.B
 	if err != nil {
 		return result, fmt.Errorf("reading removal payment approval: %w", err)
 	}
-	if account == nil || approval == nil || !removalAmountsValid(account.Funds, account.LockupCurrent, account.LockupRate, account.LockupLastSettledAt,
+	if account == nil || approval == nil || !paymentAmountsValid(account.Funds, account.LockupCurrent, account.LockupRate, account.LockupLastSettledAt,
 		approval.LockupAllowance, approval.LockupUsage, approval.MaxLockupPeriod) {
 		return result, errors.New("removal payer account or approval is incomplete")
 	}
@@ -173,7 +173,7 @@ func (r *removalChainReader) ProvingConfig(ctx context.Context) (RemovalProvingC
 	return RemovalProvingConfig{MaxProvingPeriod: int64(config.MaxProvingPeriod), ChallengeWindow: config.ChallengeWindowSize.Int64()}, nil
 }
 
-func removalAmountsValid(values ...*big.Int) bool {
+func paymentAmountsValid(values ...*big.Int) bool {
 	for _, value := range values {
 		if value == nil || value.Sign() < 0 {
 			return false

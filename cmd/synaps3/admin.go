@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/strahe/synaps3/internal/config"
+	"github.com/strahe/synaps3/internal/model"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -445,17 +446,22 @@ func adminTaskCommand() *cli.Command {
 					if err != nil {
 						return err
 					}
-					if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
+					id, err := strconv.ParseInt(taskID, 10, 64)
+					if err != nil {
 						return fmt.Errorf("invalid task id %q", taskID)
 					}
 					client, opts, err := newAdminClientFromCommand(ctx, cmd)
 					if err != nil {
 						return err
 					}
+					path := "/api/v1/tasks/" + url.PathEscape(taskID)
+					if warning := client.taskRetryWarning(ctx, path, id); warning != "" {
+						_, _ = fmt.Fprintln(cmd.Root().ErrWriter, warning)
+					}
 					var resp struct {
 						TaskID int64 `json:"task_id"`
 					}
-					if err := client.postJSON(ctx, "/api/v1/tasks/"+url.PathEscape(taskID)+"/retry", nil, &resp, false); err != nil {
+					if err := client.postJSON(ctx, path+"/retry", nil, &resp, false); err != nil {
 						return err
 					}
 					if opts.JSON {
@@ -1001,6 +1007,7 @@ type adminTaskItem struct {
 	SupersededAt       *string `json:"superseded_at,omitempty"`
 	MaxAttempts        *int    `json:"max_attempts"`
 	Retryable          bool    `json:"retryable"`
+	RetryWarning       *string `json:"retry_warning,omitempty"`
 	Acknowledgeable    bool    `json:"acknowledgeable"`
 	LastError          *string `json:"last_error,omitempty"`
 	StatusMessage      *string `json:"status_message,omitempty"`
@@ -1252,6 +1259,42 @@ func validateAdminRole(role string, allowEmpty bool) error {
 
 type adminTaskAcknowledgeResult struct {
 	Acknowledged int `json:"acknowledged"`
+}
+
+func (c *adminAPIClient) taskRetryWarning(ctx context.Context, path string, id int64) string {
+	const fallback = "Could not check retry costs. Retrying may incur a wallet transaction fee."
+	var detail struct {
+		Task struct {
+			ID           int64            `json:"id"`
+			Type         model.TaskType   `json:"type"`
+			Status       model.TaskStatus `json:"status"`
+			Retryable    *bool            `json:"retryable"`
+			RetryWarning *string          `json:"retry_warning"`
+		} `json:"task"`
+	}
+	if err := c.getJSON(ctx, path, &detail); err != nil || detail.Task.ID != id || detail.Task.Type == "" {
+		return fallback
+	}
+	task := detail.Task
+	if task.RetryWarning != nil && *task.RetryWarning != "" {
+		return *task.RetryWarning
+	}
+	if task.Type != model.TaskTypeStorageDataSetRetire {
+		return ""
+	}
+	//exhaustive:enforce
+	switch task.Status {
+	case model.TaskStatusPending, model.TaskStatusRunning:
+		// A live task can fail and become eligible for a paid retry before POST.
+		return fallback
+	case model.TaskStatusCompleted, model.TaskStatusCancelled:
+		return ""
+	case model.TaskStatusFailed:
+		if task.RetryWarning != nil || (task.Retryable != nil && !*task.Retryable) {
+			return ""
+		}
+	}
+	return fallback
 }
 
 func acknowledgeSingleTask(ctx context.Context, cmd *cli.Command) error {
@@ -1550,14 +1593,17 @@ func writeAdminTasksTable(w io.Writer, tasks []adminTaskItem) error {
 }
 
 func adminTaskDetails(task adminTaskItem) string {
+	var details []string
 	switch {
 	case task.StatusMessage != nil && *task.StatusMessage != "":
-		return *task.StatusMessage
-	case task.LastError != nil:
-		return *task.LastError
-	default:
-		return ""
+		details = append(details, *task.StatusMessage)
+	case task.LastError != nil && *task.LastError != "":
+		details = append(details, *task.LastError)
 	}
+	if task.RetryWarning != nil && *task.RetryWarning != "" {
+		details = append(details, *task.RetryWarning)
+	}
+	return strings.Join(details, " ")
 }
 
 func writeAdminTaskStatsTable(w io.Writer, stats []adminTaskStatusCount) error {

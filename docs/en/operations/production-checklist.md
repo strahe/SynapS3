@@ -20,6 +20,8 @@ The Admin API can change data, S3 credentials, and wallet funds. Keep `admin.aut
 
 SynapS3 needs outbound access to `filecoin.rpc_url` and to the storage providers' service URLs.
 
+Download and verify a piece from each provider at `/public/<pieceCID>` and at any saved `/piece/<pieceCID>` URL. Follow redirects and check that they preserve any required proxy path prefix. A successful ping alone does not verify retrieval.
+
 ## Data and Backups
 
 - Decide whether to encrypt each bucket when you create it. You cannot change this later. Anyone can download the data stored on Filecoin, including ciphertext. See [Data Visibility](../concepts/data-visibility.md).

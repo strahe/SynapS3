@@ -935,6 +935,68 @@ func TestAdminSettingsSetValidationAndPayload(t *testing.T) {
 	})
 }
 
+func TestAdminTaskRetryWarnsBeforePosting(t *testing.T) {
+	t.Setenv(configEnvVar, "")
+	const fallback = "Could not check retry costs. Retrying may incur a wallet transaction fee."
+	for _, tc := range []struct {
+		name    string
+		detail  string
+		warning string
+	}{
+		{"wallet", `{"id":42,"type":"storage_dataset_retire","retryable":true,"retry_warning":"Your wallet may pay a fee."}`, "Your wallet may pay a fee."},
+		{"pending request", `{"id":42,"type":"storage_dataset_retire","retryable":true,"retry_warning":"Your wallet may pay a fee. The previous request may still succeed."}`, "Your wallet may pay a fee. The previous request may still succeed."},
+		{"observation only", `{"id":42,"type":"storage_dataset_retire","status":"failed","retryable":true,"retry_warning":""}`, ""},
+		{"already retried", `{"id":42,"type":"storage_dataset_retire","status":"failed","retryable":false}`, ""},
+		{"running before failure", `{"id":42,"type":"storage_dataset_retire","status":"running","retryable":false}`, fallback},
+		{"pending before failure", `{"id":42,"type":"storage_dataset_retire","status":"pending","retryable":false}`, fallback},
+		{"completed", `{"id":42,"type":"storage_dataset_retire","status":"completed","retryable":false}`, ""},
+		{"cancelled", `{"id":42,"type":"storage_dataset_retire","status":"cancelled","retryable":false}`, ""},
+		{"missing status", `{"id":42,"type":"storage_dataset_retire","retryable":false}`, fallback},
+		{"unknown status", `{"id":42,"type":"storage_dataset_retire","status":"unknown","retryable":false,"retry_warning":""}`, fallback},
+		{"ordinary task", `{"id":42,"type":"storage_store","status":"running","retryable":false}`, ""},
+		{"old server", `{"id":42,"type":"storage_dataset_retire","status":"failed","retryable":true}`, fallback},
+		{"missing retry flag", `{"id":42,"type":"storage_dataset_retire","status":"failed"}`, fallback},
+		{"unavailable", "", fallback},
+		{"incomplete", `{}`, fallback},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = stderr.Close() }()
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/42":
+					if tc.detail == "" {
+						http.Error(w, "private diagnostics", http.StatusServiceUnavailable)
+						return
+					}
+					writeAdminTestJSON(t, w, http.StatusOK, map[string]json.RawMessage{"task": json.RawMessage(tc.detail)})
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/42/retry":
+					if got, err := os.ReadFile(stderr.Name()); err != nil || strings.TrimSpace(string(got)) != tc.warning {
+						t.Errorf("stderr before POST = %q, %v, want %q", got, err, tc.warning)
+					}
+					if r.ContentLength != 0 || r.Header.Get("Content-Type") != "" {
+						t.Error("retry request must be empty")
+					}
+					writeAdminTestJSON(t, w, http.StatusAccepted, map[string]int64{"task_id": 43})
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer ts.Close()
+			cmd := newRootCommand()
+			var stdout bytes.Buffer
+			cmd.Writer, cmd.ErrWriter = &stdout, stderr
+			err = cmd.Run(t.Context(), []string{"synaps3", "admin", "--admin-url", ts.URL, "--json", "task", "retry", "42"})
+			if err != nil || stdout.String() != "{\n  \"task_id\": 43\n}\n" {
+				t.Fatalf("retry = %q, %v", stdout.String(), err)
+			}
+		})
+	}
+}
+
 func TestAdminTaskCommandsAndAPIErrorFields(t *testing.T) {
 	t.Setenv(configEnvVar, "")
 
@@ -961,6 +1023,8 @@ func TestAdminTaskCommandsAndAPIErrorFields(t *testing.T) {
 					t.Fatalf("limit query = %q, want 50", got)
 				}
 				writeAdminTestJSON(t, w, http.StatusOK, map[string]any{"tasks": []any{}})
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/42":
+				writeAdminTestJSON(t, w, http.StatusOK, map[string]any{"task": adminTaskItem{ID: 42, Type: "storage_store", Retryable: true}})
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tasks/42/retry":
 				sawRetry = true
 				if got := r.Header.Get("X-SynapS3-Settings-Write"); got != "" {
@@ -1081,6 +1145,28 @@ func TestAdminTaskCommandsAndAPIErrorFields(t *testing.T) {
 		}
 		if !strings.Contains(out, `"max_attempts": null`) {
 			t.Fatalf("task list json dropped the nullable current limit: %s", out)
+		}
+	})
+
+	t.Run("task list preserves retry warnings alongside details", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeAdminTestJSON(t, w, http.StatusOK, map[string]any{"tasks": []map[string]any{
+				{"id": 3, "last_error": "The transaction reverted.", "retry_warning": "Your wallet may pay a fee."},
+				{"id": 2, "status_message": "Checking the transaction.", "retry_warning": ""},
+				{"id": 1},
+			}})
+		}))
+		defer ts.Close()
+
+		out, err := runAdminCommand(t, []string{"synaps3", "admin", "--admin-url", ts.URL, "--json", "task", "list"})
+		if err != nil || strings.Count(out, `"retry_warning"`) != 2 ||
+			!strings.Contains(out, `"retry_warning": "Your wallet may pay a fee."`) || !strings.Contains(out, `"retry_warning": ""`) {
+			t.Fatalf("task list JSON retry warnings: %v\n%s", err, out)
+		}
+		out, err = runAdminCommand(t, []string{"synaps3", "admin", "--admin-url", ts.URL, "task", "list"})
+		if err != nil || !strings.Contains(out, "The transaction reverted. Your wallet may pay a fee.\n") ||
+			!strings.Contains(out, "Checking the transaction.\n") {
+			t.Fatalf("task list retry warnings: %v\n%s", err, out)
 		}
 	})
 

@@ -156,13 +156,15 @@ SynapS3 adds uploaded pieces to their data set on chain in batches, one transact
 | Field | Settings label | Effect |
 | --- | --- | --- |
 | `worker.tasks.commit_max_pieces` | **Batch size** | Maximum pieces per transaction. |
-| `worker.tasks.commit_max_wait` | **Batch wait** | Maximum time the oldest piece waits for its batch to fill. `0s` submits without waiting. |
+| `worker.tasks.commit_max_wait` | **Batch wait** | Maximum time the oldest piece waits for its batch to fill. `0s` skips this wait. |
 | `worker.tasks.removal_max_pieces` | **Removal batch size** | Maximum pieces per removal transaction. |
 | `worker.tasks.removal_max_wait` | **Removal batch wait** | Maximum time to collect pieces for removal. `0s` skips the collection delay. |
 | `worker.tasks.commit_max_backlog` | **Batch backlog** | When this many transferred pieces wait for one data set, new uploads and replicas to that data set wait. |
-| `worker.tasks.commit_seal_on_cache_pressure` | **Submit batches early to free cache space** | Submits batches early when automatic cache cleanup cannot free enough space. Has no effect with `cache.eviction_policy = none`. |
+| `worker.tasks.commit_seal_on_cache_pressure` | **Submit batches early to free cache space** | Skips the wait for batches to fill when automatic cache cleanup cannot free enough space. Has no effect with `cache.eviction_policy = none`. |
 
-A commit batch is submitted when it reaches the batch size, when its oldest piece reaches the batch wait, when the data set stops accepting data, or when you select **Submit next batch** on the **Batches** page. Each data set has at most four submitted batches awaiting confirmation; later batches wait.
+A batch normally waits until it fills, the oldest piece reaches the wait limit, or the data set stops accepting data. On the **Batches** page, **Submit next batch** skips this wait for one batch.
+
+Even when the wait is skipped, submission still requires sufficient funds and FWSS approval. Each data set can have up to four submitted batches awaiting confirmation. Later batches wait in line.
 
 Pieces waiting for submission stay in the local cache. A longer batch wait delays cache release and replicas that copy from the first replica. Smaller batches mean more transactions and higher fees.
 

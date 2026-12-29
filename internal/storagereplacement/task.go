@@ -17,6 +17,15 @@ type RetireInput struct {
 	ReplacementID int64 `json:"replacement_id"`
 	DataSetID     int64 `json:"data_set_id"`
 	Generation    int64 `json:"generation"`
+	// CheckpointBeforeObservation guarantees that even a read-only relay query leaves a checkpoint.
+	CheckpointBeforeObservation bool `json:"checkpoint_before_observation,omitempty"`
+}
+
+func NewRetireInput(replacementID, dataSetID, generation int64) RetireInput {
+	return RetireInput{
+		ReplacementID: replacementID, DataSetID: dataSetID, Generation: generation,
+		CheckpointBeforeObservation: generation == 1,
+	}
 }
 
 func ParseCoordinateInput(task *model.Task) (CoordinateInput, error) {

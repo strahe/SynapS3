@@ -226,7 +226,7 @@ func Register(registry *taskengine.Registry, service *taskengine.Service, deps D
 	if err != nil {
 		return points, fmt.Errorf("creating copy coordinator: %w", err)
 	}
-	commitHandler, err := commit.NewHandler(commit.Dependencies{Repositories: deps.Repositories, CommitNonces: deps.CommitNonces, ParkedPieces: deps.ParkedPieces, Cache: deps.Cache, EvictionPolicy: deps.EvictionPolicy, CommitSealOnCachePressure: deps.CommitSealOnCachePressure, CommitMaxPieces: deps.CommitMaxPieces, CommitMaxWait: deps.CommitMaxWait, LegacyPieceStorageIDLimit: deps.LegacyPieceStorageIDLimit, Logger: deps.Logger, Scheduler: commitScheduler, RetryPolicy: service, Messenger: commitMessages, Resolver: resolver, Pressure: state})
+	commitHandler, err := commit.NewHandler(commit.Dependencies{Repositories: deps.Repositories, Storage: deps.Storage, CommitNonces: deps.CommitNonces, ParkedPieces: deps.ParkedPieces, Cache: deps.Cache, EvictionPolicy: deps.EvictionPolicy, CommitSealOnCachePressure: deps.CommitSealOnCachePressure, CommitMaxPieces: deps.CommitMaxPieces, CommitMaxWait: deps.CommitMaxWait, LegacyPieceStorageIDLimit: deps.LegacyPieceStorageIDLimit, Logger: deps.Logger, Scheduler: commitScheduler, RetryPolicy: service, Messenger: commitMessages, Resolver: resolver, Pressure: state})
 	if err != nil {
 		return points, fmt.Errorf("constructing commitHandler: %w", err)
 	}

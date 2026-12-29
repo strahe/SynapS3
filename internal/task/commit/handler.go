@@ -167,7 +167,7 @@ func (h *Handler) runCommit(ctx context.Context, execution taskengine.Execution,
 	case storagecommit.RequestStatusCollecting:
 		return h.runCollectingCommit(ctx, run)
 	case storagecommit.RequestStatusReady:
-		return h.runReadyCommit(ctx, run)
+		return h.runReadyCommit(ctx, run, nil)
 	case storagecommit.RequestStatusSubmitted:
 		return h.runSubmittedCommit(ctx, run)
 	case storagecommit.RequestStatusConfirmed, storagecommit.RequestStatusAbandoned:
@@ -237,6 +237,9 @@ func (h *Handler) runCollectingCommit(ctx context.Context, run commitRun) tasken
 	for {
 		extraHex, sealErr := h.signCommitMembers(ctx, target, signed)
 		if sealErr == nil {
+			if result, ok := h.checkCommitFunding(ctx, run, target, signed); !ok {
+				return result
+			}
 			err = h.sealCommit(ctx, run, signed, extraHex)
 			break
 		}
@@ -257,7 +260,7 @@ func (h *Handler) runCollectingCommit(ctx context.Context, run commitRun) tasken
 	if err != nil {
 		return retryTask(err, "commit_request_load_failed")
 	}
-	return h.runReadyCommit(ctx, run)
+	return h.runReadyCommit(ctx, run, &fundedBatch{target: target, members: signed})
 }
 
 func (h *Handler) signCommitMembers(ctx context.Context, target synapse.DataSetTarget, members []repository.CommitRequestMember) (string, error) {
@@ -319,9 +322,9 @@ func (h *Handler) sealCommit(ctx context.Context, run commitRun, members []repos
 
 // runReadyCommit sends a signed request once every member is transferred and
 // its data set has room.
-func (h *Handler) runReadyCommit(ctx context.Context, run commitRun) taskengine.Result {
+func (h *Handler) runReadyCommit(ctx context.Context, run commitRun, funded *fundedBatch) taskengine.Result {
 	request := run.request
-	transferring, stalled, err := h.commitMemberProgress(ctx, run)
+	members, transferring, stalled, err := h.commitMemberProgress(ctx, run)
 	if err != nil {
 		return retryTask(err, "commit_members_load_failed")
 	}
@@ -364,6 +367,14 @@ func (h *Handler) runReadyCommit(ctx context.Context, run commitRun) taskengine.
 	case storagecommit.PrepareAbandon:
 		return h.abandonCommit(run, prepared.Cause)
 	case storagecommit.PrepareSend:
+		if len(members) != request.PieceCount {
+			return taskengine.Fail(errors.New("batch members are incomplete"), "commit_pieces_invalid", nil)
+		}
+		if !funded.matches(target, members) {
+			if result, ok := h.checkCommitFunding(ctx, run, target, members); !ok {
+				return result
+			}
+		}
 	default:
 		return taskengine.Fail(fmt.Errorf("unknown batch check %d", prepared.Outcome), "commit_prepare_invalid", nil)
 	}
@@ -472,7 +483,7 @@ func (h *Handler) runSubmittedCommit(ctx context.Context, run commitRun) taskeng
 	}
 	transferring, stalled := false, []int64(nil)
 	if observation.Kind == storagecommit.ObservePending || observation.Kind == storagecommit.ObserveResendDue {
-		if transferring, stalled, err = h.commitMemberProgress(ctx, run); err != nil {
+		if _, transferring, stalled, err = h.commitMemberProgress(ctx, run); err != nil {
 			return retryTask(errors.Join(err, observation.Cause, observation.Diagnostic), "commit_members_load_failed")
 		}
 		if len(stalled) > 0 {
@@ -769,10 +780,10 @@ func (h *Handler) finishCommittedContent(ctx context.Context, repos *repository.
 // commitMemberProgress reports whether a member of a sealed request is still
 // being transferred, and which members' transfers gave up. Members transfer
 // again after the provider drops their pieces.
-func (h *Handler) commitMemberProgress(ctx context.Context, run commitRun) (transferring bool, stalled []int64, err error) {
-	members, err := h.deps.Repositories.Contents.ListCommitRequestMembers(ctx, run.request.RequestID)
+func (h *Handler) commitMemberProgress(ctx context.Context, run commitRun) (members []repository.CommitRequestMember, transferring bool, stalled []int64, err error) {
+	members, err = h.deps.Repositories.Contents.ListCommitRequestMembers(ctx, run.request.RequestID)
 	if err != nil {
-		return false, nil, err
+		return nil, false, nil, err
 	}
 	for _, member := range members {
 		switch {
@@ -783,7 +794,7 @@ func (h *Handler) commitMemberProgress(ctx context.Context, run commitRun) (tran
 			if member.ActiveTaskID != nil {
 				task, err := h.deps.Repositories.Tasks.GetByID(ctx, *member.ActiveTaskID)
 				if err != nil {
-					return false, nil, err
+					return nil, false, nil, err
 				}
 				if task != nil && task.Status == model.TaskStatusFailed {
 					stalled = append(stalled, member.ID)
@@ -793,7 +804,7 @@ func (h *Handler) commitMemberProgress(ctx context.Context, run commitRun) (tran
 			transferring = true
 		}
 	}
-	return transferring, stalled, nil
+	return members, transferring, stalled, nil
 }
 
 // waitForCommitMembers holds a request, which is only ever sent whole, until
@@ -889,11 +900,14 @@ func (h *Handler) resignCommit(run commitRun, reason string) taskengine.Result {
 // abandonCommit gives up a request its data set can never take and fails its
 // members. A member still being transferred settles first.
 func (h *Handler) abandonCommit(run commitRun, cause error) taskengine.Result {
-	message := "the data set no longer accepts new data"
-	if cause != nil {
-		message = errtext.Format(cause)
+	message := "Could not submit the batch. The data set no longer accepts new data."
+	if synapse.IsDataSetWriteBlocked(cause) {
+		message = "Could not submit the batch. Data set payments ended."
 	}
-	return taskengine.Complete("Data set no longer accepts this batch", h.abandonCommitSettlement(run, message))
+	if cause != nil {
+		h.deps.Logger.Warn("data set refused batch", "task_id", run.taskID(), "commit_request_id", run.request.RequestID, "error", errtext.Format(cause))
+	}
+	return taskengine.Complete(message, h.abandonCommitSettlement(run, message))
 }
 
 func (h *Handler) abandonCommitSettlement(run commitRun, reason string) taskengine.Settlement {

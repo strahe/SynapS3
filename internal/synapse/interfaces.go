@@ -69,6 +69,7 @@ type StorageClient interface {
 	PDPVerifierAddress() common.Address
 	Download(ctx context.Context, pieceCID cid.Cid, opts *storage.DownloadOptions) (io.ReadCloser, error)
 	PrepareUpload(ctx context.Context, dataSize uint64, targets []StorageTarget) (*sdkcosts.MultiContextCosts, error)
+	PrepareBatch(ctx context.Context, pieceSizes []uint64, target StorageTarget) (*sdkcosts.MultiContextCosts, error)
 	SelectUploadTargets(ctx context.Context, opts storage.SelectUploadContextsOptions) ([]StorageTarget, error)
 	OpenProviderTarget(ctx context.Context, providerID sdktypes.BigInt, opts storage.NewProviderContextOptions) (ProviderTarget, error)
 	OpenDataSetTarget(ctx context.Context, dataSetID sdktypes.BigInt, opts storage.NewDataSetContextOptions) (DataSetTarget, error)
@@ -104,21 +105,26 @@ type ServiceTerminator interface {
 	// TerminateService wraps its error with ErrTerminationNotSent when nothing
 	// left the process, and with ErrTerminationTransactionNotSent when only a
 	// provider relay request may have.
-	TerminateService(ctx context.Context, dataSetID sdktypes.BigInt, hooks TerminationHooks) (*TerminationResult, error)
-	// VerifyServicePayer reads the data set's record and fails with
-	// ErrServicePaidByAnother when this wallet does not pay for it; any other
-	// error means the record could not be read. It sends nothing, so a caller can
-	// check before committing to a termination.
-	VerifyServicePayer(ctx context.Context, dataSetID sdktypes.BigInt) error
+	TerminateService(ctx context.Context, target TerminationTarget, hooks TerminationHooks) (*TerminationResult, error)
+	VerifyTerminationTarget(ctx context.Context, target TerminationTarget) (*TerminationResult, error)
 	// ContextIdentity reports the payer, chain, and record keeper this
 	// terminator signs for, so a caller can tell that a recorded request was
 	// made under another one.
 	ContextIdentity() storage.ContextIdentity
 }
 
+// TerminationTarget identifies the original binding, including a client ID of zero.
+type TerminationTarget struct {
+	DataSetID, ProviderID, ClientDataSetID sdktypes.BigInt
+}
+
 // TerminationResult retains submission evidence and the verified service end,
 // when known. A submitted transaction does not establish its end epoch.
 type TerminationResult struct {
+	// AlreadyEnded means the final preflight skipped submission altogether.
+	AlreadyEnded bool
+	// RelayRequested permits a final provider lookup for a known relay.
+	RelayRequested  bool
 	TxHash          string
 	ConfirmedTxHash string
 	ReceiptStatus   *uint64

@@ -14,7 +14,7 @@ const replacementStatusLabels: Record<ProviderReplacementStatus, string> = {
   migrating: 'Copying data',
   waiting: 'Waiting',
   retiring: 'Retiring old provider',
-  cleanup_attention: 'Could not end the old provider',
+  cleanup_attention: 'Could not confirm termination',
   failed: 'Could not finish the replacement',
   completed: 'Completed',
   superseded: 'Replaced by a newer request',
@@ -132,7 +132,7 @@ const replacementErrorMessages: Record<string, string> = {
  */
 export function replacementNextStep(replacement: ProviderReplacement, sourceReplaceable = false) {
   if (replacement.status === 'superseded' && replacement.retirement_attention) {
-    return 'The unused data set could not be shut down. Check its retirement task.'
+    return 'Could not confirm that service for the unused data set ended. Charges may continue. Check its retirement task.'
   }
   switch (replacement.status) {
     case 'failed':
@@ -152,9 +152,13 @@ export function replacementNextStep(replacement: ProviderReplacement, sourceRepl
       }
       return 'The replacement has not finished. Retry to continue where it stopped.'
     case 'cleanup_attention':
-      return 'The data is on the new provider. The old one could not be shut down and is still being paid for.'
+      return 'The new provider has your data. Could not confirm that the old service ended. Charges may continue.'
     case 'waiting':
       return replacement.wait_message ?? 'Waiting.'
+    case 'preparing_target':
+    case 'migrating':
+    case 'retiring':
+      return replacement.wait_reason === 'funding' ? (replacement.wait_message ?? null) : null
     default:
       return null
   }
@@ -271,10 +275,13 @@ export function providerCandidateMatches(candidate: ReplacementProviderCandidate
 }
 
 export function replacementConfirmationDescription(dataSet: StorageDataSetSummary) {
-  const description = dataSet.data_set_id
-    ? 'This starts paying a new provider. Once it is ready, new uploads go there. The old provider is ended after existing objects are readable on the new one.'
-    : 'This creates a replica on the new provider. Storage charges start when its setup succeeds. New uploads that need this replica wait until the new provider is ready.'
+  const setup =
+    'Setup may wait for funds or FWSS approval. Charges for the new provider start when its data set is created.'
+  const move = dataSet.data_set_id
+    ? 'New uploads go there once it is ready. You keep paying the old provider until its service ends. If the old provider has no active storage service registered and no termination is pending, SynapS3 may automatically send the transaction from your wallet. You pay the transaction fee.'
+    : 'New uploads that need this replica wait until the new provider is ready.'
+  const description = `${setup} ${move}`
   return dataSet.replacement_has_late_service_risk || (!dataSet.data_set_id && dataSet.client_data_set_id)
-    ? `${description} An earlier request may still create a paid data set; this replacement will not close it.`
+    ? `${description} An earlier request may still create a paid data set. This replacement will not close it.`
     : description
 }

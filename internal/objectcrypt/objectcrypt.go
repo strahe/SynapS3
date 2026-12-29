@@ -11,15 +11,12 @@ package objectcrypt
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	fee "github.com/filecoin-project/go-fee"
 	"github.com/filecoin-project/go-fee/aesstream"
 	keysmith "github.com/strahe/go-keysmith"
@@ -27,6 +24,7 @@ import (
 
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectlimits"
+	"github.com/strahe/synaps3/internal/walletoperation"
 )
 
 const (
@@ -82,24 +80,19 @@ type Service struct {
 // New returns a Service for the wallet of a hex secp256k1 private key, with or
 // without a 0x prefix.
 func New(privateKey string) (*Service, error) {
-	raw, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(privateKey), "0x"))
-	if err != nil {
-		return nil, errors.New("objectcrypt: the wallet private key is not hex")
-	}
-	defer clear(raw)
-	key, err := ethcrypto.ToECDSA(raw)
+	wallet, err := walletoperation.NewStorageSigner(privateKey)
 	if err != nil {
 		return nil, fmt.Errorf("objectcrypt: the wallet private key is invalid: %w", err)
 	}
-	wallet, err := signer.NewSecp256k1Signer(key)
-	if err != nil {
-		return nil, fmt.Errorf("objectcrypt: the wallet private key is invalid: %w", err)
-	}
+	return NewWithSigner(wallet), nil
+}
+
+func NewWithSigner(wallet signer.StorageSigner) *Service {
 	return &Service{
 		signer: wallet,
 		owner:  keysmith.Address(wallet.EVMAddress()),
 		groups: make(map[keysmith.GroupKeyID]*keysmith.GroupKey),
-	}, nil
+	}
 }
 
 // Owner returns the wallet address the keys are derived for.

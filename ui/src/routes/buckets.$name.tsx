@@ -2072,7 +2072,7 @@ function ProviderReplacementProgressCard({
       )}
       {replacement.retryable ? (
         <div>
-          <RetryButton taskID={replacement.retry_task_id} />
+          <RetryButton taskID={replacement.retry_task_id} warning={replacement.retry_warning} />
         </div>
       ) : replacement.retry_unavailable_reason ? (
         <p className="text-sm text-muted-foreground">{replacement.retry_unavailable_reason}</p>

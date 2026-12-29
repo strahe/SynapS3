@@ -19,7 +19,7 @@ import { PageHeader, RefreshButton } from '@/components/app/PageHeader'
 import { EmptyState, PageError } from '@/components/app/PageState'
 import { StatusBadge, taskStatusTone } from '@/components/app/StatusBadge'
 import { RemovalBatchDetails, removalAttentionLabel } from '@/components/tasks/RemovalBatchDetails'
-import { RetryButton } from '@/components/tasks/RetryButton'
+import { RetryButton, RetryWarning } from '@/components/tasks/RetryButton'
 import { StorageConfirmationDetails } from '@/components/tasks/StorageConfirmationDetails'
 import { TaskDetailsSheet } from '@/components/tasks/TaskDetailsSheet'
 import { TaskSubject } from '@/components/tasks/TaskSubject'
@@ -462,6 +462,7 @@ function TaskTable({
                   {task.retryable && (
                     <RetryButton
                       taskID={task.retry_task_id}
+                      describedBy={task.retry_warning ? `retry-warning-${task.id}` : undefined}
                       pending={retryingID === task.retry_task_id}
                       disabled={retryingID !== undefined || acknowledgingID !== undefined}
                       onRetry={onRetry}
@@ -495,15 +496,17 @@ function TaskTable({
 
 function TaskDetails({ task }: { task: TaskItem }) {
   const details = taskDetailsView(task)
+  const warning = task.retryable && task.retry_task_id != null && task.retry_warning
   const confirmation = task.storage_confirmation
   const attention = confirmation ? storageConfirmationAttentionView(confirmation.reason_code) : undefined
   return (
     <div className="flex flex-col gap-1">
       {details.value ? (
         <CopyableValue value={details.value} label={details.label} displayValue={details.value} maxLength={80} />
-      ) : !confirmation ? (
+      ) : !confirmation && !warning ? (
         <span className="text-muted-foreground">—</span>
       ) : null}
+      {warning && <RetryWarning id={`retry-warning-${task.id}`} message={warning} />}
       {confirmation && (
         <>
           {attention && attention.label !== details.value && (

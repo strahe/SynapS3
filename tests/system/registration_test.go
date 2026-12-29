@@ -51,10 +51,15 @@ func TestSystemSmallObjectsRegisterTogether(t *testing.T) {
 	}
 	waitForBucketReady(t, admin, bucket)
 
+	filecoin := harness.Filecoin()
+	filecoin.SetFunding(systemtest.StorageFunding{BatchDeposit: 1})
+	contentFor := func(i int) []byte {
+		return bytes.Repeat([]byte(fmt.Sprintf("synaps3-registration-%02d\n", i)), 2000)
+	}
 	group, ctx := errgroup.WithContext(t.Context())
 	for i := range objects {
 		group.Go(func() error {
-			content := bytes.Repeat([]byte(fmt.Sprintf("synaps3-registration-%02d\n", i)), 2000)
+			content := contentFor(i)
 			_, err := s3Client.PutObject(ctx, &awss3.PutObjectInput{
 				Bucket: aws.String(bucket), Key: aws.String(fmt.Sprintf("objects/%02d.bin", i)), Body: bytes.NewReader(content),
 			})
@@ -64,6 +69,28 @@ func TestSystemSmallObjectsRegisterTogether(t *testing.T) {
 	if err := group.Wait(); err != nil {
 		t.Fatalf("PutObject: %v", err)
 	}
+
+	waiting := e2e.Eventually(t, t.Context(), testwait.Timeout, "a full batch to wait for funding", func(ctx context.Context) (e2e.TaskItem, bool, error) {
+		var page e2e.TaskListResponse
+		_, err := admin.GetJSON(ctx, "/api/v1/tasks?scope=work&type=storage_commit", &page)
+		for _, task := range page.Tasks {
+			if task.WaitReason != nil && *task.WaitReason == "funding" {
+				return task, true, err
+			}
+		}
+		return e2e.TaskItem{}, false, err
+	})
+	calls := filecoin.Calls()
+	if waiting.RetryCount != 0 || calls.Commits != 0 || len(calls.LastBatchSizes) != maxPieces {
+		t.Fatalf("expected a full batch to wait without retries or submissions: %+v, %+v", waiting, calls)
+	}
+	size := uint64(len(contentFor(0)))
+	for _, quoted := range calls.LastBatchSizes {
+		if quoted != size {
+			t.Fatalf("batch quote = %v, want %d bytes per piece", calls.LastBatchSizes, size)
+		}
+	}
+	filecoin.SetFunding(systemtest.StorageFunding{})
 
 	e2e.Eventually(t, t.Context(), 60*time.Second, "every object stored on Filecoin", func(ctx context.Context) (string, bool, error) {
 		var list e2e.ObjectListResponse

@@ -288,7 +288,7 @@ type testServiceTerminator struct {
 	notPaidFor atomic.Bool
 }
 
-func (t *testServiceTerminator) TerminateService(_ context.Context, _ sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (t *testServiceTerminator) TerminateService(_ context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	t.calls.Add(1)
 	err := t.err
 	if t.result != nil && t.result.TxHash != "" && hooks.OnSubmitted != nil {
@@ -297,11 +297,11 @@ func (t *testServiceTerminator) TerminateService(_ context.Context, _ sdktypes.B
 	return t.result, err
 }
 
-func (t *testServiceTerminator) VerifyServicePayer(context.Context, sdktypes.BigInt) error {
+func (t *testServiceTerminator) VerifyTerminationTarget(context.Context, synapse.TerminationTarget) (*synapse.TerminationResult, error) {
 	if t.notPaidFor.Load() {
-		return fmt.Errorf("data set is paid for by another wallet: %w", synapse.ErrServicePaidByAnother)
+		return nil, fmt.Errorf("data set is paid for by another wallet: %w", synapse.ErrServicePaidByAnother)
 	}
-	return nil
+	return nil, nil
 }
 
 func (t *testServiceTerminator) ContextIdentity() storage.ContextIdentity {
@@ -5256,7 +5256,7 @@ func TestRetirementAdmissionFailureDoesNotEnterCleanupAttention(t *testing.T) {
 	}
 	taskRow, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
 		Type:  model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{ReplacementID: first.ID, DataSetID: target.ID, Generation: generation},
+		Input: storagereplacement.NewRetireInput(first.ID, target.ID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement admission task: %v", err)
@@ -5301,7 +5301,7 @@ type sequencedTerminator struct {
 	respond func(call int64) (*synapse.TerminationResult, error)
 }
 
-func (s *sequencedTerminator) TerminateService(_ context.Context, _ sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (s *sequencedTerminator) TerminateService(_ context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	result, err := s.respond(s.calls.Add(1))
 	if result != nil && result.TxHash != "" && hooks.OnSubmitted != nil {
 		err = errors.Join(err, hooks.OnSubmitted(result.TxHash))
@@ -5313,8 +5313,8 @@ func (s *sequencedTerminator) ContextIdentity() storage.ContextIdentity {
 	return testutil.DefaultContextIdentity
 }
 
-func (s *sequencedTerminator) VerifyServicePayer(context.Context, sdktypes.BigInt) error {
-	return nil
+func (s *sequencedTerminator) VerifyTerminationTarget(context.Context, synapse.TerminationTarget) (*synapse.TerminationResult, error) {
+	return nil, nil
 }
 
 // seedAbandonedTargetRetirement leaves the ready target of a superseded
@@ -5367,7 +5367,7 @@ func seedAbandonedTargetRetirement(t *testing.T, runtime handlerTestRuntime, seq
 	}
 	taskRow, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
 		Type:  model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{ReplacementID: first.ID, DataSetID: first.TargetDataSetID, Generation: generation},
+		Input: storagereplacement.NewRetireInput(first.ID, first.TargetDataSetID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement: %v", err)
@@ -5487,7 +5487,7 @@ type shutdownRelayTerminator struct {
 	reached chan struct{}
 }
 
-func (s *shutdownRelayTerminator) TerminateService(ctx context.Context, _ sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (s *shutdownRelayTerminator) TerminateService(ctx context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	s.calls.Add(1)
 	close(s.reached)
 	<-ctx.Done()
@@ -5568,7 +5568,7 @@ func seedSourceRetirement(t *testing.T, runtime handlerTestRuntime, sequence int
 	}
 	taskRow, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
 		Type:  model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{ReplacementID: replacement.ID, DataSetID: source.ID, Generation: generation},
+		Input: storagereplacement.NewRetireInput(replacement.ID, source.ID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement: %v", err)
@@ -5773,10 +5773,8 @@ func TestRetirementSubmissionWriteFailureRetainsReturnedEvidence(t *testing.T) {
 		t.Fatalf("next retirement generation: %v", err)
 	}
 	retirementTask, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
-		Type: model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{
-			ReplacementID: first.ID, DataSetID: target.ID, Generation: generation,
-		},
+		Type:  model.TaskTypeStorageDataSetRetire,
+		Input: storagereplacement.NewRetireInput(first.ID, target.ID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement task: %v", err)

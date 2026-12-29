@@ -8,13 +8,17 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/strahe/synaps3/internal/systemtest"
+	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
@@ -29,16 +33,30 @@ type replacementDataSet struct {
 }
 
 type replacementSummary struct {
-	ID          int64  `json:"id"`
-	Status      string `json:"status"`
-	WaitReason  string `json:"wait_reason"`
-	ItemsTotal  int    `json:"items_total"`
-	ItemsCopied int    `json:"items_copied"`
+	ID                  int64  `json:"id"`
+	Status              string `json:"status"`
+	WaitReason          string `json:"wait_reason"`
+	WaitMessage         string `json:"wait_message"`
+	RetryTaskID         int64  `json:"retry_task_id"`
+	RetirementAttention bool   `json:"retirement_attention"`
+	Progress            struct {
+		Phase string `json:"phase"`
+	} `json:"progress"`
+	ItemsTotal  int `json:"items_total"`
+	ItemsCopied int `json:"items_copied"`
 	Source      struct {
-		ProviderID string `json:"provider_id"`
-		Status     string `json:"status"`
+		DataSetID   string `json:"data_set_id"`
+		ProviderID  string `json:"provider_id"`
+		Status      string `json:"status"`
+		Termination *struct {
+			AttemptNo int `json:"attempt_no"`
+			Attempts  []struct {
+				TaskID int64 `json:"task_id"`
+			} `json:"attempts"`
+		} `json:"termination"`
 	} `json:"source"`
 	Target struct {
+		DataSetID  string `json:"data_set_id"`
 		ProviderID string `json:"provider_id"`
 		IsCurrent  bool   `json:"is_current"`
 	} `json:"target"`
@@ -91,21 +109,29 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 	}
 	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
 
-	// Wait until the object is durably stored on its replicas.
-	view := e2e.Eventually(t, t.Context(), 30*time.Second, "bucket replicas to become ready",
-		func(ctx context.Context) (bucketReplacementView, bool, error) {
-			var got bucketReplacementView
-			if _, err := admin.GetJSON(ctx, "/api/v1/buckets/"+bucket, &got); err != nil {
-				return got, false, err
-			}
-			ready := 0
-			for _, set := range got.DataSets {
-				if set.IsCurrent && set.Status == "ready" {
-					ready++
-				}
-			}
-			return got, ready > 0, nil
+	storedProvenance := func(key string) e2e.ProvenanceResponse {
+		t.Helper()
+		stored := waitForObject(t, admin, bucket, key, func(item e2e.ObjectListItem) bool {
+			return item.State == "stored" && item.Location.Filecoin && !item.Location.Cache
 		})
+		e2e.WaitForNoLiveTasks(t, t.Context(), admin, "upload_plan", "storage_commit", "cache_evict")
+		var provenance e2e.ProvenanceResponse
+		path := "/api/v1/buckets/" + bucket + "/objects/provenance?version_id=" + url.QueryEscape(stored.CurrentVersionID)
+		if _, err := admin.GetJSON(t.Context(), path, &provenance); err != nil {
+			t.Fatal(err)
+		}
+		return provenance
+	}
+	filecoin := harness.Filecoin()
+	provenance := storedProvenance(key)
+	piece, ok := filecoin.StoredPiece(provenance.PieceCID)
+	if !ok || encrypted && len(piece) <= len(content) || !encrypted && !bytes.Equal(piece, content) {
+		t.Fatalf("stored piece length = %d, object length = %d, encrypted = %t", len(piece), len(content), encrypted)
+	}
+	var view bucketReplacementView
+	if _, err := admin.GetJSON(t.Context(), "/api/v1/buckets/"+bucket, &view); err != nil {
+		t.Fatal(err)
+	}
 
 	var source replacementDataSet
 	for _, set := range view.DataSets {
@@ -183,8 +209,8 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 		t.Fatalf("eligible unused replacement providers = %d, want 1; candidates = %+v", eligibleUnused, candidates.Providers)
 	}
 
-	// One confirmation authorizes the new service, the switch, the migration,
-	// and retirement of the old service.
+	before := filecoin.Calls()
+	filecoin.SetFunding(systemtest.StorageFunding{UploadDeposit: 1e18, BatchNeedsApproval: true})
 	var confirmed replacementSummary
 	admin.PostJSON(t, t.Context(),
 		fmt.Sprintf("/api/v1/buckets/%s/data-sets/%d/replacement", bucket, source.ID),
@@ -200,41 +226,76 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 		t.Fatalf("automatic selection reused the retiring provider %s", source.ProviderID)
 	}
 
-	// Reads must keep working while the replacement runs.
-	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
-
-	// A coordinator that hits any dependency wait parks for uploadDependencyWaitDelay,
-	// which is a minute. The budget has to clear one of those plus the work either
-	// side of it, or a single transient wait fails the test rather than delaying it.
-	final := e2e.Eventually(t, t.Context(), 150*time.Second, "provider replacement to finish",
-		func(ctx context.Context) (bucketReplacementView, bool, error) {
+	wait := func(description string, ready func(replacementSummary) bool) replacementSummary {
+		t.Helper()
+		return e2e.Eventually(t, t.Context(), testwait.Timeout, description, func(ctx context.Context) (replacementSummary, bool, error) {
 			var got bucketReplacementView
-			if _, err := admin.GetJSON(ctx, "/api/v1/buckets/"+bucket, &got); err != nil {
-				return got, false, err
-			}
-			completed := false
+			_, err := admin.GetJSON(ctx, "/api/v1/buckets/"+bucket, &got)
 			for _, row := range got.Replacements {
 				if row.ID == confirmed.ID {
-					completed = row.Status == "completed"
-					break
+					return row, ready(row), err
 				}
 			}
-			if !completed {
-				return got, false, nil
-			}
-			sourceRetired, targetCurrent := false, false
-			for _, set := range got.DataSets {
-				sourceRetired = sourceRetired || set.ID == source.ID && set.Status == "retired"
-				targetCurrent = targetCurrent || set.CopyIndex == source.CopyIndex && set.IsCurrent && set.ProviderID == confirmed.Target.ProviderID
-			}
-			return got, sourceRetired && targetCurrent, nil
+			return replacementSummary{}, false, err
 		})
+	}
+	preparing := wait("replacement creation to wait for a deposit", func(row replacementSummary) bool {
+		return row.Progress.Phase == "prepare" && row.WaitReason == "funding"
+	})
+	if !strings.Contains(preparing.WaitMessage, "1 USDFC") {
+		t.Fatalf("creation funding message = %q", preparing.WaitMessage)
+	}
+	calls := filecoin.Calls()
+	if calls.Creates != before.Creates || calls.LastUploadSize != 127 || !slices.Equal(calls.LastUploadProviders, []string{confirmed.Target.ProviderID}) {
+		t.Fatalf("expected a minimum upload quote and no creation for provider %s: %+v", confirmed.Target.ProviderID, calls)
+	}
+	filecoin.SetFunding(systemtest.StorageFunding{BatchNeedsApproval: true})
+	migrating := wait("migration to wait for approval", func(row replacementSummary) bool {
+		return row.Progress.Phase == "migrate" && row.WaitReason == "funding"
+	})
+	if !strings.Contains(migrating.WaitMessage, "approval") {
+		t.Fatalf("migration funding message = %q", migrating.WaitMessage)
+	}
+	calls = filecoin.Calls()
+	if calls.Creates != before.Creates+1 || calls.Commits != before.Commits || calls.LastBatchDataSet != migrating.Target.DataSetID ||
+		!slices.Equal(calls.LastBatchSizes, []uint64{uint64(len(piece))}) {
+		t.Fatalf("expected a quote for %d bytes and no commit to %s: %+v", len(piece), migrating.Target.DataSetID, calls)
+	}
+	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
 
-	var completed replacementSummary
-	for _, row := range final.Replacements {
-		if row.ID == confirmed.ID {
-			completed = row
-		}
+	filecoin.SetTerminationMismatch(confirmed.Source.DataSetID)
+	filecoin.SetFunding(systemtest.StorageFunding{})
+	blocked := wait("retirement to stop on identity mismatch", func(row replacementSummary) bool {
+		return row.RetirementAttention
+	})
+	calls = filecoin.Calls()
+	if calls.Commits != before.Commits+1 || calls.TerminationChecks == 0 || calls.RelayTerminations != 0 || calls.DirectTerminations != 0 ||
+		blocked.Source.Termination != nil || blocked.WaitReason != "" || blocked.WaitMessage != "" || blocked.RetryTaskID == 0 {
+		t.Fatalf("expected migration and no termination attempt: %+v, %+v", calls, blocked)
+	}
+	var detail struct {
+		Task struct {
+			FailureReason string `json:"failure_reason"`
+		} `json:"task"`
+	}
+	taskPath := fmt.Sprintf("/api/v1/tasks/%d", blocked.RetryTaskID)
+	if _, err := admin.GetJSON(t.Context(), taskPath, &detail); err != nil || detail.Task.FailureReason != "termination_target_mismatch" {
+		t.Fatalf("retirement failure = %q, err = %v", detail.Task.FailureReason, err)
+	}
+	filecoin.SetTerminationMismatch("")
+	var retry struct {
+		TaskID int64 `json:"task_id"`
+	}
+	admin.PostJSON(t, t.Context(), taskPath+"/retry", nil, &retry)
+	completed := wait("provider replacement to finish", func(row replacementSummary) bool {
+		return row.Status == "completed"
+	})
+	e2e.WaitForNoLiveTasks(t, t.Context(), admin, "storage_dataset_retire", "provider_replacement_coordinate")
+	termination := completed.Source.Termination
+	after := filecoin.Calls()
+	if after.TerminationChecks <= calls.TerminationChecks || after.RelayTerminations != 1 || after.DirectTerminations != 0 ||
+		termination == nil || termination.AttemptNo != 1 || len(termination.Attempts) != 1 || termination.Attempts[0].TaskID != retry.TaskID {
+		t.Fatalf("expected a single relay by task %d: %+v, %+v", retry.TaskID, after, termination)
 	}
 	if completed.ItemsTotal == 0 || completed.ItemsCopied != completed.ItemsTotal {
 		t.Fatalf("migration progress = %d/%d, want everything copied", completed.ItemsCopied, completed.ItemsTotal)
@@ -247,6 +308,10 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 	}
 
 	// The slot now has two generations: the retired original and its successor.
+	var final bucketReplacementView
+	if _, err := admin.GetJSON(t.Context(), "/api/v1/buckets/"+bucket, &final); err != nil {
+		t.Fatal(err)
+	}
 	var current, retired *replacementDataSet
 	for i := range final.DataSets {
 		set := &final.DataSets[i]
@@ -259,7 +324,7 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 			retired = set
 		}
 	}
-	if current == nil || retired == nil {
+	if current == nil || current.ProviderID != confirmed.Target.ProviderID || retired == nil || retired.ID != source.ID {
 		t.Fatalf("slot generations = %+v, want one current and one retired", final.DataSets)
 	}
 	if current.Generation <= retired.Generation {
@@ -279,6 +344,12 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 		Bucket: aws.String(bucket), Key: aws.String(newKey), Body: bytes.NewReader(newContent),
 	}); err != nil {
 		t.Fatalf("PutObject after replacement: %v", err)
+	}
+	written := storedProvenance(newKey)
+	if !slices.ContainsFunc(written.Copies, func(copy e2e.ProvenanceCopy) bool {
+		return copy.Status == "committed" && copy.ProviderID == current.ProviderID && copy.DataSetID == completed.Target.DataSetID
+	}) {
+		t.Fatalf("new object missing from replacement data set %s: %+v", completed.Target.DataSetID, written.Copies)
 	}
 	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, newKey, newContent, newChecksum)
 

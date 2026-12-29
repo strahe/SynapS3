@@ -204,7 +204,7 @@ export function TaskDetailsSheet({
                 </div>
                 {task.retryable && (
                   <div className="flex max-w-full flex-col items-end gap-1 text-right">
-                    <RetryButton taskID={task.retry_task_id} />
+                    <RetryButton taskID={task.retry_task_id} warning={task.retry_warning} />
                     <span className="text-xs text-muted-foreground">
                       Retry starts a new task with a fresh retry allowance.
                     </span>

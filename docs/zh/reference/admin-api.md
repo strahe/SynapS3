@@ -162,7 +162,7 @@ description: 查询 SynapS3 Admin API 的认证方式、端点、请求字段和
 
 替换记录的 `source.termination` 和 `target.termination` 包含最新交易哈希、终止 `epoch`，以及记录各次终止尝试的 `attempts` 数组。各次尝试的 `receipt_status` 为 `0`（失败）、`1`（成功）或 `null`（未知）；`confirmed_tx_hash` 表示已上链的交易，不代表执行成功。`unsent_at` 不为空表示该次尝试没有发出交易。
 
-终止交易回执失败后，Retry 会先检查服务；如果服务仍未终止，可能提交一笔新的付费交易。结果未知时，Retry 只检查已记录的尝试；但如果经存储提供方发送的终止一直没有执行，且服务仍未终止，Retry 会改由付款钱包发送终止交易。如果什么都没有发出（例如付款账户欠费），解决原因后 Retry 会重新提交终止。
+Retry 会先检查服务是否仍然有效。如果终止交易已回滚，或多次检查仍未查到存储提供方的终止交易，Retry 可能通过付款钱包提交付费交易。如果交易尚未确认，或无法确定钱包是否已发出交易，Retry 只会查询状态。如果没有发出任何请求，请先排除原因（例如结清未付的存储费用），再重试。
 
 #### 替换状态
 
@@ -179,7 +179,7 @@ description: 查询 SynapS3 Admin API 的认证方式、端点、请求字段和
 
 `wait_reason` 取值：`target_creating`、`target_writable`、`target`（新存储提供方不可达）、`funding`、`readable_source`（没有可复制的副本或缓存）、`provider`、`source_writes`、`coverage` 和 `termination_epoch`。多数等待会自行解除。
 
-重试时，把 `retry_task_id` 传给 `POST /api/v1/tasks/{id}/retry`，重试会继续使用同一个存储提供方。要改选其他存储提供方，需要重新确认一次替换；这只能在旧存储提供方仍持有该副本时进行。新存储提供方接管后，再次确认会返回 `replacement_source_not_current`（旧副本）或 `replacement_active`（新副本），此时只能通过重试完成这次替换。
+`retryable` 为 `true` 时，查看 [`retry_warning`](#任务)，再把 `retry_task_id` 传给 `POST /api/v1/tasks/{id}/retry`，即可继续使用同一个存储提供方。只有旧存储提供方仍持有该副本时，才能重新确认替换并改选其他存储提供方。新存储提供方接管后，需通过重试完成替换。再次确认会返回 `replacement_source_not_current`（旧副本）或 `replacement_active`（新副本）。
 
 `progress` 报告 `phase`（`prepare`、`migrate`、`retire` 或 `none`）、`seeding_complete`、`items_total`、`items_processed`（`items_copied` + `items_no_longer_needed`）、`percent`（仅在 `seeding_complete` 后提供）、当前计数 `items_pending`、`items_active`、`items_retrying`、`items_waiting_source`、`items_failed` 和 `items_attention`，以及 `next_retry_at`。这些计数按唯一存储内容统计，不按对象版本统计。
 
@@ -198,7 +198,7 @@ description: 查询 SynapS3 Admin API 的认证方式、端点、请求字段和
 | --- | --- | --- |
 | `GET` | `/api/v1/commit-batches` | 列出批次。接受 `status`（`collecting`、`ready`、`submitted`、`confirmed`、`abandoned`）、`limit`（1 到 100，默认 20）和 `cursor`。 |
 | `GET` | `/api/v1/commit-batches/{id}` | 批次详情，包括 piece 和交易。 |
-| `POST` | `/api/v1/commit-batches/{id}/seal` | 请求提前提交下一批（**Submit next batch**）。请求体为空。 |
+| `POST` | `/api/v1/commit-batches/{id}/seal` | 下一批无需等到凑满（**Submit next batch**），仍需满足[提交条件](../configuration/model.md#批次)。请求体为空。 |
 | `GET` | `/api/v1/storage-confirmations` | 需要处理的批次。接受 `status=needs_attention` 和 `limit`。 |
 
 `storage-confirmations` 的每个条目包含 `request_id`、`task_id`、`provider_id`、`data_set_id`、`piece_count`、`piece_cids`、`tx_hash`、`confirmed_tx_hash`、`submit_error`（存储提供方的回复）、`reason_code`、`submitted_at` 和 `attention_at`。`storage-confirmations` 和 `commit-batches` 响应中的 `tx_hash` 表示提交交易的 hash，`confirmed_tx_hash` 表示链上确认交易的 hash；未知值为 `null`。存储提供方拒绝批次，或批次提交 15 分钟后仍未确认时，会出现在 `storage-confirmations` 中。用 `POST /api/v1/tasks/{task_id}/retry` 重试。
@@ -223,6 +223,14 @@ description: 查询 SynapS3 Admin API 的认证方式、端点、请求字段和
 任务包含 `type`、`operation`、`status`（`pending`、`running`、`completed`、`failed`、`cancelled`）、`presentation_status`（等待中的任务为 `queued`、`scheduled` 或 `waiting`）、`retryable`、`retry_task_id`、`retry_unavailable_reason`、`acknowledgeable`、`last_error`、`started_at` 和 `finished_at`。批次需要处理的 **Commit batch** 任务还包含 `storage_confirmation`；这类任务不能确认（返回 `409`），只能重试。
 
 **重试。** `POST /api/v1/tasks/{retry_task_id}/retry` 不带请求体，返回 `202` 和 `{"task_id": <new-id>}`。重复请求返回同一个新任务。任务不存在时返回 `404`；重试不安全时返回 `409` 并说明原因；服务繁忙时返回 `503`，稍后重发请求即可。API 中副本、替换和测速条目提供的 `retryable` 和 `retry_task_id` 都用于此端点。
+
+对于可重试的 `storage_dataset_retire` 任务，任务列表条目、任务详情和对应的替换记录都包含 `retry_warning`。该字段仅提示可能产生的费用，不授权重试或付款。
+
+| `retry_warning` | 含义 |
+| --- | --- |
+| 非空字符串 | 重试前应显示这条提醒，说明钱包可能需要支付交易费。 |
+| `""` | 服务端明确表示本次重试没有费用提醒，CLI 会跳过提醒。 |
+| 字段缺失 | 服务端未提供费用信息。其他任务或旧版服务端可能省略此字段。对于可重试的终止任务，CLI 会显示通用费用提醒。 |
 
 **确认。** 确认会把失败移到 `history`，不改变其结果，也不影响能否重试。批量端点接受可选的 `type` 和可选的 RFC 3339 时间 `failed_before`（默认：收到请求的时间），返回 `acknowledged`。包含未知字段、未知 `type`、无效时间或请求体超过 4 KiB 时返回 `400`。要确认的范围与统计结果完全一致，把预览返回的 `as_of` 作为 `failed_before` 传入：
 

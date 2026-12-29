@@ -31,6 +31,7 @@ type MockStorageClient struct {
 	UploadFunc              func(ctx context.Context, r io.Reader, opts *storage.UploadOptions) (*storage.UploadResult, error)
 	DownloadFunc            func(ctx context.Context, pieceCID cid.Cid, opts *storage.DownloadOptions) (io.ReadCloser, error)
 	PrepareUploadFunc       func(ctx context.Context, dataSize uint64, targets []synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error)
+	PrepareBatchFunc        func(ctx context.Context, pieceSizes []uint64, target synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error)
 	SelectUploadTargetsFunc func(ctx context.Context, opts storage.SelectUploadContextsOptions) ([]synapse.StorageTarget, error)
 	OpenProviderTargetFunc  func(ctx context.Context, providerID sdktypes.BigInt, opts storage.NewProviderContextOptions) (synapse.ProviderTarget, error)
 	OpenDataSetTargetFunc   func(ctx context.Context, dataSetID sdktypes.BigInt, opts storage.NewDataSetContextOptions) (synapse.DataSetTarget, error)
@@ -97,6 +98,13 @@ func (m *MockStorageClient) Download(ctx context.Context, pieceCID cid.Cid, opts
 func (m *MockStorageClient) PrepareUpload(ctx context.Context, dataSize uint64, targets []synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
 	if m.PrepareUploadFunc != nil {
 		return m.PrepareUploadFunc(ctx, dataSize, targets)
+	}
+	return &sdkcosts.MultiContextCosts{Ready: true}, nil
+}
+
+func (m *MockStorageClient) PrepareBatch(ctx context.Context, pieceSizes []uint64, target synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
+	if m.PrepareBatchFunc != nil {
+		return m.PrepareBatchFunc(ctx, pieceSizes, target)
 	}
 	return &sdkcosts.MultiContextCosts{Ready: true}, nil
 }
@@ -523,20 +531,20 @@ func (m *MockCache) DeleteUpload(ctx context.Context, uploadID string) error {
 // MockServiceTerminator is a configurable test double for
 // synapse.ServiceTerminator.
 type MockServiceTerminator struct {
-	TerminateServiceFunc func(ctx context.Context, dataSetID sdktypes.BigInt) (*synapse.TerminationResult, error)
-	// VerifyServicePayerFunc defaults to accepting every data set.
-	VerifyServicePayerFunc func(ctx context.Context, dataSetID sdktypes.BigInt) error
+	TerminateServiceFunc func(ctx context.Context, target synapse.TerminationTarget) (*synapse.TerminationResult, error)
+	// VerifyTerminationTargetFunc defaults to accepting every data set.
+	VerifyTerminationTargetFunc func(ctx context.Context, target synapse.TerminationTarget) (*synapse.TerminationResult, error)
 	// ContextIdentityValue overrides DefaultContextIdentity.
 	ContextIdentityValue storage.ContextIdentity
 }
 
-// VerifyServicePayer calls VerifyServicePayerFunc, accepting every data set when
+// VerifyTerminationTarget calls VerifyTerminationTargetFunc, accepting every data set when
 // no test sets it.
-func (m *MockServiceTerminator) VerifyServicePayer(ctx context.Context, dataSetID sdktypes.BigInt) error {
-	if m.VerifyServicePayerFunc != nil {
-		return m.VerifyServicePayerFunc(ctx, dataSetID)
+func (m *MockServiceTerminator) VerifyTerminationTarget(ctx context.Context, target synapse.TerminationTarget) (*synapse.TerminationResult, error) {
+	if m.VerifyTerminationTargetFunc != nil {
+		return m.VerifyTerminationTargetFunc(ctx, target)
 	}
-	return nil
+	return nil, nil
 }
 
 // ContextIdentity returns ContextIdentityValue, or DefaultContextIdentity when
@@ -548,9 +556,9 @@ func (m *MockServiceTerminator) ContextIdentity() storage.ContextIdentity {
 	return DefaultContextIdentity
 }
 
-func (m *MockServiceTerminator) TerminateService(ctx context.Context, dataSetID sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (m *MockServiceTerminator) TerminateService(ctx context.Context, target synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	if m.TerminateServiceFunc != nil {
-		result, err := m.TerminateServiceFunc(ctx, dataSetID)
+		result, err := m.TerminateServiceFunc(ctx, target)
 		if result != nil && result.TxHash != "" && hooks.OnSubmitted != nil {
 			err = errors.Join(err, hooks.OnSubmitted(result.TxHash))
 		}

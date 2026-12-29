@@ -156,13 +156,15 @@ SynapS3 把上传的 piece 按批次加入链上数据集，每个批次一笔�
 | 字段 | Settings 标签 | 作用 |
 | --- | --- | --- |
 | `worker.tasks.commit_max_pieces` | **Batch size** | 每笔交易最多包含的 piece 数。 |
-| `worker.tasks.commit_max_wait` | **Batch wait** | 最早的 piece 等待批次凑满的最长时间。`0s` 表示不等待，直接提交。 |
+| `worker.tasks.commit_max_wait` | **Batch wait** | 最早的 piece 等待批次凑满的最长时间。`0s` 表示跳过这段等待。 |
 | `worker.tasks.removal_max_pieces` | **Removal batch size** | 每笔删除交易最多包含的 piece 数。 |
 | `worker.tasks.removal_max_wait` | **Removal batch wait** | 收集待删除 piece 的最长等待时间。`0s` 表示不等待。 |
 | `worker.tasks.commit_max_backlog` | **Batch backlog** | 某个数据集等待提交的已传输 piece 达到该数量时，发往该数据集的新上传和新副本会等待。 |
-| `worker.tasks.commit_seal_on_cache_pressure` | **Submit batches early to free cache space** | 自动缓存清理释放不出足够空间时，提前提交批次。`cache.eviction_policy = none` 时无效。 |
+| `worker.tasks.commit_seal_on_cache_pressure` | **Submit batches early to free cache space** | 自动缓存清理释放不出足够空间时，不再等批次凑满。`cache.eviction_policy = none` 时无效。 |
 
-上传注册批次满足以下任一条件时提交：达到批次大小；最早的 piece 等到批次等待时间；数据集不再接收数据；在 **Batches** 页面点击 **Submit next batch**。每个数据集最多有四个已提交、待确认的批次，之后的批次排队等待。
+批次凑满、最早的 piece 达到等待时限，或数据集停止接收数据时，SynapS3 会尝试提交这一批。在 **Batches** 页面点击 **Submit next batch** 可以让下一批跳过这段等待。
+
+即使不等批次凑满，也要等支付账户有足够余额且已批准 FWSS 扣款才能提交。每个数据集最多有四个已提交、待确认的批次，之后的批次排队等待。
 
 等待提交的 piece 保留在本地缓存中。批次等待时间越长，缓存释放和从首个副本复制的其他副本就越晚。批次越小，交易越多，费用越高。
 

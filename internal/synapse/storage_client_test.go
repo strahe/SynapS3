@@ -355,6 +355,7 @@ func TestStorageServiceAdapterPrepareUploadPricesExistingDataSet(t *testing.T) {
 	reader := &uploadCostReader{
 		record: snapshot.record,
 		block:  789,
+		leaves: big.NewInt(16),
 		rail: payments.RailView{
 			From: payer, Token: token, Operator: recordKeeper, EndEpoch: new(big.Int),
 			PaymentRate: big.NewInt(13), LockupPeriod: big.NewInt(7200),
@@ -414,6 +415,35 @@ func TestStorageServiceAdapterPrepareUploadPricesExistingDataSet(t *testing.T) {
 		t.Fatalf("calculator refs = %+v, buffer = %v, want %+v with SDK defaults", costs.refs, costs.bufferEpochs, wantRefs)
 	}
 
+	sizes := []uint64{127, 1024, 127}
+	got, err = adapter.PrepareBatch(t.Context(), sizes, existing)
+	if err != nil || got != wantCosts || !reflect.DeepEqual(costs.pieceSizes, sizes) ||
+		!reflect.DeepEqual(costs.refs, wantRefs[:1]) || costs.bufferEpochs != nil {
+		t.Fatalf("PrepareBatch = %#v, %v, sizes = %v, refs = %+v, buffer = %v", got, err, costs.pieceSizes, costs.refs, costs.bufferEpochs)
+	}
+	original := *reader
+	for _, tc := range []struct {
+		name   string
+		change func()
+	}{
+		{"missing leaf count", func() { reader.leaves = nil }},
+		{"missing reserve", func() { reader.record.LifecycleReserveBalance = nil }},
+		{"missing pending payments", func() { reader.record.PendingOneTimePayments = nil }},
+		{"missing rail rate", func() { reader.rail.PaymentRate = nil }},
+		{"changed payer", func() { reader.record.Payer = common.HexToAddress("0x5005") }},
+		{"terminated payments", func() { reader.record.PDPEndEpoch = 100 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			*reader = original
+			tc.change()
+			costs.refs = nil
+			got, err := adapter.PrepareBatch(t.Context(), sizes, existing)
+			if err == nil || got != nil || costs.refs != nil || IsDataSetWriteBlocked(err) != (reader.record.PDPEndEpoch != 0) {
+				t.Fatalf("PrepareBatch = %#v, %v, refs = %+v", got, err, costs.refs)
+			}
+		})
+	}
+	*reader = original
 	reader.railErr = errors.New("rail unavailable")
 	costs.refs = nil
 	got, err = adapter.PrepareUpload(t.Context(), 4096, targets)
@@ -574,6 +604,7 @@ func (c *staticCostCalculator) CalculateMultiContextCosts(_ context.Context, _ c
 type uploadCostReader struct {
 	record  warmstorage.DataSetInfo
 	block   uint64
+	leaves  *big.Int
 	rail    payments.RailView
 	railErr error
 }
@@ -593,7 +624,7 @@ func (r *uploadCostReader) GetDataSetLeafCountAt(_ context.Context, id sdktypes.
 	if block != r.block || !id.Equal(r.record.DataSetID) {
 		return nil, errors.New("unexpected leaf count query")
 	}
-	return big.NewInt(16), nil
+	return r.leaves, nil
 }
 
 func (r *uploadCostReader) GetRailAt(_ context.Context, id sdktypes.BigInt, block uint64) (*payments.RailView, error) {

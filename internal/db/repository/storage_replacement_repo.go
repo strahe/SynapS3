@@ -621,12 +621,15 @@ func (r *BunStorageReplacementRepo) BeginRetirement(ctx context.Context, replace
 // BeginTerminationAttempt admits one request for the current retirement owner.
 // A new attempt requires a reverted predecessor; repeating its admission is inert.
 // A released attempt is admitted again in place, by its task or a successor, and
-// so is an unresolved one by a successor when ResumeUnresolved.
-func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context, input BeginTerminationAttemptInput) error {
+// so is an unresolved one by a successor when ResumeUnresolved. Only a relay
+// takeover returns the previous admission for restoration if the wallet never sends.
+func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context, input BeginTerminationAttemptInput) (*storagereplacement.TerminationAttempt, error) {
 	if input.AttemptNo <= 0 || input.PreviousAttemptNo < 0 || input.AttemptedAt.IsZero() {
-		return fmt.Errorf("admitting termination attempt: %w", ErrInvalidInput)
+		return nil, fmt.Errorf("admitting termination attempt: %w", ErrInvalidInput)
 	}
-	return runMaybeTx(ctx, r.db, func(db bun.IDB) error {
+	var priorRelay *storagereplacement.TerminationAttempt
+	err := runMaybeTx(ctx, r.db, func(db bun.IDB) error {
+		priorRelay = nil
 		termination, err := authorizeTerminationEvidence(ctx, db, RecordTerminationEvidenceInput{
 			ReplacementID: input.ReplacementID, DataSetID: input.DataSetID, Generation: input.Generation,
 			TaskID: input.TaskID, Role: input.Role,
@@ -641,10 +644,16 @@ func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context,
 		if err != nil {
 			return err
 		}
+		if input.ResumeUnresolved && (previous == nil || previous.AttemptNo != input.AttemptNo || previous.UnsentAt != nil ||
+			previous.TaskID == nil || previous.AttemptedAt == nil || previous.TxHash != nil || previous.ConfirmedTxHash != nil || previous.ReceiptStatus != nil) {
+			return ErrConflict
+		}
 		if previous != nil && previous.AttemptNo == input.AttemptNo {
 			owned := previous.TaskID != nil && *previous.TaskID == input.TaskID
-			unresolved := input.ResumeUnresolved && !owned && previous.TxHash == nil && previous.ConfirmedTxHash == nil && previous.ReceiptStatus == nil
-			if previous.UnsentAt != nil || unresolved {
+			if input.ResumeUnresolved && !owned {
+				priorRelay = previous
+			}
+			if previous.UnsentAt != nil || priorRelay != nil {
 				_, err := db.NewUpdate().Model((*storagereplacement.TerminationAttempt)(nil)).
 					Set("task_id = ?", input.TaskID).Set("attempted_at = ?", input.AttemptedAt).
 					Set("unsent_at = NULL").Set("updated_at = ?", time.Now().UTC()).Where("id = ?", previous.ID).Exec(ctx)
@@ -671,6 +680,10 @@ func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context,
 		_, err = db.NewInsert().Model(attempt).Exec(ctx)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return priorRelay, nil
 }
 
 // RecordTerminationEvidence preserves each attempt's immutable transaction pair
@@ -701,6 +714,10 @@ func (r *BunStorageReplacementRepo) RecordTerminationEvidence(ctx context.Contex
 				// An observed transaction without admission metadata is retained as
 				// evidence without attributing its submission to the observing task.
 				attempt = &storagereplacement.TerminationAttempt{TerminationID: termination.ID, AttemptNo: 1}
+			} else if input.AttemptNo == 0 && attempt.ReceiptStatus != nil && *attempt.ReceiptStatus == 0 &&
+				!attempt.HasHash(input.TxHash) && !attempt.HasHash(input.ConfirmedTxHash) {
+				// A late relay is independent of the reverted wallet transaction.
+				attempt = &storagereplacement.TerminationAttempt{TerminationID: termination.ID, AttemptNo: attempt.AttemptNo + 1}
 			}
 			if err := mergeTerminationAttempt(ctx, db, attempt, input); err != nil {
 				return err
@@ -716,8 +733,9 @@ func (r *BunStorageReplacementRepo) RecordTerminationEvidence(ctx context.Contex
 }
 
 // RecordTerminationUnsent releases the latest admission after the current
-// retirement owner proved that no transaction from it can land. Releasing again
-// is inert; an attempt with any transaction evidence cannot be released.
+// retirement owner proved that no transaction from it can land. Releasing an
+// already released admission is inert. Restoring a relay returns ownership to
+// its original task and requires the wallet task to own the admission.
 func (r *BunStorageReplacementRepo) RecordTerminationUnsent(ctx context.Context, input RecordTerminationEvidenceInput) error {
 	if input.AttemptNo <= 0 || input.TxHash != "" || input.ConfirmedTxHash != "" || input.ReceiptStatus != nil || input.Epoch != nil {
 		return fmt.Errorf("releasing termination attempt: %w", ErrInvalidInput)
@@ -734,6 +752,16 @@ func (r *BunStorageReplacementRepo) RecordTerminationUnsent(ctx context.Context,
 		if termination.Epoch != nil || attempt == nil || attempt.AttemptNo != input.AttemptNo || attempt.TaskID == nil ||
 			attempt.TxHash != nil || attempt.ConfirmedTxHash != nil || attempt.ReceiptStatus != nil {
 			return ErrConflict
+		}
+		if prior := input.RestoreRelay; prior != nil {
+			if prior.ID != attempt.ID || prior.TaskID == nil || prior.AttemptedAt == nil || prior.UnsentAt != nil ||
+				*attempt.TaskID != input.TaskID || attempt.UnsentAt != nil {
+				return ErrConflict
+			}
+			_, err = db.NewUpdate().Model(attempt).Set("task_id = ?", prior.TaskID).
+				Set("attempted_at = ?", prior.AttemptedAt).Set("updated_at = ?", time.Now().UTC()).
+				Where("id = ?", attempt.ID).Exec(ctx)
+			return err
 		}
 		if attempt.UnsentAt != nil {
 			return nil
@@ -842,8 +870,12 @@ func mergeTerminationAttempt(ctx context.Context, db bun.IDB, attempt *storagere
 	if !changed {
 		return nil
 	}
-	_, err := db.NewUpdate().Model((*storagereplacement.TerminationAttempt)(nil)).
-		Set("tx_hash = ?", attempt.TxHash).Set("confirmed_tx_hash = ?", attempt.ConfirmedTxHash).
+	update := db.NewUpdate().Model((*storagereplacement.TerminationAttempt)(nil))
+	if attempt.UnsentAt != nil {
+		// A later observed transaction cannot be attributed to an unsent request.
+		update = update.Set("task_id = NULL").Set("attempted_at = NULL")
+	}
+	_, err := update.Set("tx_hash = ?", attempt.TxHash).Set("confirmed_tx_hash = ?", attempt.ConfirmedTxHash).
 		Set("receipt_status = ?", attempt.ReceiptStatus).Set("unsent_at = NULL").Set("updated_at = ?", time.Now().UTC()).Where("id = ?", attempt.ID).Exec(ctx)
 	return err
 }
@@ -866,11 +898,13 @@ func withReplacementTerminations(q *bun.SelectQuery) *bun.SelectQuery {
 	return q.
 		ColumnExpr("storage_replacement.*").
 		ColumnExpr("COALESCE(source_attempt.attempt_no, 0) AS termination_attempt_no").
+		ColumnExpr("source_attempt.unsent_at IS NOT NULL AS termination_unsent").
 		ColumnExpr("source_attempt.tx_hash AS termination_tx_hash").
 		ColumnExpr("source_attempt.confirmed_tx_hash AS termination_confirmed_tx_hash").
 		ColumnExpr("source_attempt.receipt_status AS termination_receipt_status").
 		ColumnExpr("source_termination.epoch AS termination_epoch").
 		ColumnExpr("COALESCE(abandoned_attempt.attempt_no, 0) AS abandoned_termination_attempt_no").
+		ColumnExpr("abandoned_attempt.unsent_at IS NOT NULL AS abandoned_termination_unsent").
 		ColumnExpr("abandoned_attempt.tx_hash AS abandoned_termination_tx_hash").
 		ColumnExpr("abandoned_attempt.confirmed_tx_hash AS abandoned_termination_confirmed_tx_hash").
 		ColumnExpr("abandoned_attempt.receipt_status AS abandoned_termination_receipt_status").
@@ -878,13 +912,13 @@ func withReplacementTerminations(q *bun.SelectQuery) *bun.SelectQuery {
 		Join("LEFT JOIN storage_data_set_terminations AS source_termination"+
 			" ON source_termination.replacement_id = storage_replacement.id AND source_termination.role = ?",
 			storagereplacement.TerminationRoleSource).
-		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status"+
+		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status, unsent_at"+
 			" FROM storage_data_set_termination_attempts WHERE termination_id = source_termination.id"+
 			" ORDER BY attempt_no DESC LIMIT 1) AS source_attempt ON TRUE").
 		Join("LEFT JOIN storage_data_set_terminations AS abandoned_termination"+
 			" ON abandoned_termination.replacement_id = storage_replacement.id AND abandoned_termination.role = ?",
 			storagereplacement.TerminationRoleAbandonedTarget).
-		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status" +
+		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status, unsent_at" +
 			" FROM storage_data_set_termination_attempts WHERE termination_id = abandoned_termination.id" +
 			" ORDER BY attempt_no DESC LIMIT 1) AS abandoned_attempt ON TRUE")
 }
