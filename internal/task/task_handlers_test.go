@@ -4329,6 +4329,8 @@ func TestReplacementCoordinatorRetiresAfterCancelledItemsAreProcessed(t *testing
 	}
 }
 
+const replacementCopyFailureMessage = "Could not copy some data to the new provider. If payments ended, go to Tasks and retry any affected “Replicate data” tasks that show Retry. Then retry the replacement."
+
 func TestReplacementRecoversFailedMigrationWithinCoordinatorBudget(t *testing.T) {
 	dependencyLimit := 1
 	for _, tt := range []struct {
@@ -4439,7 +4441,7 @@ func TestReplacementRecoversFailedMigrationWithinCoordinatorBudget(t *testing.T)
 				if err := runtime.db.NewSelect().Model(&item).Where("replacement_id = ?", replacement.ID).Scan(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if err != nil || stored.Status != storagereplacement.StatusFailed || stored.LastError == nil || *stored.LastError != "Some stored content could not be copied to the new provider. Retry the replacement to try it again." ||
+				if err != nil || stored.Status != storagereplacement.StatusFailed || stored.LastError == nil || *stored.LastError != replacementCopyFailureMessage ||
 					coordinator.FailureReason == nil || *coordinator.FailureReason != "replacement_item_attention" || item.Status != storagereplacement.ItemStatusAttention || copyErr != nil || copyAfter.ActiveTaskID == nil {
 					t.Fatalf("attention = task %#v, replacement %#v, item %#v, copy %#v, errors %v %v", coordinator, stored, item, copyAfter, err, copyErr)
 				}
@@ -4535,7 +4537,7 @@ func TestReplacementRecoversFailedMigrationWithinCoordinatorBudget(t *testing.T)
 			}
 			coordinator = runOneStorageTask(t, runtime, coordinator, model.TaskStatusFailed)
 			stored, err = runtime.repos.Replacements.GetByID(ctx, replacement.ID)
-			if err != nil || stored.Status != storagereplacement.StatusFailed || coordinator.FailureReason == nil || *coordinator.FailureReason != "replacement_item_attention" || stored.LastError == nil || *stored.LastError != "Some stored content could not be copied to the new provider. Retry the replacement to try it again." {
+			if err != nil || stored.Status != storagereplacement.StatusFailed || coordinator.FailureReason == nil || *coordinator.FailureReason != "replacement_item_attention" || stored.LastError == nil || *stored.LastError != replacementCopyFailureMessage {
 				t.Fatalf("exhausted replacement = %#v, coordinator %#v, %v", stored, coordinator, err)
 			}
 			coordinator, err = runtime.service.Retry(ctx, coordinator.ID)

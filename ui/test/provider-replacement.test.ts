@@ -277,6 +277,17 @@ test('the next step never echoes the recorded error', () => {
   assert.equal(replacementNextStep(replacement({ status: 'migrating' })), null)
 })
 
+test('retryable migrations explain when to retry replication before the replacement', () => {
+  const failed = replacement({ status: 'failed', retryable: true })
+  assert.equal(
+    replacementNextStep(failed),
+    'If payments ended, go to Tasks and retry any affected “Replicate data” tasks that show Retry. Then retry the replacement.'
+  )
+  assert.doesNotMatch(replacementNextStep({ ...failed, retryable: false }) ?? '', /Replicate data/)
+  const preparing = { ...failed.progress, phase: 'prepare' as const }
+  assert.doesNotMatch(replacementNextStep({ ...failed, progress: preparing }) ?? '', /Replicate data/)
+})
+
 test('the next step offers a different provider only when one can be chosen', () => {
   const beforeHandover = replacement({ status: 'failed', source: { ...replacement().source, is_current: true } })
   assert.match(replacementNextStep(beforeHandover, true) ?? '', /different provider/)

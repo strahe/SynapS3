@@ -361,7 +361,8 @@ func (h *Handler) replacementCoordinateHandler() *taskengine.FuncHandler {
 			return h.retryReplacement(execution, row.ID, err, "replacement_progress_failed")
 		}
 		if snapshot.HasFailed {
-			return h.failReplacement(row.ID, errors.New("Some stored content could not be copied to the new provider. Retry the replacement to try it again."), "replacement_item_attention") //nolint:staticcheck // ST1005: this error is displayed directly to the user.
+			const message = "Could not copy some data to the new provider. If payments ended, go to Tasks and retry any affected “Replicate data” tasks that show Retry. Then retry the replacement."
+			return h.failReplacement(row.ID, errors.New(message), "replacement_item_attention") //nolint:staticcheck // ST1005: this error is displayed directly to the user.
 		}
 		if !snapshot.SeedingComplete || snapshot.HasPending {
 			return taskengine.Wait(model.TaskResumeModeRecover, "copy_work", "Waiting for stored content migration", nil)
@@ -658,6 +659,7 @@ func (h *Handler) waitForSourceWrites(
 	dependencies := make(map[int64]dependencyRetry)
 	waiting := false
 	retrying := false
+	message := "The old provider did not finish writes it had already accepted, so it cannot be shut down yet. Retry the replacement after the old provider recovers."
 	for i := range writes {
 		taskID := writes[i].WorkTaskID()
 		if taskID == nil {
@@ -675,6 +677,9 @@ func (h *Handler) waitForSourceWrites(
 			waiting = true
 			continue
 		}
+		if source.FailureReason != nil && *source.FailureReason == storagepull.FailurePaymentTerminated {
+			message = "Could not shut down the old provider. Payments ended before replication finished. In Tasks, retry the affected “Replicate data” tasks. Once they finish, retry the replacement."
+		}
 		decision, err := h.planDependencyRetry(ctx, execution, checkpoint, source)
 		if err != nil {
 			return h.retryReplacement(execution, replacement.ID, err, "replacement_retry_eligibility_failed")
@@ -685,7 +690,6 @@ func (h *Handler) waitForSourceWrites(
 			retrying = true
 		}
 	}
-	const message = "The old provider did not finish writes it had already accepted, so it cannot be shut down yet. Retry the replacement after the old provider recovers."
 	if !waiting && len(dependencies) > 0 {
 		return taskengine.Fail(errors.New(message), "replacement_source_write_failed", func(ctx context.Context, repos *repository.Repositories) error { //nolint:staticcheck // ST1005: this error is displayed directly to the user.
 			if _, err := repos.Replacements.LockCoordinatorTask(ctx, replacement.ID, replacement.TaskGeneration, execution.ID()); err != nil {

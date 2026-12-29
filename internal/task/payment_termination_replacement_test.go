@@ -61,6 +61,13 @@ func TestReplacementStopsOnPullPaymentTermination(t *testing.T) {
 			if stopped.FailureReason == nil || *stopped.FailureReason != "replacement_item_attention" || stopped.RetryCount != 0 {
 				t.Fatalf("replacement did not stop for operator recovery: %s", describeTask(stopped))
 			}
+			if derefTaskField(stopped.LastError) != replacementCopyFailureMessage {
+				t.Fatalf("migration recovery instructions: %s", describeTask(stopped))
+			}
+			failedPull := awaitTask(t, runtime, pull.ID, model.TaskStatusFailed)
+			if retryable := handlerTaskRetryable(t, runtime, failedPull); retryable != !tt.released {
+				t.Fatalf("Replicate data retryable = %v for released = %v", retryable, tt.released)
+			}
 			if next, err := runtime.repos.Tasks.GetDirectSuccessor(ctx, pull.ID); err != nil || next != nil {
 				t.Fatalf("automatic pull retry = %#v, %v", next, err)
 			}
@@ -109,6 +116,9 @@ func TestReplacementKeepsSourcePullAfterPaymentTermination(t *testing.T) {
 	stopped := runStorageTaskClaims(t, runtime, coordinator, model.TaskStatusFailed, 3)
 	if stopped.FailureReason == nil || *stopped.FailureReason != "replacement_source_write_failed" {
 		t.Fatalf("source retirement did not stop: %s", describeTask(stopped))
+	}
+	if derefTaskField(stopped.LastError) != "Could not shut down the old provider. Payments ended before replication finished. In Tasks, retry the affected “Replicate data” tasks. Once they finish, retry the replacement." {
+		t.Fatalf("source recovery instructions: %s", describeTask(stopped))
 	}
 	if next, err := runtime.repos.Tasks.GetDirectSuccessor(ctx, pull.ID); err != nil || next != nil {
 		t.Fatalf("automatic source pull retry = %#v, %v", next, err)

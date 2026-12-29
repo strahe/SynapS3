@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -70,16 +71,20 @@ func bindPullPaymentTarget(t *testing.T, runtime handlerTestRuntime, pipeline se
 
 func TestPullPaymentTermination(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		accepted bool
-		pending  int32
-		reply    string
-		keep     bool
+		name        string
+		lost        bool
+		pending     int32
+		reply       string
+		replayError int
 	}{
 		{name: "first send blocked"},
-		{name: "provider confirms failure", accepted: true, reply: "failed"},
-		{name: "provider confirms completion after another poll", accepted: true, pending: 1, reply: "complete"},
-		{name: "provider confirms only after manual retry", accepted: true, reply: "failed", keep: true},
+		{name: "provider confirms failure", reply: "failed"},
+		{name: "provider confirms completion after another poll", pending: 1, reply: "complete"},
+		{name: "provider confirms only after manual retry", reply: "failed", replayError: http.StatusConflict},
+		{name: "manual retry respects replay delay", reply: "failed", replayError: http.StatusTooManyRequests},
+		{name: "manual retry respects service outage delay", reply: "failed", replayError: http.StatusServiceUnavailable},
+		{name: "manual retry recovers lost response", lost: true, reply: "failed"},
+		{name: "manual retry confirms pending after lost response", lost: true, pending: 1, reply: "complete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -93,6 +98,7 @@ func TestPullPaymentTermination(t *testing.T) {
 			}
 			var calls atomic.Int32
 			var original atomic.Value
+			delayed := tc.replayError == http.StatusTooManyRequests || tc.replayError == http.StatusServiceUnavailable
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != "/pdp/piece/pull" || r.Header.Get("Authorization") != "" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -104,6 +110,9 @@ func TestPullPaymentTermination(t *testing.T) {
 				n := calls.Add(1)
 				if n == 1 {
 					original.Store(req)
+					if tc.lost {
+						panic(http.ErrAbortHandler)
+					}
 					_, _ = fmt.Fprint(w, `{"status":"pending","pieces":[]}`)
 					return
 				}
@@ -114,24 +123,31 @@ func TestPullPaymentTermination(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"status":"pending","pieces":[]}`)
 					return
 				}
-				if tc.keep && n == 2 {
-					w.WriteHeader(http.StatusConflict)
+				if tc.replayError != 0 && n == 2 {
+					if delayed {
+						w.Header().Set("Retry-After", "3600")
+					}
+					w.WriteHeader(tc.replayError)
 					return
 				}
 				_, _ = fmt.Fprintf(w, `{"status":%q,"pieces":[{"pieceCid":%q,"status":%q}]}`, tc.reply, pipeline.pieceCID.String(), tc.reply)
 			}))
 			defer server.Close()
-			if tc.accepted {
+			if tc.reply != "" {
 				bindPullPaymentTarget(t, runtime, pipeline, server, 0)
 				row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
-				if calls.Load() != 1 || row.WaitReason == nil || *row.WaitReason != "provider_confirmation" {
-					t.Fatalf("pull not accepted: %s", describeTask(row))
+				if calls.Load() != 1 || !tc.lost && (row.WaitReason == nil || *row.WaitReason != "provider_confirmation") {
+					t.Fatalf("unexpected initial pull: %s", describeTask(row))
 				}
 				wakeTask(t, runtime, row.ID)
 			}
 			bindPullPaymentTarget(t, runtime, pipeline, server, 123)
 			var wantCalls int32
-			if tc.accepted {
+			if tc.lost {
+				wantCalls = 1
+				row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+				wakeTask(t, runtime, row.ID)
+			} else if tc.reply != "" {
 				wantCalls = 2 + tc.pending
 				for n := int32(1); n < wantCalls; n++ {
 					row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
@@ -150,7 +166,7 @@ func TestPullPaymentTermination(t *testing.T) {
 				}
 			}
 			failed := runOneStorageTask(t, runtime, row, model.TaskStatusFailed)
-			if failed.FailureReason == nil || *failed.FailureReason != storagepull.FailurePaymentTerminated || failed.RetryCount != 0 || calls.Load() != wantCalls {
+			if failed.FailureReason == nil || *failed.FailureReason != storagepull.FailurePaymentTerminated || failed.RetryCount != row.RetryCount || calls.Load() != wantCalls {
 				t.Fatalf("pull termination = %s calls=%d", describeTask(failed), calls.Load())
 			}
 			var attempt storagepull.Attempt
@@ -158,7 +174,7 @@ func TestPullPaymentTermination(t *testing.T) {
 				t.Fatal(err)
 			}
 			copyRow := loadCopy(t, runtime, pipeline.target.ID)
-			if tc.keep {
+			if tc.lost || tc.replayError != 0 {
 				var request replayBody
 				if err := json.Unmarshal(original.Load().([]byte), &request); err != nil {
 					t.Fatal(err)
@@ -176,10 +192,35 @@ func TestPullPaymentTermination(t *testing.T) {
 					t.Fatal(err)
 				}
 				manual = runOneStorageTask(t, runtime, manual, model.TaskStatusPending)
+				if delayed {
+					if manual.AvailableAt.Before(time.Now().Add(59*time.Minute)) || manual.RetryCount != 0 || calls.Load() != wantCalls {
+						t.Fatalf("manual retry bypassed provider delay: %s", describeTask(manual))
+					}
+					expirePullQueueDeadline(t, runtime, manual)
+					wakeTask(t, runtime, manual.ID)
+					manual = runOneStorageTask(t, runtime, manual, model.TaskStatusPending)
+				}
+				if manual.ResumeMode != model.TaskResumeModeExecute || calls.Load() != wantCalls {
+					t.Fatalf("unexpected manual replay during recovery: %s", describeTask(manual))
+				}
+				if tc.lost && tc.pending > 0 {
+					wakeTask(t, runtime, manual.ID)
+					manual = runOneStorageTask(t, runtime, manual, model.TaskStatusPending)
+					wantCalls++
+					var checkpoint struct {
+						Accepted      bool `json:"accepted"`
+						ReplayOnBlock bool `json:"replay_on_block"`
+					}
+					if err := json.Unmarshal(manual.Checkpoint, &checkpoint); err != nil || !checkpoint.Accepted || checkpoint.ReplayOnBlock {
+						t.Fatalf("manual replay did not record acceptance: %+v, %v", checkpoint, err)
+					}
+					wakeTask(t, runtime, manual.ID)
+					manual = runOneStorageTask(t, runtime, manual, model.TaskStatusPending)
+				}
 				wakeTask(t, runtime, manual.ID)
 				runOneStorageTask(t, runtime, manual, model.TaskStatusFailed)
-				if calls.Load() != 3 {
-					t.Fatalf("requests after manual recovery = %d, want 3", calls.Load())
+				if calls.Load() != wantCalls+1 {
+					t.Fatalf("requests after manual recovery = %d, want %d", calls.Load(), wantCalls+1)
 				}
 				if err := runtime.db.NewSelect().Model(&attempt).WherePK().Scan(ctx); err != nil {
 					t.Fatal(err)

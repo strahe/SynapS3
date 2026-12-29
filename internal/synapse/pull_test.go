@@ -39,7 +39,7 @@ func TestReplayAcceptedPullStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := providerReply(t, http.StatusOK, tc.body)
-			status, err := target.ReplayAcceptedPull(t.Context(), info.CIDv2, "https://source.example/piece", []byte{1})
+			status, err := target.ReplayPull(t.Context(), info.CIDv2, "https://source.example/piece", []byte{1})
 			if status != tc.want || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("replay = %q, %v, want %q, %v", status, err, tc.want, tc.wantErr)
 			}
@@ -66,7 +66,7 @@ func TestReplayAcceptedPullRejectsRestrictedDataSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := target.ReplayAcceptedPull(t.Context(), info.CIDv2, "https://source.example/piece", []byte{1})
+	status, err := target.ReplayPull(t.Context(), info.CIDv2, "https://source.example/piece", []byte{1})
 	if status != "" || !errors.Is(err, storage.ErrAuthorization) {
 		t.Fatalf("restricted replay = %q, %v", status, err)
 	}
@@ -87,7 +87,7 @@ func TestReplayAcceptedPullDoesNotRetry(t *testing.T) {
 			}))
 			defer server.Close()
 			target := testDataSetTarget(t, server.URL, server.Client())
-			status, err := target.ReplayAcceptedPull(t.Context(), info.CIDv2, "https://source.example/piece", []byte{1})
+			status, err := target.ReplayPull(t.Context(), info.CIDv2, "https://source.example/piece", []byte{1})
 			httpErr, ok := errors.AsType[*pdp.HTTPError](err)
 			if status != "" || !ok || httpErr.StatusCode != code || calls.Load() != 1 {
 				t.Fatalf("replay = %q, %v, calls = %d", status, err, calls.Load())

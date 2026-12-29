@@ -61,20 +61,38 @@ test('current retry policy counts scheduled retries and available automatic retr
 
 test('Details shows current progress and keeps earlier errors separate', () => {
   const last_error = 'Previous request failed'
+  const task = { last_error, retryable: false }
   for (const status of ['pending', 'running', 'completed', 'cancelled'] as const) {
-    assert.deepEqual(taskDetailsView({ status, last_error, status_message: 'Checking storage transfer' }), {
+    assert.deepEqual(taskDetailsView({ ...task, status, status_message: 'Checking storage transfer' }), {
       value: 'Checking storage transfer',
       label: 'Task details',
       lastError: last_error,
     })
-    assert.equal(taskDetailsView({ status, last_error }).value, undefined)
+    assert.equal(taskDetailsView({ ...task, status }).value, undefined)
   }
-  assert.deepEqual(taskDetailsView({ status: 'failed', last_error, status_message: 'Earlier progress' }), {
+  assert.deepEqual(taskDetailsView({ ...task, status: 'failed', status_message: 'Earlier progress' }), {
     value: last_error,
     label: 'Task error',
     lastError: undefined,
   })
-  assert.equal(taskDetailsView({ status: 'pending', last_error, status_message: last_error }).lastError, undefined)
+  assert.equal(taskDetailsView({ ...task, status: 'pending', status_message: last_error }).lastError, undefined)
+})
+
+test('Payment termination hides provider diagnostics and offers retry only when available', () => {
+  const task = {
+    status: 'failed' as const,
+    failure_reason: 'pull_payment_terminated',
+    last_error: 'DataSetPDPPaymentTerminatedError: POST https://provider.example/pdp/piece/pull: 409 Conflict',
+    status_message: 'Raw provider response',
+  }
+  const reason = 'Could not replicate data. Data set payments ended.'
+  assert.deepEqual(taskDetailsView({ ...task, retryable: true }), {
+    value: `${reason} Retrying may start a new transfer.`,
+    label: 'Task error',
+    lastError: undefined,
+  })
+  const blocked = taskDetailsView({ ...task, retryable: false, last_error: undefined })
+  assert.equal(blocked.value, `${reason} See the bucket's Storage tab.`)
 })
 
 test('Took measures completed work from first start and rejects incomplete or invalid times', () => {

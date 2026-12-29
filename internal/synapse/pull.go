@@ -10,9 +10,9 @@ import (
 	"github.com/strahe/synapse-go/storage"
 )
 
-// ReplayAcceptedPull repeats the original public POST once. Curio may admit
-// new work if it no longer has the accepted request.
-func (c *dataSetTargetAdapter) ReplayAcceptedPull(ctx context.Context, pieceCID cid.Cid, sourceURL string, extraData []byte) (storage.PullStatus, error) {
+// ReplayPull repeats the original public POST once. Curio may admit
+// new work if it has no record of the request.
+func (c *dataSetTargetAdapter) ReplayPull(ctx context.Context, pieceCID cid.Cid, sourceURL string, extraData []byte) (storage.PullStatus, error) {
 	mode := strings.TrimSpace(c.dataSet.DataSetMetadata()["read"])
 	if mode != "" && !strings.EqualFold(mode, string(storage.ReadPublic)) {
 		return "", fmt.Errorf("%w: pull replay requires a public data set", storage.ErrAuthorization)
