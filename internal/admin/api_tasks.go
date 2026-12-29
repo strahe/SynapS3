@@ -13,6 +13,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/providerselect"
 	"github.com/strahe/synaps3/internal/storagecommit"
+	"github.com/strahe/synaps3/internal/storagereplacement"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 )
 
@@ -30,6 +31,7 @@ type taskListItem struct {
 	SupersededAt           *string `json:"superseded_at,omitempty"`
 	RetryTaskID            *int64  `json:"retry_task_id"`
 	Retryable              bool    `json:"retryable"`
+	RetryWarning           *string `json:"retry_warning,omitempty"`
 	RetryUnavailableReason string  `json:"retry_unavailable_reason,omitempty"`
 	Acknowledgeable        bool    `json:"acknowledgeable"`
 	WaitReason             *string `json:"wait_reason,omitempty"`
@@ -192,11 +194,24 @@ func validTaskType(taskType model.TaskType) bool {
 }
 
 func (s *Server) taskListItem(ctx context.Context, row *model.Task) taskListItem {
+	retryID, _, _ := s.inspectManualTaskRetry(ctx, row)
+	return s.taskItem(row, retryID)
+}
+
+func taskRetryWarning(row *model.Task, retryID *int64) *string {
+	if retryID == nil || row == nil || row.ID != *retryID || row.Type != model.TaskTypeStorageDataSetRetire {
+		return nil
+	}
+	return new(storagereplacement.RetirementRetryWarning(row))
+}
+
+func (s *Server) taskItem(row *model.Task, retryID *int64) taskListItem {
 	item := taskListItem{
 		ID: row.ID, Type: string(row.Type), Operation: taskOperationLabel(row.Type),
 		Status: string(row.Status), Presentation: taskPresentationStatus(row, time.Now()),
 		SubjectType: row.SubjectType, SubjectKey: row.SubjectKey,
-		RetryCount:    row.RetryCount,
+		RetryCount: row.RetryCount,
+		Retryable:  retryID != nil, RetryTaskID: retryID, RetryWarning: taskRetryWarning(row, retryID),
 		RetryOfTaskID: row.RetryOfTaskID, SupersededAt: formattedTime(row.SupersededAt),
 		WaitReason: row.WaitReason, FailureReason: row.FailureReason,
 		LastError: row.LastError, StatusMessage: row.StatusMessage,
@@ -207,20 +222,7 @@ func (s *Server) taskListItem(ctx context.Context, row *model.Task) taskListItem
 		item.MaxAttempts = new(policy.MaxAttempts)
 	}
 	if s.taskService != nil {
-		item.Retryable, _ = s.taskService.RetryableContext(ctx, row)
-		if item.Retryable {
-			item.RetryTaskID = &row.ID
-		}
 		item.Acknowledgeable = s.taskService.Acknowledgeable(row)
-	}
-	if row.Type == model.TaskTypeStorageDataSetEnsure && row.Status == model.TaskStatusFailed {
-		canonical, handled, err := s.replacementRetryTask(ctx, row)
-		if handled {
-			item.Retryable, item.RetryTaskID = err == nil && canonical != nil, nil
-			if item.Retryable {
-				item.RetryTaskID = &canonical.ID
-			}
-		}
 	}
 	if row.Status == model.TaskStatusRunning && row.WaitReason != nil && *row.WaitReason != "" {
 		item.WaitReason = nil
@@ -503,14 +505,14 @@ func (s *Server) handleAPIGetTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "task not found"})
 		return
 	}
-	item := s.taskListItem(r.Context(), row)
 	retryID, retryReason, err := s.inspectManualTaskRetry(r.Context(), row)
 	if err != nil {
 		s.logger.Error("api: failed to inspect task retry", "error", err, "taskID", id)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
-	item.Retryable, item.RetryTaskID, item.RetryUnavailableReason = retryID != nil, retryID, retryReason
+	item := s.taskItem(row, retryID)
+	item.RetryUnavailableReason = retryReason
 	items := []taskListItem{item}
 	if err := s.attachTaskStorageConfirmations(r.Context(), []model.Task{*row}, items); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
@@ -722,6 +724,9 @@ func (s *Server) replacementRetryTask(ctx context.Context, requested *model.Task
 }
 
 func (s *Server) inspectManualTaskRetry(ctx context.Context, row *model.Task) (*int64, string, error) {
+	if s.taskService == nil || row.Status != model.TaskStatusFailed {
+		return nil, "", nil
+	}
 	canonical, handled, err := s.replacementRetryTask(ctx, row)
 	if err != nil {
 		if reason, known := taskRetryUnavailableReason(err); known {
@@ -730,7 +735,7 @@ func (s *Server) inspectManualTaskRetry(ctx context.Context, row *model.Task) (*
 		return nil, "", err
 	}
 	if handled {
-		return s.inspectTaskRetry(ctx, canonical)
+		return &canonical.ID, "", nil
 	}
 	return s.inspectTaskRetry(ctx, row)
 }

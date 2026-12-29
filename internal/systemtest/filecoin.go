@@ -77,13 +77,17 @@ type FilecoinCalls struct {
 	LastBatchSizes      []uint64
 	Creates             int
 	Commits             int
+	TerminationChecks   int
+	RelayTerminations   int
+	DirectTerminations  int
 }
 
 // MemoryFilecoin is a concurrent, stateful Filecoin boundary for system tests.
 type MemoryFilecoin struct {
-	mu      sync.RWMutex
-	funding StorageFunding
-	calls   FilecoinCalls
+	mu                  sync.RWMutex
+	funding             StorageFunding
+	calls               FilecoinCalls
+	terminationMismatch string
 
 	providers              []sdktypes.BigInt
 	dataSets               map[string]*memoryDataSet
@@ -1109,7 +1113,6 @@ func (c *memoryDataSetTarget) PieceStatus(ctx context.Context, pieceCID cid.Cid)
 	return &storage.PieceStatus{Exists: true, PieceID: pieceID.Copy(), RetrievalURL: c.PieceURL(pieceCID)}, nil
 }
 
-// GetWalletInfo returns a complete, funded wallet snapshot.
 // ContextIdentity reports what this fake signs for, matching the identity its
 // provider contexts carry.
 func (m *MemoryFilecoin) ContextIdentity() storage.ContextIdentity {
@@ -1120,25 +1123,75 @@ func (m *MemoryFilecoin) ContextIdentity() storage.ContextIdentity {
 	}
 }
 
-// VerifyServicePayer accepts every data set: the fake only holds data sets its
-// own wallet created.
-func (m *MemoryFilecoin) VerifyServicePayer(context.Context, sdktypes.BigInt) error {
-	return nil
+// SetTerminationMismatch makes one chain record disagree with its binding.
+// An empty ID restores normal checks.
+func (m *MemoryFilecoin) SetTerminationMismatch(dataSetID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.terminationMismatch = dataSetID
 }
 
-// TerminateService ends a data set's service. The fake reports an end of term
-// the chain has already reached, because a system test exercises the operator
-// flow rather than chain timing; use terminationDelay to make retirement wait.
-func (m *MemoryFilecoin) TerminateService(_ context.Context, dataSetID sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (m *MemoryFilecoin) VerifyTerminationTarget(ctx context.Context, target synapse.TerminationTarget) (*synapse.TerminationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
-	key := dataSetID.String()
+	defer m.mu.Unlock()
+	m.calls.TerminationChecks++
+	id := target.DataSetID.String()
+	dataSet := m.dataSets[id]
+	if id == m.terminationMismatch || dataSet == nil || !dataSet.provider.Equal(target.ProviderID) || !dataSet.clientID.Equal(target.ClientDataSetID) {
+		return nil, synapse.ErrTerminationTargetMismatch
+	}
+	if epoch, ok := m.terminated[id]; ok {
+		return &synapse.TerminationResult{EndEpoch: &epoch}, nil
+	}
+	return nil, nil
+}
+
+func (m *MemoryFilecoin) ObserveTermination(ctx context.Context, target synapse.TerminationTarget, known synapse.TerminationResult) (*synapse.TerminationResult, bool, error) {
+	if ended, err := m.VerifyTerminationTarget(ctx, target); err != nil || ended != nil {
+		return ended, false, err
+	}
+	if known.TxHash != "" || known.ConfirmedTxHash != "" {
+		return &known, true, nil
+	}
+	return nil, false, synapse.ErrTerminationRequestAbsent
+}
+
+func (m *MemoryFilecoin) TerminateService(ctx context.Context, target synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+	return m.terminate(ctx, target, hooks, false)
+}
+
+func (m *MemoryFilecoin) TerminateServiceDirect(ctx context.Context, target synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+	return m.terminate(ctx, target, hooks, true)
+}
+
+func (m *MemoryFilecoin) terminate(ctx context.Context, target synapse.TerminationTarget, hooks synapse.TerminationHooks, direct bool) (*synapse.TerminationResult, error) {
+	if ended, err := m.VerifyTerminationTarget(ctx, target); err != nil {
+		return nil, errors.Join(synapse.ErrTerminationNotSent, err)
+	} else if ended != nil {
+		return ended, nil
+	}
+	if direct && hooks.BeforeDirect != nil {
+		if err := hooks.BeforeDirect(); err != nil {
+			return nil, errors.Join(synapse.ErrTerminationNotSent, err)
+		}
+	}
+	m.mu.Lock()
+	if direct {
+		m.calls.DirectTerminations++
+	} else {
+		m.calls.RelayTerminations++
+	}
+	key := target.DataSetID.String()
 	endEpoch, ok := m.terminated[key]
 	if !ok {
 		endEpoch = m.epoch + m.terminationDelay
 		m.terminated[key] = endEpoch
 	}
 	m.mu.Unlock()
-	result := &synapse.TerminationResult{TxHash: "0xterminate" + key}
+	result := &synapse.TerminationResult{TxHash: common.BigToHash(target.DataSetID.Big()).Hex()}
 	if hooks.OnSubmitted != nil {
 		if err := hooks.OnSubmitted(result.TxHash); err != nil {
 			return result, err

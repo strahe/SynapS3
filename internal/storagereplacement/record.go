@@ -41,11 +41,13 @@ type Replacement struct {
 
 	// The current transaction is projected from the latest attempt; the epoch
 	// belongs to the service and can be observed independently of that attempt.
+	TerminationUnsent                   bool    `bun:",scanonly"`
 	TerminationAttemptNo                int64   `bun:",scanonly"`
 	TerminationTxHash                   *string `bun:",scanonly"`
 	TerminationConfirmedTxHash          *string `bun:",scanonly"`
 	TerminationReceiptStatus            *uint64 `bun:",scanonly"`
 	TerminationEpoch                    *int64  `bun:",scanonly"`
+	AbandonedTerminationUnsent          bool    `bun:",scanonly"`
 	AbandonedTerminationAttemptNo       int64   `bun:",scanonly"`
 	AbandonedTerminationTxHash          *string `bun:",scanonly"`
 	AbandonedTerminationConfirmedTxHash *string `bun:",scanonly"`

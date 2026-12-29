@@ -276,9 +276,9 @@ export function providerCandidateMatches(candidate: ReplacementProviderCandidate
 
 export function replacementConfirmationDescription(dataSet: StorageDataSetSummary) {
   const description = dataSet.data_set_id
-    ? 'This starts paying a new provider. Once it is ready, new uploads go there. The old provider is ended after existing objects are readable on the new one.'
+    ? 'You start paying the new provider. New uploads go there once it is ready. When it can serve your existing objects, SynapS3 asks to end the old service. You keep paying the old provider until its service ends. If your wallet sends the request directly, you pay a transaction fee.'
     : 'This creates a replica on the new provider. Storage charges start when its setup succeeds. New uploads that need this replica wait until the new provider is ready.'
   return dataSet.replacement_has_late_service_risk || (!dataSet.data_set_id && dataSet.client_data_set_id)
-    ? `${description} An earlier request may still create a paid data set; this replacement will not close it.`
+    ? `${description} An earlier request may still create a paid data set. This replacement will not close it.`
     : description
 }

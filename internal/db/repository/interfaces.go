@@ -799,6 +799,8 @@ type AttachReplacementTargetCopyInput struct {
 }
 
 type RecordTerminationEvidenceInput struct {
+	// RestoreRelay retains the prior relay when a successor proves its wallet sent nothing.
+	RestoreRelay    *storagereplacement.TerminationAttempt
 	ReplacementID   int64
 	DataSetID       int64
 	Generation      int64

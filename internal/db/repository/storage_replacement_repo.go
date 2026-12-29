@@ -701,6 +701,10 @@ func (r *BunStorageReplacementRepo) RecordTerminationEvidence(ctx context.Contex
 				// An observed transaction without admission metadata is retained as
 				// evidence without attributing its submission to the observing task.
 				attempt = &storagereplacement.TerminationAttempt{TerminationID: termination.ID, AttemptNo: 1}
+			} else if input.AttemptNo == 0 && attempt.ReceiptStatus != nil && *attempt.ReceiptStatus == 0 &&
+				!sameTerminationHash(attempt, input.TxHash) && !sameTerminationHash(attempt, input.ConfirmedTxHash) {
+				// A late relay is independent of the reverted wallet transaction.
+				attempt = &storagereplacement.TerminationAttempt{TerminationID: termination.ID, AttemptNo: attempt.AttemptNo + 1}
 			}
 			if err := mergeTerminationAttempt(ctx, db, attempt, input); err != nil {
 				return err
@@ -734,6 +738,16 @@ func (r *BunStorageReplacementRepo) RecordTerminationUnsent(ctx context.Context,
 		if termination.Epoch != nil || attempt == nil || attempt.AttemptNo != input.AttemptNo || attempt.TaskID == nil ||
 			attempt.TxHash != nil || attempt.ConfirmedTxHash != nil || attempt.ReceiptStatus != nil {
 			return ErrConflict
+		}
+		if prior := input.RestoreRelay; prior != nil {
+			if prior.ID != attempt.ID || prior.TaskID == nil || prior.AttemptedAt == nil || prior.UnsentAt != nil ||
+				*attempt.TaskID != input.TaskID || attempt.UnsentAt != nil {
+				return ErrConflict
+			}
+			_, err = db.NewUpdate().Model(attempt).Set("task_id = ?", prior.TaskID).
+				Set("attempted_at = ?", prior.AttemptedAt).Set("updated_at = ?", time.Now().UTC()).
+				Where("id = ?", attempt.ID).Exec(ctx)
+			return err
 		}
 		if attempt.UnsentAt != nil {
 			return nil
@@ -798,6 +812,11 @@ func latestTerminationAttempt(ctx context.Context, db bun.IDB, terminationID int
 	return attempt, err
 }
 
+func sameTerminationHash(attempt *storagereplacement.TerminationAttempt, hash string) bool {
+	return hash != "" && ((attempt.TxHash != nil && hash == *attempt.TxHash) ||
+		(attempt.ConfirmedTxHash != nil && hash == *attempt.ConfirmedTxHash))
+}
+
 func mergeTerminationAttempt(ctx context.Context, db bun.IDB, attempt *storagereplacement.TerminationAttempt, input RecordTerminationEvidenceInput) error {
 	if (attempt.TxHash != nil && input.TxHash != "" && *attempt.TxHash != input.TxHash) ||
 		(attempt.ConfirmedTxHash != nil && input.ConfirmedTxHash != "" && *attempt.ConfirmedTxHash != input.ConfirmedTxHash) ||
@@ -842,8 +861,12 @@ func mergeTerminationAttempt(ctx context.Context, db bun.IDB, attempt *storagere
 	if !changed {
 		return nil
 	}
-	_, err := db.NewUpdate().Model((*storagereplacement.TerminationAttempt)(nil)).
-		Set("tx_hash = ?", attempt.TxHash).Set("confirmed_tx_hash = ?", attempt.ConfirmedTxHash).
+	update := db.NewUpdate().Model((*storagereplacement.TerminationAttempt)(nil))
+	if attempt.UnsentAt != nil {
+		// A later observed transaction cannot be attributed to an unsent request.
+		update = update.Set("task_id = NULL").Set("attempted_at = NULL")
+	}
+	_, err := update.Set("tx_hash = ?", attempt.TxHash).Set("confirmed_tx_hash = ?", attempt.ConfirmedTxHash).
 		Set("receipt_status = ?", attempt.ReceiptStatus).Set("unsent_at = NULL").Set("updated_at = ?", time.Now().UTC()).Where("id = ?", attempt.ID).Exec(ctx)
 	return err
 }
@@ -866,11 +889,13 @@ func withReplacementTerminations(q *bun.SelectQuery) *bun.SelectQuery {
 	return q.
 		ColumnExpr("storage_replacement.*").
 		ColumnExpr("COALESCE(source_attempt.attempt_no, 0) AS termination_attempt_no").
+		ColumnExpr("source_attempt.unsent_at IS NOT NULL AS termination_unsent").
 		ColumnExpr("source_attempt.tx_hash AS termination_tx_hash").
 		ColumnExpr("source_attempt.confirmed_tx_hash AS termination_confirmed_tx_hash").
 		ColumnExpr("source_attempt.receipt_status AS termination_receipt_status").
 		ColumnExpr("source_termination.epoch AS termination_epoch").
 		ColumnExpr("COALESCE(abandoned_attempt.attempt_no, 0) AS abandoned_termination_attempt_no").
+		ColumnExpr("abandoned_attempt.unsent_at IS NOT NULL AS abandoned_termination_unsent").
 		ColumnExpr("abandoned_attempt.tx_hash AS abandoned_termination_tx_hash").
 		ColumnExpr("abandoned_attempt.confirmed_tx_hash AS abandoned_termination_confirmed_tx_hash").
 		ColumnExpr("abandoned_attempt.receipt_status AS abandoned_termination_receipt_status").
@@ -878,13 +903,13 @@ func withReplacementTerminations(q *bun.SelectQuery) *bun.SelectQuery {
 		Join("LEFT JOIN storage_data_set_terminations AS source_termination"+
 			" ON source_termination.replacement_id = storage_replacement.id AND source_termination.role = ?",
 			storagereplacement.TerminationRoleSource).
-		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status"+
+		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status, unsent_at"+
 			" FROM storage_data_set_termination_attempts WHERE termination_id = source_termination.id"+
 			" ORDER BY attempt_no DESC LIMIT 1) AS source_attempt ON TRUE").
 		Join("LEFT JOIN storage_data_set_terminations AS abandoned_termination"+
 			" ON abandoned_termination.replacement_id = storage_replacement.id AND abandoned_termination.role = ?",
 			storagereplacement.TerminationRoleAbandonedTarget).
-		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status" +
+		Join("LEFT JOIN LATERAL (SELECT attempt_no, tx_hash, confirmed_tx_hash, receipt_status, unsent_at" +
 			" FROM storage_data_set_termination_attempts WHERE termination_id = abandoned_termination.id" +
 			" ORDER BY attempt_no DESC LIMIT 1) AS abandoned_attempt ON TRUE")
 }

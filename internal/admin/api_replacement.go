@@ -47,18 +47,19 @@ type startReplacementRequest struct {
 // Counts are deliberately named for what they measure: a confirmation talks
 // about referenced versions, progress talks about stored content.
 type providerReplacementResponse struct {
-	ID                     int64  `json:"id"`
-	BucketName             string `json:"bucket_name"`
-	CopyIndex              int    `json:"copy_index"`
-	Status                 string `json:"status"`
-	WaitReason             string `json:"wait_reason,omitempty"`
-	WaitMessage            string `json:"wait_message,omitempty"`
-	FailureReason          string `json:"failure_reason,omitempty"`
-	Retryable              bool   `json:"retryable"`
-	RetryTaskID            *int64 `json:"retry_task_id"`
-	RetryUnavailableReason string `json:"retry_unavailable_reason,omitempty"`
-	RetirementAttention    bool   `json:"retirement_attention,omitempty"`
-	SelectionMode          string `json:"selection_mode"`
+	ID                     int64   `json:"id"`
+	BucketName             string  `json:"bucket_name"`
+	CopyIndex              int     `json:"copy_index"`
+	Status                 string  `json:"status"`
+	WaitReason             string  `json:"wait_reason,omitempty"`
+	WaitMessage            string  `json:"wait_message,omitempty"`
+	FailureReason          string  `json:"failure_reason,omitempty"`
+	Retryable              bool    `json:"retryable"`
+	RetryTaskID            *int64  `json:"retry_task_id"`
+	RetryWarning           *string `json:"retry_warning,omitempty"`
+	RetryUnavailableReason string  `json:"retry_unavailable_reason,omitempty"`
+	RetirementAttention    bool    `json:"retirement_attention,omitempty"`
+	SelectionMode          string  `json:"selection_mode"`
 
 	Source replacementDataSetResponse `json:"source"`
 	Target replacementDataSetResponse `json:"target"`
@@ -705,6 +706,7 @@ func (s *Server) providerReplacementResponseWithProgress(
 	identities := s.providerIdentities(ctx, replacementProviderIDs(source, target))
 	response := providerReplacementResponse{
 		Retryable: retryID != nil, RetryTaskID: retryID, RetryUnavailableReason: retryReason,
+		RetryWarning:  taskRetryWarning(retryTask, retryID),
 		ID:            row.ID,
 		BucketName:    bucketName,
 		CopyIndex:     row.CopyIndex,

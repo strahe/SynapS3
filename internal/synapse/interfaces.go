@@ -105,16 +105,17 @@ type ServiceTerminator interface {
 	// TerminateService wraps its error with ErrTerminationNotSent when nothing
 	// left the process, and with ErrTerminationTransactionNotSent when only a
 	// provider relay request may have.
-	TerminateService(ctx context.Context, dataSetID sdktypes.BigInt, hooks TerminationHooks) (*TerminationResult, error)
-	// VerifyServicePayer reads the data set's record and fails with
-	// ErrServicePaidByAnother when this wallet does not pay for it; any other
-	// error means the record could not be read. It sends nothing, so a caller can
-	// check before committing to a termination.
-	VerifyServicePayer(ctx context.Context, dataSetID sdktypes.BigInt) error
+	TerminateService(ctx context.Context, target TerminationTarget, hooks TerminationHooks) (*TerminationResult, error)
+	VerifyTerminationTarget(ctx context.Context, target TerminationTarget) (*TerminationResult, error)
 	// ContextIdentity reports the payer, chain, and record keeper this
 	// terminator signs for, so a caller can tell that a recorded request was
 	// made under another one.
 	ContextIdentity() storage.ContextIdentity
+}
+
+// TerminationTarget identifies the original binding, including a client ID of zero.
+type TerminationTarget struct {
+	DataSetID, ProviderID, ClientDataSetID sdktypes.BigInt
 }
 
 // TerminationResult retains submission evidence and the verified service end,

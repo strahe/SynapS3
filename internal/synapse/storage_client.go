@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"time"
 
 	"github.com/strahe/synapse-go/pdp"
 
@@ -33,6 +32,8 @@ type StorageServiceAdapter struct {
 	service          *storage.Service
 	terminator       storageServiceTerminator
 	terminationChain terminationTransactionReader
+	payments         storage.PaymentStateReader
+	paymentToken     common.Address
 	dataSets         dataSetStateReader
 	writable         dataSetWriteReader
 	identity         storage.ContextIdentity
@@ -40,8 +41,6 @@ type StorageServiceAdapter struct {
 	cleanup          *cleanupPieceReader
 	providerHTTP     *http.Client
 	transferCounters *observability.TransferCounters
-	// relayWaitSlice overrides terminationWaitSlice when positive.
-	relayWaitSlice time.Duration
 }
 
 // AdaptStorageService wraps the SDK storage service. dataSets reads the FWSS

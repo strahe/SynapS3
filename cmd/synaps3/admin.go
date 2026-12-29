@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/strahe/synaps3/internal/config"
+	"github.com/strahe/synaps3/internal/model"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -445,17 +446,22 @@ func adminTaskCommand() *cli.Command {
 					if err != nil {
 						return err
 					}
-					if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
+					id, err := strconv.ParseInt(taskID, 10, 64)
+					if err != nil {
 						return fmt.Errorf("invalid task id %q", taskID)
 					}
 					client, opts, err := newAdminClientFromCommand(ctx, cmd)
 					if err != nil {
 						return err
 					}
+					path := "/api/v1/tasks/" + url.PathEscape(taskID)
+					if warning := client.taskRetryWarning(ctx, path, id); warning != "" {
+						_, _ = fmt.Fprintln(cmd.Root().ErrWriter, warning)
+					}
 					var resp struct {
 						TaskID int64 `json:"task_id"`
 					}
-					if err := client.postJSON(ctx, "/api/v1/tasks/"+url.PathEscape(taskID)+"/retry", nil, &resp, false); err != nil {
+					if err := client.postJSON(ctx, path+"/retry", nil, &resp, false); err != nil {
 						return err
 					}
 					if opts.JSON {
@@ -1252,6 +1258,28 @@ func validateAdminRole(role string, allowEmpty bool) error {
 
 type adminTaskAcknowledgeResult struct {
 	Acknowledged int `json:"acknowledged"`
+}
+
+func (c *adminAPIClient) taskRetryWarning(ctx context.Context, path string, id int64) string {
+	const fallback = "Could not check retry costs. Retrying may incur a wallet transaction fee."
+	var detail struct {
+		Task struct {
+			ID           int64          `json:"id"`
+			Type         model.TaskType `json:"type"`
+			Retryable    *bool          `json:"retryable"`
+			RetryWarning *string        `json:"retry_warning"`
+		} `json:"task"`
+	}
+	if err := c.getJSON(ctx, path, &detail); err != nil || detail.Task.ID != id || detail.Task.Type == "" {
+		return fallback
+	}
+	if detail.Task.RetryWarning != nil {
+		return *detail.Task.RetryWarning
+	}
+	if detail.Task.Type == model.TaskTypeStorageDataSetRetire && (detail.Task.Retryable == nil || *detail.Task.Retryable) {
+		return fallback
+	}
+	return ""
 }
 
 func acknowledgeSingleTask(ctx context.Context, cmd *cli.Command) error {

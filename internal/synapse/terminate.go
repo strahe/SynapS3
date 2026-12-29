@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
-	"net"
 	"net/http"
 	"time"
 
@@ -14,18 +14,13 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/strahe/synapse-go/pdp"
+	"github.com/strahe/synapse-go/spregistry"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
 	"github.com/strahe/synapse-go/warmstorage"
 )
 
-const (
-	providerTerminationWaitTimeout = 30 * time.Second
-	// terminationWaitSlice bounds how long a relayed hash the SDK has seen can
-	// stay unrecorded.
-	terminationWaitSlice    = 3 * time.Second
-	terminationPollInterval = time.Second
-)
+const providerTerminationSubmitTimeout = 30 * time.Second
 
 type storageServiceTerminator interface {
 	SubmitTerminateService(context.Context, sdktypes.BigInt, *storage.TerminateServiceOptions) (*storage.TerminateServiceSubmission, error)
@@ -38,16 +33,21 @@ type dataSetStateReader interface {
 }
 
 type terminationTransactionReader interface {
+	blockNumberSource
 	TransactionReceipt(context.Context, common.Hash) (*ethtypes.Receipt, error)
 	TransactionByHash(context.Context, common.Hash) (*ethtypes.Transaction, bool, error)
 }
 
-// ConfigureTerminationChain uses the existing chain connection to observe saved transactions.
-func (s *StorageServiceAdapter) ConfigureTerminationChain(chain terminationTransactionReader) {
+// ConfigureTerminationChain supplies the transaction and payer state for retirement.
+func (s *StorageServiceAdapter) ConfigureTerminationChain(chain terminationTransactionReader, payments storage.PaymentStateReader, token common.Address) {
 	s.terminationChain = chain
+	s.payments = payments
+	s.paymentToken = token
 }
 
 var (
+	ErrTerminationTargetMismatch    = errors.New("data set does not match the original storage binding")
+	ErrTerminationRelayUnavailable  = errors.New("provider has no registered active PDP offering")
 	ErrTerminationEvidenceConflict  = errors.New("termination evidence conflicts with the saved transaction")
 	ErrTerminationTransactionFailed = errors.New("termination transaction failed on chain")
 	// ErrTerminationNotSent means no termination request or transaction left
@@ -56,9 +56,8 @@ var (
 	// ErrTerminationTransactionNotSent means the payer wallet broadcast no
 	// termination transaction, although a provider relay request may have left.
 	ErrTerminationTransactionNotSent = errors.New("the payer wallet sent no termination transaction; the provider may still terminate the data set")
-	// ErrTerminationRequestAbsent means the provider holds no client termination
-	// request for a data set whose service the chain shows still running.
-	ErrTerminationRequestAbsent = errors.New("provider has no termination request")
+	// A missing status does not rule out an earlier relay request.
+	ErrTerminationRequestAbsent = errors.New("provider reported no termination request")
 )
 
 // TerminationHooks lets the caller persist termination progress synchronously.
@@ -109,255 +108,124 @@ func IsTerminationBlocked(err error) bool {
 // original wallet or network back.
 var ErrServicePaidByAnother = errors.New("data set is paid for by another wallet")
 
-// ErrTerminationObservationUnavailable identifies an unavailable provider status read.
-// A failed lookup is neither evidence that an earlier transaction is absent nor permission
-// to resend it. First-request fallback requires no historical submission evidence.
+// ErrTerminationObservationUnavailable identifies a temporary provider status outage.
 var ErrTerminationObservationUnavailable = errors.New("provider termination status unavailable")
 
-// TerminateService is a destructive boundary used only after the retirement safety gate passes.
-// It reads the payer-checked chain record before sending and records each transaction hash
-// through hooks as soon as it is known. Direct fallback requires proof that the relay
-// holds no request from this call.
-func (s *StorageServiceAdapter) TerminateService(ctx context.Context, dataSetID sdktypes.BigInt, hooks TerminationHooks) (*TerminationResult, error) {
-	return s.terminateService(ctx, dataSetID, hooks, false)
+// TerminateService submits only to the provider.
+func (s *StorageServiceAdapter) TerminateService(ctx context.Context, target TerminationTarget, hooks TerminationHooks) (*TerminationResult, error) {
+	return s.terminateService(ctx, target, hooks, false)
 }
 
-// TerminateServiceDirect submits a fresh transaction after an operator authorized
-// another paid attempt, after a reverted one or to complete one whose relayed
-// request stayed unresolved.
-func (s *StorageServiceAdapter) TerminateServiceDirect(ctx context.Context, dataSetID sdktypes.BigInt, hooks TerminationHooks) (*TerminationResult, error) {
-	return s.terminateService(ctx, dataSetID, hooks, true)
+// TerminateServiceDirect uses the payer wallet after the task authorizes a direct submission.
+func (s *StorageServiceAdapter) TerminateServiceDirect(ctx context.Context, target TerminationTarget, hooks TerminationHooks) (*TerminationResult, error) {
+	return s.terminateService(ctx, target, hooks, true)
 }
 
-func (s *StorageServiceAdapter) terminateService(ctx context.Context, dataSetID sdktypes.BigInt, hooks TerminationHooks, skipProvider bool) (*TerminationResult, error) {
-	if s == nil || s.terminator == nil || s.dataSets == nil {
+func (s *StorageServiceAdapter) terminateService(ctx context.Context, target TerminationTarget, hooks TerminationHooks, direct bool) (*TerminationResult, error) {
+	if s == nil || s.terminator == nil {
 		return nil, fmt.Errorf("%w: data set terminator is not configured", ErrTerminationNotSent)
 	}
-	if ended, err := s.recordedTermination(ctx, dataSetID); err != nil || ended != nil {
+	if ended, err := s.VerifyTerminationTarget(ctx, target); err != nil || ended != nil {
 		return ended, unsentTermination(err, ErrTerminationNotSent)
 	}
-	requestCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	if direct {
+		if err := s.checkTerminationAccount(ctx); err != nil {
+			return nil, unsentTermination(err, ErrTerminationNotSent)
+		}
+		if hooks.BeforeDirect != nil {
+			if err := hooks.BeforeDirect(); err != nil {
+				return nil, unsentTermination(err, ErrTerminationNotSent)
+			}
+		}
+	}
 	var evidence TerminationResult
-	var callbackErr error
-	callback := func(sub storage.TerminateServiceSubmission) {
+	var recordErr error
+	record := func(sub storage.TerminateServiceSubmission) {
+		if sub.Direct != direct || !sub.DataSetID.Equal(target.DataSetID) || (!direct && !sub.ProviderID.Equal(target.ProviderID)) {
+			recordErr = ErrTerminationEvidenceConflict
+			return
+		}
 		hash := submissionHash(sub.TransactionID)
-		if hash == "" || hash == evidence.TxHash {
+		confirmed := submissionHash(sub.ConfirmedTransactionID)
+		if (hash != "" && evidence.TxHash != "" && hash != evidence.TxHash) ||
+			(confirmed != "" && evidence.ConfirmedTxHash != "" && confirmed != evidence.ConfirmedTxHash) {
+			recordErr = ErrTerminationEvidenceConflict
 			return
 		}
-		if evidence.TxHash != "" {
-			callbackErr = ErrTerminationEvidenceConflict
-			cancel()
-			return
+		if confirmed != "" {
+			evidence.ConfirmedTxHash = confirmed
 		}
-		evidence.TxHash = hash
-		if hooks.OnSubmitted != nil {
-			callbackErr = hooks.OnSubmitted(evidence.TxHash)
-			if callbackErr != nil {
-				cancel()
+		if hash != "" && evidence.TxHash == "" {
+			evidence.TxHash = hash
+			if hooks.OnSubmitted != nil && recordErr == nil {
+				recordErr = hooks.OnSubmitted(hash)
 			}
 		}
 	}
-	hasEvidence := func() bool { return evidence.TxHash != "" || evidence.ConfirmedTxHash != "" }
-	beforeDirect := func() error {
-		if hooks.BeforeDirect == nil {
-			return nil
-		}
-		return hooks.BeforeDirect()
+	opts := &storage.TerminateServiceOptions{SkipProvider: direct, OnSubmitted: record}
+	if !direct {
+		opts.ProviderWaitTimeout = providerTerminationSubmitTimeout
 	}
-	merge := func(res *storage.TerminateServiceResult, directConfirmed bool) {
-		if res == nil {
-			return
-		}
-		if (evidence.TxHash != "" && res.TxHash != nil && *res.TxHash != (common.Hash{}) && evidence.TxHash != res.TxHash.Hex()) ||
-			(evidence.ConfirmedTxHash != "" && res.ConfirmedTxHash != nil && *res.ConfirmedTxHash != (common.Hash{}) && evidence.ConfirmedTxHash != res.ConfirmedTxHash.Hex()) {
-			callbackErr = ErrTerminationEvidenceConflict
-			return
-		}
-		if res.TxHash != nil && *res.TxHash != (common.Hash{}) {
-			evidence.TxHash = res.TxHash.Hex()
-		}
-		if res.ConfirmedTxHash != nil && *res.ConfirmedTxHash != (common.Hash{}) {
-			evidence.ConfirmedTxHash = res.ConfirmedTxHash.Hex()
-		}
-		if directConfirmed && res.EndEpoch > 0 && res.ConfirmedTxHash != nil && *res.ConfirmedTxHash != (common.Hash{}) {
-			epoch := int64(res.EndEpoch)
-			evidence.EndEpoch = &epoch
-			status := uint64(ethtypes.ReceiptStatusSuccessful)
-			evidence.ReceiptStatus = &status
+	sub, err := s.terminator.SubmitTerminateService(ctx, target.DataSetID, opts)
+	if sub != nil {
+		record(*sub)
+	} else if err == nil {
+		err = errors.New("data set termination returned no submission")
+	}
+	// The task observes relays one request at a time and persists Retry-After.
+	var result *storage.TerminateServiceResult
+	if direct && err == nil && recordErr == nil {
+		result, err = s.terminator.WaitForTerminateService(ctx, *sub, &storage.TerminateServiceWaitOptions{})
+		if result != nil {
+			receipt := storage.TerminateServiceSubmission{Direct: true, DataSetID: result.DataSetID}
+			if result.TxHash != nil {
+				receipt.TransactionID = result.TxHash.Hex()
+			}
+			if result.ConfirmedTxHash != nil {
+				receipt.ConfirmedTransactionID = result.ConfirmedTxHash.Hex()
+			}
+			record(receipt)
+		} else if err == nil {
+			err = errors.New("data set termination returned no result")
 		}
 	}
-	// retained passes on a transaction hash that only the SDK's error carries.
-	retained := func(err error) {
-		if failure, ok := errors.AsType[*storage.TerminateServiceError](err); ok && failure.Submission != nil {
-			callback(*failure.Submission)
-		}
+	failure, _ := errors.AsType[*storage.TerminateServiceError](err)
+	if failure != nil && failure.Submission != nil {
+		record(*failure.Submission)
 	}
-	// send submits once and waits for the outcome. The SDK reports a relayed
-	// hash only in a wait's result or error, so the relay wait runs in slices
-	// and each hash is recorded before the next slice starts.
-	send := func(direct bool) (*storage.TerminateServiceResult, error) {
-		opts := &storage.TerminateServiceOptions{SkipProvider: direct, OnSubmitted: callback}
-		deadline := time.Now().Add(providerTerminationWaitTimeout)
-		if !direct {
-			opts.ProviderWaitTimeout = providerTerminationWaitTimeout
-		}
-		sub, err := s.terminator.SubmitTerminateService(requestCtx, dataSetID, opts)
-		retained(err)
-		if sub != nil {
-			callback(*sub)
-		}
-		if callbackErr != nil {
-			return nil, err
-		}
-		submitErr := err
-		if err != nil {
-			// A relayed request with an unknown outcome is resumed, not resent:
-			// only its status can show that the provider holds no request.
-			failure, ok := errors.AsType[*storage.TerminateServiceError](err)
-			if direct || !ok || failure.Stage != storage.TerminateServiceStageSubmit || failure.Submission == nil || relayNeverConnected(err) {
-				return nil, err
-			}
-			sub = failure.Submission
-		}
-		if sub == nil {
-			return nil, errors.New("data set termination returned no submission")
-		}
-		handle := *sub
-		waitOpts := &storage.TerminateServiceWaitOptions{}
-		if !direct {
-			waitOpts.PollInterval = terminationPollInterval
-		}
-		for {
-			waitCtx, cancelWait := requestCtx, context.CancelFunc(func() {})
-			final := true
-			if !direct {
-				end := deadline
-				if slice := time.Now().Add(s.terminationWaitSlice()); evidence.TxHash == "" && slice.Before(end) {
-					end, final = slice, false
-				}
-				waitCtx, cancelWait = context.WithDeadline(requestCtx, end)
-			}
-			res, err := s.terminator.WaitForTerminateService(waitCtx, handle, waitOpts)
-			sliceEnded := waitCtx.Err() != nil && requestCtx.Err() == nil
-			cancelWait()
-			retained(err)
-			if res != nil && res.TxHash != nil {
-				callback(storage.TerminateServiceSubmission{TransactionID: res.TxHash.Hex()})
-			}
-			if final || err == nil || !sliceEnded || callbackErr != nil {
-				if err != nil && submitErr != nil {
-					err = errors.Join(err, submitErr)
-				}
-				return res, err
-			}
-			if failure, ok := errors.AsType[*storage.TerminateServiceError](err); ok && failure.Submission != nil {
-				handle = *failure.Submission
-			}
-		}
-	}
-	if skipProvider {
-		if err := beforeDirect(); err != nil {
-			return &evidence, unsentTermination(err, ErrTerminationNotSent)
-		}
-	}
-	usedDirect := skipProvider
-	res, err := send(usedDirect)
-	merge(res, usedDirect && err == nil)
-	merge(failedSubmission(err), false)
-	if callbackErr != nil {
-		return &evidence, errors.Join(callbackErr, normalizeTerminationError(ctx, err))
+	if recordErr != nil {
+		return &evidence, errors.Join(recordErr, normalizeTerminationError(ctx, err))
 	}
 	if err != nil {
-		providerErr := normalizeTerminationError(ctx, err)
-		// What the failed first call proves about the attempt as a whole.
-		neverSent := terminationPrepared(err) || relayNeverConnected(err)
-		var unsent error
-		switch {
-		case hasEvidence():
-		case neverSent:
-			unsent = ErrTerminationNotSent
-		case !skipProvider:
-			unsent = ErrTerminationTransactionNotSent
-		}
-		if skipProvider || hasEvidence() || IsTerminationBlocked(providerErr) || terminationPending(err) || ctx.Err() != nil {
-			return &evidence, unsentTermination(providerErr, unsent)
-		}
-		ended, readErr := s.recordedTermination(ctx, dataSetID)
-		if readErr != nil {
-			return &evidence, unsentTermination(fmt.Errorf("provider termination failed and service state is unknown: %w", errors.Join(providerErr, readErr)), unsent)
-		}
-		if ended != nil {
-			return ended, nil
-		}
-		// The payer wallet transacts only when the relay cannot also land; any
-		// other relay outcome is observed rather than raced.
-		if !neverSent && !relayRequestAbsent(err) {
-			return &evidence, unsentTermination(providerErr, unsent)
-		}
-		if err := beforeDirect(); err != nil {
-			return &evidence, unsentTermination(errors.Join(err, providerErr), unsent)
-		}
-		usedDirect = true
-		res, err = send(usedDirect)
-		merge(res, err == nil)
-		merge(failedSubmission(err), false)
-		if callbackErr != nil {
-			return &evidence, errors.Join(callbackErr, normalizeTerminationError(ctx, err))
-		}
-		if err != nil {
-			directErr := NormalizeProviderOperationError(ctx, err)
-			if !hasEvidence() {
-				if ended, readErr := s.recordedTermination(ctx, dataSetID); readErr == nil && ended != nil {
-					return ended, nil
-				}
-			}
-			failure := fmt.Errorf("direct termination failed after provider relay error: %w", errors.Join(providerErr, directErr))
-			if hasEvidence() || !terminationPrepared(err) {
-				return &evidence, failure
-			}
-			return &evidence, unsentTermination(failure, unsent)
-		}
-	}
-	if res == nil {
-		return &evidence, errors.New("data set termination returned no result")
-	}
-	if !usedDirect {
-		ended, err := s.recordedTermination(ctx, dataSetID)
-		if err != nil {
+		err = normalizeTerminationError(ctx, err)
+		if evidence.TxHash != "" || evidence.ConfirmedTxHash != "" {
 			return &evidence, err
 		}
-		if ended != nil {
-			evidence.EndEpoch = ended.EndEpoch
+		if sub == nil && failure != nil && failure.Stage == storage.TerminateServiceStagePrepare && failure.Submission == nil {
+			return &evidence, unsentTermination(err, ErrTerminationNotSent)
 		}
+		if !direct {
+			err = unsentTermination(err, ErrTerminationTransactionNotSent)
+		}
+		if ctx.Err() == nil {
+			ended, readErr := s.VerifyTerminationTarget(ctx, target)
+			if readErr != nil {
+				return &evidence, errors.Join(err, readErr)
+			}
+			if ended != nil {
+				return ended, nil
+			}
+		}
+		return &evidence, err
+	}
+	if result != nil && result.EndEpoch > 0 && result.ConfirmedTxHash != nil && *result.ConfirmedTxHash != (common.Hash{}) {
+		if result.EndEpoch > math.MaxInt64 {
+			return &evidence, errors.New("invalid termination end epoch")
+		}
+		evidence.EndEpoch = new(int64(result.EndEpoch))
+		evidence.ReceiptStatus = new(uint64(ethtypes.ReceiptStatusSuccessful))
 	}
 	return &evidence, nil
-}
-
-func (s *StorageServiceAdapter) terminationWaitSlice() time.Duration {
-	if s.relayWaitSlice > 0 {
-		return s.relayWaitSlice
-	}
-	return terminationWaitSlice
-}
-
-// failedSubmission returns the transaction hashes a failed SDK termination
-// retained. A relayed transaction hash is reported only here or in the result.
-func failedSubmission(err error) *storage.TerminateServiceResult {
-	failure, ok := errors.AsType[*storage.TerminateServiceError](err)
-	if !ok || failure.Submission == nil {
-		return nil
-	}
-	out := &storage.TerminateServiceResult{}
-	if hash := submissionHash(failure.Submission.TransactionID); hash != "" {
-		value := common.HexToHash(hash)
-		out.TxHash = &value
-	}
-	if hash := submissionHash(failure.Submission.ConfirmedTransactionID); hash != "" {
-		value := common.HexToHash(hash)
-		out.ConfirmedTxHash = &value
-	}
-	return out
 }
 
 func submissionHash(id string) string {
@@ -367,61 +235,65 @@ func submissionHash(id string) string {
 	return common.HexToHash(id).Hex()
 }
 
-// VerifyServicePayer checks ownership without sending a transaction.
-func (s *StorageServiceAdapter) VerifyServicePayer(ctx context.Context, dataSetID sdktypes.BigInt) error {
+// VerifyTerminationTarget returns the verified end epoch, or nil for a running service.
+func (s *StorageServiceAdapter) VerifyTerminationTarget(ctx context.Context, target TerminationTarget) (*TerminationResult, error) {
 	if s == nil || s.dataSets == nil {
-		return errors.New("data set terminator is not configured")
+		return nil, errors.New("data set reader is not configured")
 	}
-	_, err := s.recordedTermination(ctx, dataSetID)
-	return err
-}
-
-// recordedTermination returns the recorded end of a service the chain already
-// shows terminated, or nil while the service is still running.
-func (s *StorageServiceAdapter) recordedTermination(ctx context.Context, dataSetID sdktypes.BigInt) (*TerminationResult, error) {
-	info, err := s.dataSets.GetDataSet(ctx, dataSetID)
+	if s.identity.Payer == (common.Address{}) || target.DataSetID.IsZero() || target.ProviderID.IsZero() {
+		return nil, fmt.Errorf("%w: incomplete data set identity", ErrTerminationTargetMismatch)
+	}
+	info, err := s.dataSets.GetDataSet(ctx, target.DataSetID)
+	if errors.Is(err, warmstorage.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", ErrTerminationTargetMismatch, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading data set state: %w", err)
 	}
 	if info == nil {
-		return nil, errors.New("reading data set state: no data set record")
+		return nil, fmt.Errorf("%w: no data set record", ErrTerminationTargetMismatch)
 	}
-	// The direct path carries no payer check of its own, so a record that
-	// belongs to someone else is refused here rather than terminated.
-	if s.identity.Payer != (common.Address{}) && info.Payer != s.identity.Payer {
+	if info.Payer != s.identity.Payer {
 		return nil, fmt.Errorf("reading storage service state: data set %s is paid for by %s, not %s: %w",
-			dataSetID.String(), info.Payer.Hex(), s.identity.Payer.Hex(), ErrServicePaidByAnother)
+			target.DataSetID.String(), info.Payer.Hex(), s.identity.Payer.Hex(), ErrServicePaidByAnother)
+	}
+	if !info.DataSetID.Equal(target.DataSetID) || !info.ProviderID.Equal(target.ProviderID) || !info.ClientDataSetID.Equal(target.ClientDataSetID) {
+		return nil, fmt.Errorf("%w: data set %s, provider %s, client data set %s", ErrTerminationTargetMismatch, info.DataSetID, info.ProviderID, info.ClientDataSetID)
 	}
 	if info.PDPEndEpoch == 0 {
 		return nil, nil
+	}
+	if info.PDPEndEpoch > math.MaxInt64 {
+		return nil, errors.New("invalid data set end epoch")
 	}
 	epoch := int64(info.PDPEndEpoch)
 	return &TerminationResult{EndEpoch: &epoch}, nil
 }
 
-// terminationPrepared reports whether the SDK failed before sending a
-// termination authorization or transaction.
-func terminationPrepared(err error) bool {
-	failure, ok := errors.AsType[*storage.TerminateServiceError](err)
-	return ok && failure.Stage == storage.TerminateServiceStagePrepare
-}
-
-// relayNeverConnected reports whether a relayed submission failed before a
-// connection to the provider was established, so its request never left.
-func relayNeverConnected(err error) bool {
-	failure, ok := errors.AsType[*storage.TerminateServiceError](err)
-	if !ok || failure.Stage != storage.TerminateServiceStageSubmit || failure.Submission == nil || failure.Submission.Direct {
-		return false
+// The SDK checks payment debt only on the provider path.
+func (s *StorageServiceAdapter) checkTerminationAccount(ctx context.Context) error {
+	if s.terminationChain == nil || s.payments == nil || s.paymentToken == (common.Address{}) {
+		return errors.New("termination payment reader is not configured")
 	}
-	dial, ok := errors.AsType[*net.OpError](failure.Cause)
-	return ok && dial.Op == "dial"
-}
-
-// relayRequestAbsent reports whether the provider showed that it holds no
-// request for the data set, so no relayed transaction can follow.
-func relayRequestAbsent(err error) bool {
-	_, ok := errors.AsType[*pdp.WaitForTerminateServiceNotFoundError](err)
-	return ok && !terminationPending(err)
+	account, err := s.payments.AccountInfo(ctx, s.paymentToken, s.identity.Payer)
+	if err != nil {
+		return fmt.Errorf("reading termination payer account: %w", err)
+	}
+	if account == nil || !paymentAmountsValid(account.Funds, account.LockupCurrent, account.LockupRate, account.LockupLastSettledAt) {
+		return errors.New("termination payer account is incomplete")
+	}
+	height, err := s.terminationChain.BlockNumber(ctx)
+	if err != nil {
+		return fmt.Errorf("reading termination payer epoch: %w", err)
+	}
+	epoch := new(big.Int).SetUint64(height)
+	if account.LockupLastSettledAt.Cmp(epoch) > 0 {
+		return errors.New("termination payer settlement is ahead of the chain head")
+	}
+	if debt := account.DebtAt(epoch); debt.Sign() > 0 {
+		return normalizeTerminationError(ctx, &storage.TerminateServiceDebtError{Shortfall: debt})
+	}
+	return nil
 }
 
 // unsentTermination marks err with what it proves was not sent, if anything.
@@ -430,11 +302,6 @@ func unsentTermination(err, unsent error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", unsent, err)
-}
-
-func terminationPending(err error) bool {
-	var pending *pdp.TerminateServicePendingError
-	return errors.As(err, &pending)
 }
 
 func normalizeTerminationError(ctx context.Context, err error) error {
@@ -453,19 +320,19 @@ func normalizeTerminationError(ctx context.Context, err error) error {
 }
 
 // ObserveTermination reads chain and provider evidence without sending a request.
-func (s *StorageServiceAdapter) ObserveTermination(ctx context.Context, dataSetID sdktypes.BigInt, known TerminationResult) (*TerminationResult, bool, error) {
-	return s.observeTermination(ctx, dataSetID, known, false)
+func (s *StorageServiceAdapter) ObserveTermination(ctx context.Context, target TerminationTarget, known TerminationResult) (*TerminationResult, bool, error) {
+	return s.observeTermination(ctx, target, known, false)
 }
 
 // ObserveTerminationDirect checks the admitted transaction without consulting a
 // provider request that can still describe a preceding failed attempt or an
 // unresolved relay.
-func (s *StorageServiceAdapter) ObserveTerminationDirect(ctx context.Context, dataSetID sdktypes.BigInt, known TerminationResult) (*TerminationResult, bool, error) {
-	return s.observeTermination(ctx, dataSetID, known, true)
+func (s *StorageServiceAdapter) ObserveTerminationDirect(ctx context.Context, target TerminationTarget, known TerminationResult) (*TerminationResult, bool, error) {
+	return s.observeTermination(ctx, target, known, true)
 }
 
-func (s *StorageServiceAdapter) observeTermination(ctx context.Context, dataSetID sdktypes.BigInt, known TerminationResult, skipProvider bool) (*TerminationResult, bool, error) {
-	ended, err := s.recordedTermination(ctx, dataSetID)
+func (s *StorageServiceAdapter) observeTermination(ctx context.Context, target TerminationTarget, known TerminationResult, skipProvider bool) (*TerminationResult, bool, error) {
+	ended, err := s.VerifyTerminationTarget(ctx, target)
 	if err != nil || ended != nil {
 		return ended, false, err
 	}
@@ -473,7 +340,7 @@ func (s *StorageServiceAdapter) observeTermination(ctx context.Context, dataSetI
 	var pending bool
 	var providerErr error
 	if !skipProvider {
-		observed, pending, providerErr = s.observeProviderTermination(ctx, dataSetID)
+		observed, pending, providerErr = s.observeProviderTermination(ctx, target)
 	}
 	if known.TxHash == "" && known.ConfirmedTxHash == "" {
 		if httpErr, ok := errors.AsType[*pdp.HTTPError](providerErr); ok && httpErr.StatusCode == http.StatusNotFound {
@@ -536,7 +403,7 @@ func (s *StorageServiceAdapter) observeTermination(ctx context.Context, dataSetI
 		return &known, true, errors.Join(providerErr, fmt.Errorf("termination receipt has invalid status %d", receipt.Status))
 	}
 	known.ReceiptStatus = &receipt.Status
-	ended, chainErr := s.recordedTermination(ctx, dataSetID)
+	ended, chainErr := s.VerifyTerminationTarget(ctx, target)
 	if ended != nil {
 		known.EndEpoch = ended.EndEpoch
 		return &known, false, nil
@@ -544,25 +411,35 @@ func (s *StorageServiceAdapter) observeTermination(ctx context.Context, dataSetI
 	return &known, true, errors.Join(providerErr, chainErr)
 }
 
-func (s *StorageServiceAdapter) observeProviderTermination(ctx context.Context, dataSetID sdktypes.BigInt) (*TerminationResult, bool, error) {
+func (s *StorageServiceAdapter) observeProviderTermination(ctx context.Context, target TerminationTarget) (*TerminationResult, bool, error) {
 	if s.service == nil {
 		return nil, false, errors.New("data set status unavailable")
 	}
-	target, err := s.service.NewDataSetContext(ctx, dataSetID, storage.NewDataSetContextOptions{})
+	resolved, err := s.service.NewDataSetContext(ctx, target.DataSetID, storage.NewDataSetContextOptions{ProviderID: &target.ProviderID})
 	if err != nil {
+		// A mixed lookup failure does not establish that the registry has no relay.
+		for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+			if cause == spregistry.ErrNotFound && ctx.Err() == nil {
+				return nil, false, fmt.Errorf("%w: %w", ErrTerminationRelayUnavailable, err)
+			}
+		}
 		return nil, false, err
+	}
+	ref, ok := resolved.DataSetRef()
+	if !ok || !ref.ClientDataSetID().Equal(target.ClientDataSetID) {
+		return nil, false, ErrTerminationTargetMismatch
 	}
 	client := s.providerHTTP
 	if client == nil {
 		client = NewProviderHTTPClient(defaultPDPStatusTimeout, false)
 	}
-	provider, err := pdp.New(target.ServiceURL(), pdp.WithHTTPClient(client), pdp.WithMaxRetries(0))
+	provider, err := pdp.New(resolved.ServiceURL(), pdp.WithHTTPClient(client), pdp.WithMaxRetries(0))
 	if err != nil {
 		return nil, false, err
 	}
 	pollCtx, cancel := context.WithTimeout(ctx, defaultPDPStatusTimeout)
 	defer cancel()
-	status, err := provider.GetTerminateServiceStatus(pollCtx, dataSetID)
+	status, err := provider.GetTerminateServiceStatus(pollCtx, target.DataSetID)
 	if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok && httpErr.StatusCode == 404 {
 		return nil, false, err
 	}

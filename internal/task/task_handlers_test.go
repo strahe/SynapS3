@@ -288,7 +288,7 @@ type testServiceTerminator struct {
 	notPaidFor atomic.Bool
 }
 
-func (t *testServiceTerminator) TerminateService(_ context.Context, _ sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (t *testServiceTerminator) TerminateService(_ context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	t.calls.Add(1)
 	err := t.err
 	if t.result != nil && t.result.TxHash != "" && hooks.OnSubmitted != nil {
@@ -297,11 +297,11 @@ func (t *testServiceTerminator) TerminateService(_ context.Context, _ sdktypes.B
 	return t.result, err
 }
 
-func (t *testServiceTerminator) VerifyServicePayer(context.Context, sdktypes.BigInt) error {
+func (t *testServiceTerminator) VerifyTerminationTarget(context.Context, synapse.TerminationTarget) (*synapse.TerminationResult, error) {
 	if t.notPaidFor.Load() {
-		return fmt.Errorf("data set is paid for by another wallet: %w", synapse.ErrServicePaidByAnother)
+		return nil, fmt.Errorf("data set is paid for by another wallet: %w", synapse.ErrServicePaidByAnother)
 	}
-	return nil
+	return nil, nil
 }
 
 func (t *testServiceTerminator) ContextIdentity() storage.ContextIdentity {
@@ -5301,7 +5301,7 @@ type sequencedTerminator struct {
 	respond func(call int64) (*synapse.TerminationResult, error)
 }
 
-func (s *sequencedTerminator) TerminateService(_ context.Context, _ sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (s *sequencedTerminator) TerminateService(_ context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	result, err := s.respond(s.calls.Add(1))
 	if result != nil && result.TxHash != "" && hooks.OnSubmitted != nil {
 		err = errors.Join(err, hooks.OnSubmitted(result.TxHash))
@@ -5313,8 +5313,8 @@ func (s *sequencedTerminator) ContextIdentity() storage.ContextIdentity {
 	return testutil.DefaultContextIdentity
 }
 
-func (s *sequencedTerminator) VerifyServicePayer(context.Context, sdktypes.BigInt) error {
-	return nil
+func (s *sequencedTerminator) VerifyTerminationTarget(context.Context, synapse.TerminationTarget) (*synapse.TerminationResult, error) {
+	return nil, nil
 }
 
 // seedAbandonedTargetRetirement leaves the ready target of a superseded
@@ -5487,7 +5487,7 @@ type shutdownRelayTerminator struct {
 	reached chan struct{}
 }
 
-func (s *shutdownRelayTerminator) TerminateService(ctx context.Context, _ sdktypes.BigInt, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+func (s *shutdownRelayTerminator) TerminateService(ctx context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
 	s.calls.Add(1)
 	close(s.reached)
 	<-ctx.Done()

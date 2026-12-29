@@ -461,6 +461,7 @@ export interface ProviderReplacementDataSet {
 
 export interface ProviderReplacement {
   retry_unavailable_reason?: string
+  retry_warning?: string
   retirement_attention?: boolean
   id: number
   bucket_name: string
@@ -871,6 +872,7 @@ export interface TaskItem {
   retry_count: number
   max_attempts: number | null
   retryable: boolean
+  retry_warning?: string
   retry_unavailable_reason?: string
   retry_task_id: number | null
   acknowledgeable: boolean
