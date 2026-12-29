@@ -340,10 +340,11 @@ func runServe(ctx context.Context, src config.Source) (retErr error) {
 		return fmt.Errorf("running migrations: %w", err)
 	}
 
-	objectCrypt, err := objectcrypt.New(cfg.Filecoin.PrivateKey)
+	storageSigner, err := walletoperation.NewStorageSigner(cfg.Filecoin.PrivateKey)
 	if err != nil {
-		return fmt.Errorf("initializing object encryption: %w", err)
+		return fmt.Errorf("initializing storage signer: %w", err)
 	}
+	objectCrypt := objectcrypt.NewWithSigner(storageSigner)
 
 	// Initialize Filecoin SDK clients.
 	client, err := synapse.NewClient(ctx, synapse.ClientConfig{
@@ -380,6 +381,7 @@ func runServe(ctx context.Context, src config.Source) (retErr error) {
 	}
 	defer walletReceiptClient.Close()
 	storageClient.ConfigureTerminationChain(walletReceiptClient, client.Payments(), resolvedAddresses.USDFC)
+	storageClient.ConfigureTerminationRelay(storageSigner, client.WarmStorage())
 	walletOperator := synapse.NewWalletOperator(client.Payments(), resolvedAddresses.USDFC,
 		walletoperation.NewExecutionIdentity(storageIdentity, resolvedAddresses.Payments, resolvedAddresses.USDFC), walletReceiptClient)
 	approvedCatalog, err := synapse.NewApprovedProviderCatalog(walletReceiptClient, client.WarmStorage().ViewAddress())

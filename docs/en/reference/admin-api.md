@@ -162,7 +162,7 @@ Data set entries in bucket responses include `replaceable`, `replacement_blocked
 
 Replacement `source.termination` and `target.termination` include the latest transaction hashes, end `epoch`, and an `attempts` array of termination attempts. Each attempt's `receipt_status` is `0` for failed, `1` for succeeded, or `null` when unknown; `confirmed_tx_hash` identifies a mined transaction and does not imply successful execution. `unsent_at` is set on an attempt that sent no transaction.
 
-After a failed termination receipt, Retry checks the service and may submit a new paid transaction if it is still active. When the outcome is unknown, Retry only checks the recorded attempt, unless the storage provider never carried out a termination sent through it: then, if the service is still active, Retry sends the termination from the payer wallet. When nothing was sent, for example because of payment debt, Retry submits the termination again after you resolve the cause.
+Retry first checks whether the service is still active. If a termination transaction reverted or repeated checks found no transaction for the provider's request, Retry may submit a paid transaction from the payer wallet. If a transaction is pending or a wallet submission is uncertain, Retry only checks its status. If nothing was sent, resolve the cause, such as unpaid storage charges, before retrying.
 
 #### Replacement Status
 
@@ -179,7 +179,7 @@ After a failed termination receipt, Retry checks the service and may submit a ne
 
 `wait_reason` values: `target_creating`, `target_writable`, `target` (new storage provider unreachable), `funding`, `readable_source` (no replica or cache copy to copy from), `provider`, `source_writes`, `coverage`, and `termination_epoch`. Most waits clear on their own.
 
-To retry, pass `retry_task_id` to `POST /api/v1/tasks/{id}/retry`. The retry continues with the same storage provider. To choose a different storage provider, confirm a new replacement; this works only while the old storage provider still holds the replica. After the new storage provider takes over, a new confirmation returns `replacement_source_not_current` (old replica) or `replacement_active` (new replica), and the replacement must be finished with retries.
+When `retryable` is true, review [`retry_warning`](#tasks) and pass `retry_task_id` to `POST /api/v1/tasks/{id}/retry` to continue with the same storage provider. You can confirm a different provider only while the old provider still holds the replica. After the new provider takes over, use Retry to finish the replacement. A new confirmation returns `replacement_source_not_current` (old replica) or `replacement_active` (new replica).
 
 `progress` reports `phase` (`prepare`, `migrate`, `retire`, or `none`), `seeding_complete`, `items_total`, `items_processed` (`items_copied` + `items_no_longer_needed`), `percent` (only after `seeding_complete`), the current counts `items_pending`, `items_active`, `items_retrying`, `items_waiting_source`, `items_failed`, and `items_attention`, and `next_retry_at`. Items count unique stored content, not object versions.
 
@@ -198,7 +198,7 @@ To retry, pass `retry_task_id` to `POST /api/v1/tasks/{id}/retry`. The retry con
 | --- | --- | --- |
 | `GET` | `/api/v1/commit-batches` | List batches. Accepts `status` (`collecting`, `ready`, `submitted`, `confirmed`, `abandoned`), `limit` (1 to 100, default 20), and `cursor`. |
 | `GET` | `/api/v1/commit-batches/{id}` | Batch detail, including pieces and transaction. |
-| `POST` | `/api/v1/commit-batches/{id}/seal` | Request early submission of the next batch (**Submit next batch**). Empty body. |
+| `POST` | `/api/v1/commit-batches/{id}/seal` | Skip the wait for the next batch to fill (**Submit next batch**). [Submission requirements](../configuration/model.md#batches) still apply. Empty body. |
 | `GET` | `/api/v1/storage-confirmations` | Batches that need attention. Accepts `status=needs_attention` and `limit`. |
 
 Each entry from `storage-confirmations` has `request_id`, `task_id`, `provider_id`, `data_set_id`, `piece_count`, `piece_cids`, `tx_hash`, `confirmed_tx_hash`, `submit_error` (the storage provider's reply), `reason_code`, `submitted_at`, and `attention_at`. The `storage-confirmations` and `commit-batches` responses use `tx_hash` for the submitted transaction and `confirmed_tx_hash` for the transaction confirmed on chain; unknown hashes are `null`. A batch appears in `storage-confirmations` when the storage provider rejected it or it is still unconfirmed 15 minutes after submission. Retry it with `POST /api/v1/tasks/{task_id}/retry`.
@@ -223,6 +223,14 @@ Each entry from `storage-confirmations` has `request_id`, `task_id`, `provider_i
 A task includes `type`, `operation`, `status` (`pending`, `running`, `completed`, `failed`, `cancelled`), `presentation_status` (`queued`, `scheduled`, or `waiting` for pending tasks), `retryable`, `retry_task_id`, `retry_unavailable_reason`, `acknowledgeable`, `last_error`, `started_at`, and `finished_at`. A **Commit batch** task whose batch needs attention also includes `storage_confirmation`; it cannot be acknowledged (`409`) and must be retried.
 
 **Retry.** `POST /api/v1/tasks/{retry_task_id}/retry` takes no body and returns `202` with `{"task_id": <new-id>}`. Repeating it returns the same new task. It returns `404` for an unknown task, `409` with an explanation when retry is not safe, and `503` when the server is busy; retry the request then. Replica, replacement, and speed test entries elsewhere in the API expose `retryable` and `retry_task_id` for this endpoint.
+
+For a retryable `storage_dataset_retire` task, the task list entry, task detail, and corresponding replacement include `retry_warning`. This field describes potential fees. It does not authorize a retry or a payment.
+
+| `retry_warning` | Meaning |
+| --- | --- |
+| Nonempty string | Show this warning about possible wallet transaction fees before retrying. |
+| `""` | The server explicitly reports no warning for this retry. The CLI skips the fee warning. |
+| Omitted | No fee information was provided. Other tasks and older servers may omit the field. For a retryable termination, the CLI displays a general fee warning. |
 
 **Acknowledge.** Acknowledging moves a failure to `history` without changing its result or whether it can be retried. The bulk endpoint takes an optional `type` and an optional RFC 3339 `failed_before` (default: the time of the request), and returns `acknowledged`. Unknown fields, an unknown `type`, an invalid time, or a body over 4 KiB return `400`. To acknowledge exactly what you counted, pass the preview's `as_of` as `failed_before`:
 

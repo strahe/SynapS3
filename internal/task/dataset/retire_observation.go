@@ -3,7 +3,6 @@ package dataset
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/strahe/synaps3/internal/errtext"
@@ -11,7 +10,6 @@ import (
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/synapse"
 	taskengine "github.com/strahe/synaps3/internal/worker"
-	"github.com/strahe/synapse-go/pdp"
 )
 
 type relayObserver interface {
@@ -31,17 +29,11 @@ const (
 func (c *retirementCheckpoint) restoreHistory(fresh, released bool) error {
 	switch c.EvidenceVersion {
 	case 0:
-		// Old admissions could be released on a single not-found response.
-		// Never use a provider's later receipt to settle an unknown wallet send.
-		if !fresh {
-			c.RelayPending = true
-			if c.AttemptNo == 0 && c.Sends == 0 && c.AttemptedAt.IsZero() && !c.HasTransaction() && !c.Unsent {
-				c.RelayOnly = true
-			}
-			c.Direct = !c.RelayOnly
-			c.RetryUnresolvedRelay = false
+		if fresh {
+			c.EvidenceVersion = storagereplacement.RetirementEvidenceVersion
+		} else {
+			c.RestoreLegacyHistory()
 		}
-		c.EvidenceVersion = storagereplacement.RetirementEvidenceVersion
 	case storagereplacement.RetirementEvidenceVersion:
 	default:
 		return errors.New("unsupported retirement evidence")
@@ -74,13 +66,22 @@ func terminationIdentityFailure(err error) string {
 	}
 }
 
+func (c *retirementCheckpoint) recordRetryAfter(err error) bool {
+	until := synapse.TerminationRetryAt(err)
+	if until.IsZero() {
+		return false
+	}
+	c.ProtocolNextObservationAt = until
+	return true
+}
+
 func (h *RetireHandler) observeRetirement(ctx context.Context, execution taskengine.Execution, input storagereplacement.RetireInput, abandoned bool, target synapse.TerminationTarget, c *retirementCheckpoint) (retirementDecision, taskengine.Result) {
 	save := func() taskengine.Settlement { return retirementEvidenceSettlement(execution, input, abandoned, *c) }
 	wait := func(err error) (retirementDecision, taskengine.Result) {
 		return observeOnly, h.waitForRetirementEvidence(execution, input, abandoned, *c, err)
 	}
-	if time.Now().Before(c.ProtocolNextObservationAt) {
-		if c.Pending() {
+	throttled := func() (retirementDecision, taskengine.Result) {
+		if c.Pending() && !c.RetryFailedTransaction {
 			var diagnostic error
 			if c.ObservationDiagnostic != "" {
 				diagnostic = errors.New(c.ObservationDiagnostic)
@@ -89,8 +90,11 @@ func (h *RetireHandler) observeRetirement(ctx context.Context, execution taskeng
 		}
 		return observeOnly, taskengine.WaitUntil(model.TaskResumeModeRecover, c.ProtocolNextObservationAt, "provider_confirmation", "Waiting to check data set retirement", save())
 	}
+	if time.Now().Before(c.ProtocolNextObservationAt) {
+		return throttled()
+	}
 	var observe func(context.Context, synapse.TerminationTarget, synapse.TerminationResult) (*synapse.TerminationResult, bool, error)
-	if !c.RelayOnly && (c.AttemptNo > 1 || c.Direct && c.Pending()) {
+	if (c.OtherRelayPending && c.ConfirmedTxHash != "") || (!c.RelayOnly && (c.AttemptNo > 1 || c.Direct && c.Pending())) {
 		if observer, ok := h.deps.Terminator.(interface {
 			ObserveTerminationDirect(context.Context, synapse.TerminationTarget, synapse.TerminationResult) (*synapse.TerminationResult, bool, error)
 		}); ok {
@@ -114,10 +118,24 @@ func (h *RetireHandler) observeRetirement(ctx context.Context, execution taskeng
 		var observed *synapse.TerminationResult
 		var pending bool
 		observed, pending, err = observe(ctx, target, synapse.TerminationResult{
-			TxHash: c.TxHash, ConfirmedTxHash: c.ConfirmedTxHash, ReceiptStatus: c.ReceiptStatus,
+			RelayRequested: c.RelayOnly && c.Pending() && !c.WalletOutcomeUnknown,
+			TxHash:         c.TxHash, ConfirmedTxHash: c.ConfirmedTxHash, ReceiptStatus: c.ReceiptStatus,
 		})
 		if reason := terminationIdentityFailure(err); reason != "" {
 			return observeOnly, stopRetirement(abandoned, input.ReplacementID, err, reason, save())
+		}
+		if c.RelayOnly && c.Unsent && c.AttemptNo > 1 && !c.HasTransaction() {
+			var lookupErr error
+			observed, lookupErr = h.filterRevertedRelay(ctx, input.ReplacementID, retirementRole(abandoned), observed)
+			if errors.Is(lookupErr, synapse.ErrTerminationEvidenceConflict) {
+				return observeOnly, stopRetirement(abandoned, input.ReplacementID, lookupErr, "termination_evidence_conflict")
+			}
+			if lookupErr != nil {
+				return observeOnly, retryTask(lookupErr, "termination_observation_failed")
+			}
+		}
+		if !c.Pending() && (pending || (observed != nil && (observed.TxHash != "" || observed.ConfirmedTxHash != ""))) {
+			c.RelayOnly, c.RelayPending = true, true
 		}
 		if mergeErr := mergeRetirementEvidence(c, observed); mergeErr != nil {
 			return observeOnly, stopRetirement(abandoned, input.ReplacementID, mergeErr, "termination_evidence_conflict")
@@ -125,34 +143,34 @@ func (h *RetireHandler) observeRetirement(ctx context.Context, execution taskeng
 		if errors.Is(err, synapse.ErrTerminationEvidenceConflict) {
 			return observeOnly, stopRetirement(abandoned, input.ReplacementID, err, "termination_evidence_conflict", save())
 		}
-		if pending && !c.Pending() {
-			c.RelayOnly, c.RelayPending = true, true
-		}
 		if c.HasTransaction() {
 			c.RetryUnresolvedRelay = false
-		}
-		if errors.Is(err, synapse.ErrTerminationRequestAbsent) {
+		} else if errors.Is(err, synapse.ErrTerminationRequestAbsent) {
 			err = nil
 		}
 		c.ObservationDiagnostic = errtext.Format(err)
 		if c.TerminationEpoch != nil {
 			return observeOnly, taskengine.Wait(model.TaskResumeModeRecover, "termination_epoch", "Recording data set retirement", save())
 		}
-		if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok && httpErr.RetryAfter > 0 {
-			c.ProtocolNextObservationAt = time.Now().UTC().Add(httpErr.RetryAfter)
-			if c.Pending() {
-				return wait(err)
-			}
-			return observeOnly, taskengine.WaitUntil(model.TaskResumeModeRecover, c.ProtocolNextObservationAt, "provider_confirmation", "Waiting to check data set retirement", save())
+		reverted := errors.Is(err, synapse.ErrTerminationTransactionFailed)
+		limited := c.recordRetryAfter(err)
+		if c.WalletOutcomeUnknown {
+			return wait(err)
 		}
-		if errors.Is(err, synapse.ErrTerminationTransactionFailed) {
-			if c.RetryFailedTransaction && c.ReceiptStatus != nil && *c.ReceiptStatus == 0 && c.ConfirmedTxHash != "" {
-				if c.Direct && !c.RelayOnly && c.RelayPending {
-					return h.recheckRelay(ctx, execution, input, abandoned, target, c)
-				}
-				return retryReverted, taskengine.Result{}
+		if reverted && (!c.RetryFailedTransaction || c.ReceiptStatus == nil || *c.ReceiptStatus != 0 || c.ConfirmedTxHash == "") {
+			return observeOnly, stopRetirement(abandoned, input.ReplacementID, err, "termination_confirmation_failed", save())
+		}
+		if limited {
+			return throttled()
+		}
+		if reverted {
+			if ctx.Err() != nil || !synapse.TerminationRecheckComplete(err) {
+				return observeOnly, taskengine.Retry(errors.Join(ctx.Err(), err), "termination_observation_failed", save())
 			}
-			return observeOnly, stopRetirement(abandoned, input.ReplacementID, fmt.Errorf("data set termination transaction reverted; Retry checks the service and submits a new paid transaction if it is still active: %w", err), "termination_confirmation_failed", save())
+			if c.NeedsRelayRecheck() {
+				return h.recheckRelay(ctx, execution, input, abandoned, target, c)
+			}
+			return retryReverted, taskengine.Result{}
 		}
 	}
 
@@ -172,6 +190,29 @@ func (h *RetireHandler) observeRetirement(ctx context.Context, execution taskeng
 	return submitRelay, taskengine.Result{}
 }
 
+// A provider may keep reporting a reverted transaction after a wallet retry.
+// Its hash pair stays on the original attempt.
+func (h *RetireHandler) filterRevertedRelay(ctx context.Context, replacementID int64, role storagereplacement.TerminationRole, result *synapse.TerminationResult) (*synapse.TerminationResult, error) {
+	if result == nil || (result.TxHash == "" && result.ConfirmedTxHash == "") {
+		return result, nil
+	}
+	attempts, err := h.deps.Repositories.Replacements.ListTerminationAttempts(ctx, []int64{replacementID})
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range attempts {
+		if a.Role != role || (!a.HasHash(result.TxHash) && !a.HasHash(result.ConfirmedTxHash)) {
+			continue
+		}
+		if a.ReceiptStatus == nil || *a.ReceiptStatus != 0 || (result.ReceiptStatus != nil && *result.ReceiptStatus != 0) ||
+			(result.TxHash != "" && !a.HasHash(result.TxHash)) || (result.ConfirmedTxHash != "" && !a.HasHash(result.ConfirmedTxHash)) {
+			return nil, synapse.ErrTerminationEvidenceConflict
+		}
+		return &synapse.TerminationResult{EndEpoch: result.EndEpoch}, nil
+	}
+	return result, nil
+}
+
 // A reverted wallet transaction does not settle the relay it raced.
 func (h *RetireHandler) recheckRelay(ctx context.Context, execution taskengine.Execution, input storagereplacement.RetireInput, abandoned bool, target synapse.TerminationTarget, c *retirementCheckpoint) (retirementDecision, taskengine.Result) {
 	observer, ok := h.deps.Terminator.(relayObserver)
@@ -183,26 +224,31 @@ func (h *RetireHandler) recheckRelay(ctx context.Context, execution taskengine.E
 	if err := execution.WriteCheckpoint(ctx, checking); err != nil {
 		return observeOnly, retryTask(err, "termination_checkpoint_record_failed")
 	}
-	result, _, err := observer.ObserveTermination(ctx, target, synapse.TerminationResult{})
+	result, _, err := observer.ObserveTermination(ctx, target, synapse.TerminationResult{RelayRequested: true})
 	if reason := terminationIdentityFailure(err); reason != "" {
 		return observeOnly, stopRetirement(abandoned, input.ReplacementID, err, reason)
 	}
+	result, lookupErr := h.filterRevertedRelay(ctx, input.ReplacementID, retirementRole(abandoned), result)
+	if errors.Is(lookupErr, synapse.ErrTerminationEvidenceConflict) {
+		return observeOnly, stopRetirement(abandoned, input.ReplacementID, lookupErr, "termination_evidence_conflict")
+	}
+	if lookupErr != nil {
+		return observeOnly, retryTask(lookupErr, "termination_observation_failed")
+	}
 	if result != nil && (result.TxHash != "" || result.ConfirmedTxHash != "" || result.EndEpoch != nil) {
 		if result.TxHash != "" || result.ConfirmedTxHash != "" {
-			if result.EndEpoch == nil && (result.TxHash == c.ConfirmedTxHash || result.ConfirmedTxHash == c.ConfirmedTxHash ||
-				(c.TxHash != "" && (result.TxHash == c.TxHash || result.ConfirmedTxHash == c.TxHash))) {
-				return retryReverted, taskengine.Result{}
-			}
 			// Record the provider transaction independently of the failed wallet receipt.
-			c.RetirementEvidence = storagereplacement.RetirementEvidence{EvidenceVersion: storagereplacement.RetirementEvidenceVersion, RelayOnly: true, Sends: c.Sends}
+			c.RetirementEvidence = storagereplacement.RetirementEvidence{
+				EvidenceVersion: storagereplacement.RetirementEvidenceVersion,
+				RelayOnly:       true, Sends: c.Sends, OtherRelayPending: c.OtherRelayPending,
+			}
 		}
 		if conflict := mergeRetirementEvidence(c, result); conflict != nil {
 			return observeOnly, stopRetirement(abandoned, input.ReplacementID, conflict, "termination_evidence_conflict")
 		}
 		return observeOnly, taskengine.Wait(model.TaskResumeModeRecover, "provider_confirmation", "Recording data set retirement", retirementEvidenceSettlement(execution, input, abandoned, *c))
 	}
-	if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok && httpErr.RetryAfter > 0 {
-		c.ProtocolNextObservationAt = time.Now().UTC().Add(httpErr.RetryAfter)
+	if c.recordRetryAfter(err) {
 		return observeOnly, taskengine.WaitUntil(model.TaskResumeModeRecover, c.ProtocolNextObservationAt, "provider_confirmation", "Waiting to check data set retirement", retirementEvidenceSettlement(execution, input, abandoned, *c))
 	}
 	if err != nil && !errors.Is(err, synapse.ErrTerminationRequestAbsent) && !errors.Is(err, synapse.ErrTerminationRelayUnavailable) && !errors.Is(err, synapse.ErrTerminationObservationUnavailable) {

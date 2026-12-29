@@ -205,6 +205,53 @@ func taskRetryWarning(row *model.Task, retryID *int64) *string {
 	return new(storagereplacement.RetirementRetryWarning(row))
 }
 
+func taskLastError(taskType model.TaskType, failureReason, diagnostic *string) *string {
+	if diagnostic == nil && failureReason == nil {
+		return nil
+	}
+	reason := ""
+	if failureReason != nil {
+		reason = *failureReason
+	}
+	if reason == "storage_funding_failed" {
+		return new("Could not check the funds available for storage.")
+	}
+	switch taskType {
+	case model.TaskTypeStorageDataSetRetire:
+		switch reason {
+		case "termination_blocked":
+			return new("Could not end the service. Settle the outstanding storage charges before retrying.")
+		case "termination_confirmation_failed":
+			return new("Could not end the service. The transaction reverted.")
+		case "termination_payer_mismatch":
+			return new("A different wallet pays for this data set. Check the wallet and network.")
+		case "termination_identity_changed", "storage_identity_changed":
+			return new("Check that the wallet, network and storage contract match those used to create the data set.")
+		case "termination_target_mismatch", "retirement_identity_mismatch", "retirement_identity_missing", "storage_identity_missing":
+			return new("Could not verify the data set and its storage provider.")
+		case "termination_evidence_conflict":
+			return new("The termination records conflict. Check the transaction history.")
+		case "retirement_coverage":
+			return new("This data set still holds the only copy of some files.")
+		case "retirement_gate_invalid":
+			return new("Could not verify that it is safe to retire this data set.")
+		default:
+			return new("Could not confirm whether the service has ended.")
+		}
+	case model.TaskTypeStorageCommit, model.TaskTypeStorageDataSetEnsure:
+		switch reason {
+		case "storage_identity_changed", "storage_identity_missing", "dataset_correlation_conflict", "dataset_identity_mismatch":
+			return new("Could not verify the data set for this storage request.")
+		case "attempts_exhausted":
+			if taskType == model.TaskTypeStorageCommit {
+				return new("Could not complete the batch after repeated attempts.")
+			}
+			return new("Could not finish setting up the data set after repeated attempts.")
+		}
+	}
+	return diagnostic
+}
+
 func (s *Server) taskItem(row *model.Task, retryID *int64) taskListItem {
 	item := taskListItem{
 		ID: row.ID, Type: string(row.Type), Operation: taskOperationLabel(row.Type),
@@ -214,7 +261,7 @@ func (s *Server) taskItem(row *model.Task, retryID *int64) taskListItem {
 		Retryable:  retryID != nil, RetryTaskID: retryID, RetryWarning: taskRetryWarning(row, retryID),
 		RetryOfTaskID: row.RetryOfTaskID, SupersededAt: formattedTime(row.SupersededAt),
 		WaitReason: row.WaitReason, FailureReason: row.FailureReason,
-		LastError: row.LastError, StatusMessage: row.StatusMessage,
+		LastError: taskLastError(row.Type, row.FailureReason, row.LastError), StatusMessage: row.StatusMessage,
 		AvailableAt: row.AvailableAt.Format(time.RFC3339),
 		CreatedAt:   row.CreatedAt.Format(time.RFC3339), UpdatedAt: row.UpdatedAt.Format(time.RFC3339),
 	}

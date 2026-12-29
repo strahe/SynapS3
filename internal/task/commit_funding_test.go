@@ -183,8 +183,13 @@ func TestCommitFundingErrorsDoNotBecomeFundingWaits(t *testing.T) {
 			if tc.status == model.TaskStatusPending && (row.RetryCount != 1 || row.LastError == nil) {
 				t.Fatalf("missing quote retry: %s", describeTask(row))
 			}
-			if tc.status == model.TaskStatusCompleted && request.Status != storagecommit.RequestStatusAbandoned {
-				t.Fatalf("ended payments left a live request: %+v", request)
+			if tc.status == model.TaskStatusCompleted {
+				const want = "Could not submit the batch. Data set payments ended."
+				member := loadCopy(t, f.runtime, f.copies[0].ID)
+				if request.Status != storagecommit.RequestStatusAbandoned || derefTaskField(request.LastError) != want ||
+					derefTaskField(member.LastError) != want || derefTaskField(row.StatusMessage) != want {
+					t.Fatalf("ended payments: batch=%+v, copy=%+v, task=%s", request, member, describeTask(row))
+				}
 			}
 		})
 	}

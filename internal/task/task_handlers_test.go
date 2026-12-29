@@ -5256,7 +5256,7 @@ func TestRetirementAdmissionFailureDoesNotEnterCleanupAttention(t *testing.T) {
 	}
 	taskRow, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
 		Type:  model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{ReplacementID: first.ID, DataSetID: target.ID, Generation: generation},
+		Input: storagereplacement.NewRetireInput(first.ID, target.ID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement admission task: %v", err)
@@ -5367,7 +5367,7 @@ func seedAbandonedTargetRetirement(t *testing.T, runtime handlerTestRuntime, seq
 	}
 	taskRow, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
 		Type:  model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{ReplacementID: first.ID, DataSetID: first.TargetDataSetID, Generation: generation},
+		Input: storagereplacement.NewRetireInput(first.ID, first.TargetDataSetID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement: %v", err)
@@ -5568,7 +5568,7 @@ func seedSourceRetirement(t *testing.T, runtime handlerTestRuntime, sequence int
 	}
 	taskRow, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
 		Type:  model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{ReplacementID: replacement.ID, DataSetID: source.ID, Generation: generation},
+		Input: storagereplacement.NewRetireInput(replacement.ID, source.ID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement: %v", err)
@@ -5773,10 +5773,8 @@ func TestRetirementSubmissionWriteFailureRetainsReturnedEvidence(t *testing.T) {
 		t.Fatalf("next retirement generation: %v", err)
 	}
 	retirementTask, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
-		Type: model.TaskTypeStorageDataSetRetire,
-		Input: storagereplacement.RetireInput{
-			ReplacementID: first.ID, DataSetID: target.ID, Generation: generation,
-		},
+		Type:  model.TaskTypeStorageDataSetRetire,
+		Input: storagereplacement.NewRetireInput(first.ID, target.ID, generation),
 	})
 	if err != nil {
 		t.Fatalf("enqueue retirement task: %v", err)

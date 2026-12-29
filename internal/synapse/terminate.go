@@ -62,6 +62,8 @@ var (
 
 // TerminationHooks lets the caller persist termination progress synchronously.
 type TerminationHooks struct {
+	// PriorRelay identifies a pending provider request the wallet is taking over.
+	PriorRelay bool
 	// OnSubmitted receives a transaction hash as soon as one is known.
 	OnSubmitted func(hash string) error
 	// BeforeDirect runs before the payer wallet may broadcast a transaction. An
@@ -111,6 +113,32 @@ var ErrServicePaidByAnother = errors.New("data set is paid for by another wallet
 // ErrTerminationObservationUnavailable identifies a temporary provider status outage.
 var ErrTerminationObservationUnavailable = errors.New("provider termination status unavailable")
 
+type relayStatusError struct{ status, cause error }
+
+func (e *relayStatusError) Error() string   { return e.status.Error() + ": " + e.cause.Error() }
+func (e *relayStatusError) Unwrap() []error { return []error{e.status, e.cause} }
+
+// TerminationRecheckComplete excludes lookup failures that can accompany a
+// failed receipt. The caller must still honor any provider retry deadline.
+func TerminationRecheckComplete(err error) bool {
+	if _, ok := err.(*relayStatusError); ok {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if !TerminationRecheckComplete(cause) {
+				return false
+			}
+		}
+		return true
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		return TerminationRecheckComplete(cause)
+	}
+	return err == nil || err == ErrTerminationTransactionFailed || err == ErrTerminationRequestAbsent ||
+		err == ErrTerminationRelayUnavailable || err == ErrTerminationObservationUnavailable
+}
+
 // TerminateService submits only to the provider.
 func (s *StorageServiceAdapter) TerminateService(ctx context.Context, target TerminationTarget, hooks TerminationHooks) (*TerminationResult, error) {
 	return s.terminateService(ctx, target, hooks, false)
@@ -122,11 +150,14 @@ func (s *StorageServiceAdapter) TerminateServiceDirect(ctx context.Context, targ
 }
 
 func (s *StorageServiceAdapter) terminateService(ctx context.Context, target TerminationTarget, hooks TerminationHooks, direct bool) (*TerminationResult, error) {
-	if s == nil || s.terminator == nil {
+	if s == nil || s.terminator == nil || (!direct && s.submitRelay == nil) {
 		return nil, fmt.Errorf("%w: data set terminator is not configured", ErrTerminationNotSent)
 	}
-	if ended, err := s.VerifyTerminationTarget(ctx, target); err != nil || ended != nil {
-		return ended, unsentTermination(err, ErrTerminationNotSent)
+	if ended, err := s.VerifyTerminationTarget(ctx, target); err != nil {
+		return nil, unsentTermination(err, ErrTerminationNotSent)
+	} else if ended != nil {
+		known := TerminationResult{AlreadyEnded: true, RelayRequested: hooks.PriorRelay}
+		return s.completedTermination(ctx, target, known, ended, false), nil
 	}
 	if direct {
 		if err := s.checkTerminationAccount(ctx); err != nil {
@@ -145,6 +176,7 @@ func (s *StorageServiceAdapter) terminateService(ctx context.Context, target Ter
 			recordErr = ErrTerminationEvidenceConflict
 			return
 		}
+		evidence.RelayRequested = !direct
 		hash := submissionHash(sub.TransactionID)
 		confirmed := submissionHash(sub.ConfirmedTransactionID)
 		if (hash != "" && evidence.TxHash != "" && hash != evidence.TxHash) ||
@@ -163,10 +195,14 @@ func (s *StorageServiceAdapter) terminateService(ctx context.Context, target Ter
 		}
 	}
 	opts := &storage.TerminateServiceOptions{SkipProvider: direct, OnSubmitted: record}
-	if !direct {
+	var sub *storage.TerminateServiceSubmission
+	var err error
+	if direct {
+		sub, err = s.terminator.SubmitTerminateService(ctx, target.DataSetID, opts)
+	} else {
 		opts.ProviderWaitTimeout = providerTerminationSubmitTimeout
+		sub, err = s.submitRelay(ctx, target, opts)
 	}
-	sub, err := s.terminator.SubmitTerminateService(ctx, target.DataSetID, opts)
 	if sub != nil {
 		record(*sub)
 	} else if err == nil {
@@ -192,12 +228,20 @@ func (s *StorageServiceAdapter) terminateService(ctx context.Context, target Ter
 	failure, _ := errors.AsType[*storage.TerminateServiceError](err)
 	if failure != nil && failure.Submission != nil {
 		record(*failure.Submission)
+		if receipt := failure.Receipt; direct && receipt != nil && recordErr == nil {
+			if err := evidence.recordReceipt(receipt); err != nil {
+				recordErr = err
+			}
+		}
 	}
 	if recordErr != nil {
 		return &evidence, errors.Join(recordErr, normalizeTerminationError(ctx, err))
 	}
 	if err != nil {
 		err = normalizeTerminationError(ctx, err)
+		if errors.Is(err, ErrTerminationNotSent) {
+			return &evidence, err
+		}
 		if evidence.TxHash != "" || evidence.ConfirmedTxHash != "" {
 			return &evidence, err
 		}
@@ -205,7 +249,11 @@ func (s *StorageServiceAdapter) terminateService(ctx context.Context, target Ter
 			return &evidence, unsentTermination(err, ErrTerminationNotSent)
 		}
 		if !direct {
+			evidence.RelayRequested = true
 			err = unsentTermination(err, ErrTerminationTransactionNotSent)
+			if !TerminationRetryAt(err).IsZero() {
+				return &evidence, err
+			}
 		}
 		if ctx.Err() == nil {
 			ended, readErr := s.VerifyTerminationTarget(ctx, target)
@@ -213,7 +261,7 @@ func (s *StorageServiceAdapter) terminateService(ctx context.Context, target Ter
 				return &evidence, errors.Join(err, readErr)
 			}
 			if ended != nil {
-				return ended, nil
+				return s.completedTermination(ctx, target, evidence, ended, direct), nil
 			}
 		}
 		return &evidence, err
@@ -233,6 +281,22 @@ func submissionHash(id string) string {
 		return ""
 	}
 	return common.HexToHash(id).Hex()
+}
+
+// A mined replacement can have a different hash from the submitted transaction.
+// A receipt establishes the transaction outcome, never the service end epoch.
+func (r *TerminationResult) recordReceipt(receipt *ethtypes.Receipt) error {
+	expected, err := r.receiptHash()
+	if err != nil || receipt.TxHash == (common.Hash{}) || receipt.TxHash != expected ||
+		(r.ReceiptStatus != nil && *r.ReceiptStatus != receipt.Status) {
+		return ErrTerminationEvidenceConflict
+	}
+	if receipt.Status != ethtypes.ReceiptStatusFailed && receipt.Status != ethtypes.ReceiptStatusSuccessful {
+		return fmt.Errorf("termination receipt has invalid status %d", receipt.Status)
+	}
+	r.ConfirmedTxHash = receipt.TxHash.Hex()
+	r.ReceiptStatus = new(receipt.Status)
+	return nil
 }
 
 // VerifyTerminationTarget returns the verified end epoch, or nil for a running service.
@@ -333,8 +397,11 @@ func (s *StorageServiceAdapter) ObserveTerminationDirect(ctx context.Context, ta
 
 func (s *StorageServiceAdapter) observeTermination(ctx context.Context, target TerminationTarget, known TerminationResult, skipProvider bool) (*TerminationResult, bool, error) {
 	ended, err := s.VerifyTerminationTarget(ctx, target)
-	if err != nil || ended != nil {
-		return ended, false, err
+	if err != nil {
+		return nil, false, err
+	}
+	if ended != nil {
+		return s.completedTermination(ctx, target, known, ended, skipProvider), false, nil
 	}
 	var observed *TerminationResult
 	var pending bool
@@ -343,105 +410,157 @@ func (s *StorageServiceAdapter) observeTermination(ctx context.Context, target T
 		observed, pending, providerErr = s.observeProviderTermination(ctx, target)
 	}
 	if known.TxHash == "" && known.ConfirmedTxHash == "" {
-		if httpErr, ok := errors.AsType[*pdp.HTTPError](providerErr); ok && httpErr.StatusCode == http.StatusNotFound {
-			return nil, false, fmt.Errorf("%w: %w", ErrTerminationRequestAbsent, providerErr)
-		}
 		return observed, pending, providerErr
 	}
-	if observed != nil {
-		if (known.TxHash != "" && observed.TxHash != "" && known.TxHash != observed.TxHash) ||
-			(known.ConfirmedTxHash != "" && observed.ConfirmedTxHash != "" && known.ConfirmedTxHash != observed.ConfirmedTxHash) {
-			return &known, true, errors.Join(ErrTerminationEvidenceConflict, providerErr)
-		}
-		if known.TxHash == "" {
-			known.TxHash = observed.TxHash
-		}
-		if known.ConfirmedTxHash == "" {
-			known.ConfirmedTxHash = observed.ConfirmedTxHash
-		}
+	if !known.mergeRelayHashes(observed) {
+		return &known, true, errors.Join(ErrTerminationEvidenceConflict, providerErr)
 	}
 	if s.terminationChain == nil {
 		return &known, true, errors.Join(providerErr, errors.New("termination transaction reader is unavailable"))
 	}
-	hashText := known.ConfirmedTxHash
-	if hashText == "" {
-		hashText = known.TxHash
+	hash, err := known.receiptHash()
+	if err != nil {
+		return &known, true, err
 	}
-	hashBytes, hashErr := hexutil.Decode(hashText)
-	if hashErr != nil || len(hashBytes) != common.HashLength {
-		return &known, true, fmt.Errorf("%w: invalid transaction hash", ErrTerminationEvidenceConflict)
-	}
-	hash := common.BytesToHash(hashBytes)
 	readCtx, cancel := context.WithTimeout(ctx, defaultPDPStatusTimeout)
 	defer cancel()
 	receipt, receiptErr := s.terminationChain.TransactionReceipt(readCtx, hash)
 	if receiptErr != nil && !errors.Is(receiptErr, ethereum.NotFound) {
-		return &known, true, errors.Join(providerErr, fmt.Errorf("reading termination receipt %s: %w", hashText, receiptErr))
+		return &known, true, errors.Join(providerErr, fmt.Errorf("reading termination receipt %s: %w", hash.Hex(), receiptErr))
 	}
 	if receipt == nil {
 		tx, txPending, txErr := s.terminationChain.TransactionByHash(readCtx, hash)
 		if txErr != nil {
-			return &known, true, errors.Join(providerErr, fmt.Errorf("reading termination transaction %s: %w", hashText, txErr))
+			return &known, true, errors.Join(providerErr, fmt.Errorf("reading termination transaction %s: %w", hash.Hex(), txErr))
 		}
 		if tx == nil || tx.Hash() != hash {
 			return &known, true, errors.Join(providerErr, ErrTerminationEvidenceConflict)
 		}
 		if !txPending {
-			return &known, true, errors.Join(providerErr, fmt.Errorf("termination transaction %s has no receipt", hashText))
+			return &known, true, errors.Join(providerErr, fmt.Errorf("termination transaction %s has no receipt", hash.Hex()))
 		}
 		return &known, true, providerErr
 	}
-	if receipt.TxHash != hash {
-		return &known, true, errors.Join(providerErr, ErrTerminationEvidenceConflict)
+	if err := known.recordReceipt(receipt); err != nil {
+		return &known, true, errors.Join(providerErr, err)
 	}
-	known.ConfirmedTxHash = receipt.TxHash.Hex()
-	if receipt.Status == ethtypes.ReceiptStatusFailed {
-		known.ReceiptStatus = &receipt.Status
-		return &known, true, errors.Join(providerErr, fmt.Errorf("%w: %s", ErrTerminationTransactionFailed, known.ConfirmedTxHash))
-	}
-	if receipt.Status != ethtypes.ReceiptStatusSuccessful {
-		return &known, true, errors.Join(providerErr, fmt.Errorf("termination receipt has invalid status %d", receipt.Status))
-	}
-	known.ReceiptStatus = &receipt.Status
 	ended, chainErr := s.VerifyTerminationTarget(ctx, target)
 	if ended != nil {
 		known.EndEpoch = ended.EndEpoch
 		return &known, false, nil
 	}
+	if receipt.Status == ethtypes.ReceiptStatusFailed {
+		return &known, true, errors.Join(providerErr, chainErr, fmt.Errorf("%w: %s", ErrTerminationTransactionFailed, known.ConfirmedTxHash))
+	}
 	return &known, true, errors.Join(providerErr, chainErr)
 }
 
-func (s *StorageServiceAdapter) observeProviderTermination(ctx context.Context, target TerminationTarget) (*TerminationResult, bool, error) {
+// Two status reads must share a hash to establish that they describe the
+// same transaction. Separate original-only and confirmed-only reports may
+// otherwise pair an outstanding request with another transaction's receipt.
+func (r *TerminationResult) mergeRelayHashes(observed *TerminationResult) bool {
+	if observed == nil || (observed.TxHash == "" && observed.ConfirmedTxHash == "") {
+		return true
+	}
+	if (r.TxHash != "" && observed.TxHash != "" && r.TxHash != observed.TxHash) ||
+		(r.ConfirmedTxHash != "" && observed.ConfirmedTxHash != "" && r.ConfirmedTxHash != observed.ConfirmedTxHash) {
+		return false
+	}
+	if r.TxHash != "" && r.ConfirmedTxHash == "" && observed.TxHash == "" && observed.ConfirmedTxHash != r.TxHash {
+		return false
+	}
+	if r.ConfirmedTxHash != "" && r.TxHash == "" && observed.ConfirmedTxHash == "" && observed.TxHash != r.ConfirmedTxHash {
+		return false
+	}
+	if r.TxHash == "" {
+		r.TxHash = observed.TxHash
+	}
+	if r.ConfirmedTxHash == "" {
+		r.ConfirmedTxHash = observed.ConfirmedTxHash
+	}
+	return true
+}
+
+func (r TerminationResult) receiptHash() (common.Hash, error) {
+	raw := r.ConfirmedTxHash
+	if raw == "" {
+		raw = r.TxHash
+	}
+	decoded, err := hexutil.Decode(raw)
+	if err != nil || len(decoded) != common.HashLength {
+		return common.Hash{}, fmt.Errorf("%w: invalid transaction hash", ErrTerminationEvidenceConflict)
+	}
+	return common.BytesToHash(decoded), nil
+}
+
+// The chain has already proved the service ended. Missing transaction details
+// can be filled in within one read deadline, but cannot delay finalization.
+func (s *StorageServiceAdapter) completedTermination(ctx context.Context, target TerminationTarget, known TerminationResult, ended *TerminationResult, direct bool) *TerminationResult {
+	known.EndEpoch = ended.EndEpoch
+	if known.ReceiptStatus != nil {
+		return &known
+	}
+	readCtx, cancel := context.WithTimeout(ctx, defaultPDPStatusTimeout)
+	defer cancel()
+	if !direct && known.RelayRequested && known.ConfirmedTxHash == "" {
+		observed, _, err := s.observeProviderTermination(readCtx, target)
+		if err == nil {
+			known.mergeRelayHashes(observed)
+		}
+	}
+	if s.terminationChain != nil && (known.TxHash != "" || known.ConfirmedTxHash != "") {
+		if hash, err := known.receiptHash(); err == nil {
+			if receipt, err := s.terminationChain.TransactionReceipt(readCtx, hash); err == nil && receipt != nil {
+				_ = known.recordReceipt(receipt)
+			}
+		}
+	}
+	return &known
+}
+
+func (s *StorageServiceAdapter) resolveTerminationProvider(ctx context.Context, target TerminationTarget) (*storage.DataSetContext, error) {
 	if s.service == nil {
-		return nil, false, errors.New("data set status unavailable")
+		return nil, errors.New("data set status unavailable")
 	}
 	resolved, err := s.service.NewDataSetContext(ctx, target.DataSetID, storage.NewDataSetContextOptions{ProviderID: &target.ProviderID})
 	if err != nil {
 		// A mixed lookup failure does not establish that the registry has no relay.
 		for cause := err; cause != nil; cause = errors.Unwrap(cause) {
 			if cause == spregistry.ErrNotFound && ctx.Err() == nil {
-				return nil, false, fmt.Errorf("%w: %w", ErrTerminationRelayUnavailable, err)
+				return nil, &relayStatusError{ErrTerminationRelayUnavailable, err}
 			}
 		}
-		return nil, false, err
+		return nil, err
 	}
 	ref, ok := resolved.DataSetRef()
-	if !ok || !ref.ClientDataSetID().Equal(target.ClientDataSetID) {
-		return nil, false, ErrTerminationTargetMismatch
+	if !ok || !ref.DataSetID().Equal(target.DataSetID) || !ref.ProviderID().Equal(target.ProviderID) || !ref.ClientDataSetID().Equal(target.ClientDataSetID) {
+		return nil, ErrTerminationTargetMismatch
 	}
+	return resolved, nil
+}
+
+func (s *StorageServiceAdapter) terminationHTTPClient() *http.Client {
 	client := s.providerHTTP
 	if client == nil {
 		client = NewProviderHTTPClient(defaultPDPStatusTimeout, false)
 	}
-	provider, err := pdp.New(resolved.ServiceURL(), pdp.WithHTTPClient(client), pdp.WithMaxRetries(0))
+	return client
+}
+
+func (s *StorageServiceAdapter) observeProviderTermination(ctx context.Context, target TerminationTarget) (*TerminationResult, bool, error) {
+	resolved, err := s.resolveTerminationProvider(ctx, target)
+	if err != nil {
+		return nil, false, err
+	}
+	provider, err := pdp.New(resolved.ServiceURL(), pdp.WithHTTPClient(s.terminationHTTPClient()), pdp.WithMaxRetries(0))
 	if err != nil {
 		return nil, false, err
 	}
 	pollCtx, cancel := context.WithTimeout(ctx, defaultPDPStatusTimeout)
 	defer cancel()
 	status, err := provider.GetTerminateServiceStatus(pollCtx, target.DataSetID)
-	if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok && httpErr.StatusCode == 404 {
-		return nil, false, err
+	if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok && httpErr.StatusCode == http.StatusNotFound {
+		return nil, false, &relayStatusError{ErrTerminationRequestAbsent, err}
 	}
 	if err != nil {
 		normalized := NormalizeProviderOperationError(ctx, err)
@@ -450,7 +569,7 @@ func (s *StorageServiceAdapter) observeProviderTermination(ctx context.Context, 
 			// provider. Keep authorization and malformed responses out too.
 			if httpErr, ok := errors.AsType[*pdp.HTTPError](err); !ok ||
 				httpErr.StatusCode == http.StatusRequestTimeout || httpErr.StatusCode >= http.StatusInternalServerError {
-				return nil, false, fmt.Errorf("%w: %w", ErrTerminationObservationUnavailable, normalized)
+				return nil, false, &relayStatusError{ErrTerminationObservationUnavailable, normalized}
 			}
 		}
 		return nil, false, normalized

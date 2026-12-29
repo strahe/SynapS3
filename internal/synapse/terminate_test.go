@@ -106,6 +106,9 @@ func testTerminationTarget() TerminationTarget {
 
 func terminationAdapter(terminator storageServiceTerminator, state dataSetStateReader) *StorageServiceAdapter {
 	adapter := &StorageServiceAdapter{terminator: terminator, dataSets: state, identity: storage.ContextIdentity{Payer: common.HexToAddress("0x1001")}}
+	adapter.submitRelay = func(ctx context.Context, target TerminationTarget, opts *storage.TerminateServiceOptions) (*storage.TerminateServiceSubmission, error) {
+		return terminator.SubmitTerminateService(ctx, target.DataSetID, opts)
+	}
 	adapter.ConfigureTerminationChain(&terminationChainStub{}, newMockWalletPayments(), common.HexToAddress("0x4004"))
 	return adapter
 }
@@ -291,7 +294,7 @@ func TestStorageServiceAdapterTerminationReadsTheChainBeforeSending(t *testing.T
 				terminate = adapter.TerminateServiceDirect
 			}
 			got, err := terminate(t.Context(), testTerminationTarget(), TerminationHooks{})
-			if err != nil || got == nil || (got.EndEpoch == nil || *got.EndEpoch != tt.wantEpoch) {
+			if err != nil || got == nil || got.AlreadyEnded != (tt.wantCalls == 0) || got.EndEpoch == nil || *got.EndEpoch != tt.wantEpoch {
 				t.Fatalf("result = %#v err=%v, want recorded end epoch %d", got, err, tt.wantEpoch)
 			}
 			if len(stub.calls) != tt.wantCalls {
@@ -417,7 +420,10 @@ func terminationObserver(t *testing.T, transport terminationStatusTransport, cha
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &StorageServiceAdapter{service: service, terminator: service, dataSets: chain, identity: storage.ContextIdentity{Payer: payer, ChainID: chainID, RecordKeeper: recordKeeper}, providerHTTP: client}
+	adapter := &StorageServiceAdapter{service: service, terminator: service, dataSets: chain, identity: storage.ContextIdentity{Payer: payer, ChainID: chainID, RecordKeeper: recordKeeper}, providerHTTP: client}
+	adapter.ConfigureTerminationChain(&terminationChainStub{}, newMockWalletPayments(), common.HexToAddress("0x4004"))
+	adapter.ConfigureTerminationRelay(sg, reader)
+	return adapter
 }
 
 func TestTerminationObservationSeparatesProviderOutagesFromBackpressure(t *testing.T) {
@@ -722,6 +728,62 @@ func TestStorageServiceAdapterTerminationRequiresDirectConfirmationEvidence(t *t
 	}
 }
 
+func TestTerminationAfterRelayEndsBeforeFirstObservation(t *testing.T) {
+	original, confirmed := common.HexToHash("0x123"), common.HexToHash("0x456")
+	for _, tc := range []struct {
+		name            string
+		providerOffline bool
+		receipt         *ethtypes.Receipt
+		wantReceipt     bool
+	}{
+		{name: "published transaction", receipt: &ethtypes.Receipt{TxHash: confirmed, Status: ethtypes.ReceiptStatusSuccessful}, wantReceipt: true},
+		{name: "provider unavailable", providerOffline: true},
+		{name: "receipt unavailable"},
+		{name: "receipt does not match", receipt: &ethtypes.Receipt{TxHash: original, Status: ethtypes.ReceiptStatusSuccessful}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts, gets := 0, 0
+			state := runningService()
+			adapter := terminationObserver(t, func(req *http.Request) (*http.Response, error) {
+				status, body := http.StatusAccepted, ""
+				if req.Method == http.MethodPost {
+					posts++
+				} else {
+					gets++
+					if tc.providerOffline {
+						return nil, errors.New("unavailable")
+					}
+					status = http.StatusOK
+					body = fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q,"fwssTerminated":true,"serviceTerminationEpoch":91}`, original.Hex(), confirmed.Hex())
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			}, state)
+			chain := &terminationChainStub{receipt: tc.receipt}
+			adapter.terminationChain = chain
+			target := testTerminationTarget()
+			submitted, err := adapter.TerminateService(t.Context(), target, TerminationHooks{})
+			if err != nil || submitted == nil || submitted.TxHash != "" || posts != 1 || gets != 0 {
+				t.Fatalf("submit=%+v err=%v", submitted, err)
+			}
+			state.endEpochs = []int64{84}
+			result, pending, err := adapter.ObserveTermination(t.Context(), target, *submitted)
+			if err != nil || pending || result == nil || result.EndEpoch == nil || *result.EndEpoch != 84 || posts != 1 || gets != 1 {
+				t.Fatalf("completion=%+v err=%v posts=%d gets=%d", result, err, posts, gets)
+			}
+			if tc.providerOffline {
+				if result.TxHash != "" || result.ConfirmedTxHash != "" || result.ReceiptStatus != nil || len(chain.queried) != 0 {
+					t.Fatalf("invented evidence: %+v", result)
+				}
+				return
+			}
+			if result.TxHash != original.Hex() || result.ConfirmedTxHash != confirmed.Hex() || len(chain.queried) != 1 || chain.queried[0] != confirmed ||
+				(result.ReceiptStatus != nil) != tc.wantReceipt || (tc.wantReceipt && *result.ReceiptStatus != ethtypes.ReceiptStatusSuccessful) {
+				t.Fatalf("saved evidence=%+v queries=%v", result, chain.queried)
+			}
+		})
+	}
+}
+
 func TestTerminationSDKRecoversLateRelayHashesAndUsesTheChainEndEpoch(t *testing.T) {
 	original, confirmed := common.HexToHash("0x123"), common.HexToHash("0x456")
 	state := runningService()
@@ -781,6 +843,30 @@ func (c *terminationChainStub) TransactionByHash(_ context.Context, hash common.
 	return c.tx, c.pending, c.txErr
 }
 
+func TestTerminationDoesNotCombineUnrelatedPartialReports(t *testing.T) {
+	a, b := common.HexToHash("0x123"), common.HexToHash("0x456")
+	for _, tc := range []struct {
+		name  string
+		known TerminationResult
+		body  string
+	}{
+		{"original first", TerminationResult{TxHash: a.Hex()}, fmt.Sprintf(`{"confirmedTxHash":%q}`, b.Hex())},
+		{"confirmed first", TerminationResult{ConfirmedTxHash: b.Hex()}, fmt.Sprintf(`{"terminationTxHash":%q}`, a.Hex())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := terminationObserver(t, func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body)), Header: http.Header{}, Request: req}, nil
+			}, runningService())
+			chain := &terminationChainStub{receipt: &ethtypes.Receipt{TxHash: b, Status: ethtypes.ReceiptStatusFailed}}
+			adapter.terminationChain = chain
+			got, pending, err := adapter.ObserveTermination(t.Context(), testTerminationTarget(), tc.known)
+			if !errors.Is(err, ErrTerminationEvidenceConflict) || !pending || got == nil || *got != tc.known || len(chain.queried) != 0 {
+				t.Fatalf("unrelated hashes merged: got=%+v err=%v queried=%v", got, err, chain.queried)
+			}
+		})
+	}
+}
+
 func TestTerminationObservationChecksSavedTransactionWithoutInferringAnEpoch(t *testing.T) {
 	tx := ethtypes.NewTx(&ethtypes.LegacyTx{Nonce: 7})
 	original, replacement := tx.Hash(), common.HexToHash("0x456")
@@ -802,6 +888,7 @@ func TestTerminationObservationChecksSavedTransactionWithoutInferringAnEpoch(t *
 		{name: "transaction not found", providerStatus: 404, chain: terminationChainStub{receiptErr: ethereum.NotFound, txErr: ethereum.NotFound}, wantHash: original, wantErr: ethereum.NotFound},
 		{name: "original pending", providerStatus: 503, chain: terminationChainStub{receiptErr: ethereum.NotFound, tx: tx, pending: true}, wantHash: original},
 		{name: "failed receipt", providerStatus: 404, chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: original, Status: ethtypes.ReceiptStatusFailed}}, wantHash: original, wantConfirmed: original, wantErr: ErrTerminationTransactionFailed, wantReceipt: new(uint64(0))},
+		{name: "wallet reverted as relay ended service", direct: true, chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: original, Status: ethtypes.ReceiptStatusFailed}}, epochs: []int64{0, 84}, wantHash: original, wantConfirmed: original, wantReceipt: new(uint64(0)), wantEpoch: true},
 		{name: "replacement receipt without epoch", providerStatus: 200, providerBody: fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q}`, original.Hex(), replacement.Hex()), chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: replacement, Status: ethtypes.ReceiptStatusSuccessful}}, wantHash: replacement, wantConfirmed: replacement, wantReceipt: new(uint64(1))},
 		{name: "replacement receipt and verified epoch", providerStatus: 200, providerBody: fmt.Sprintf(`{"terminationTxHash":%q,"confirmedTxHash":%q}`, original.Hex(), replacement.Hex()), chain: terminationChainStub{receipt: &ethtypes.Receipt{TxHash: replacement, Status: ethtypes.ReceiptStatusSuccessful}}, epochs: []int64{0, 84}, wantHash: replacement, wantConfirmed: replacement, wantEpoch: true, wantReceipt: new(uint64(1))},
 		{name: "direct pending ignores preceding provider request", direct: true, providerStatus: 200, providerBody: fmt.Sprintf(`{"terminationTxHash":%q}`, replacement.Hex()), chain: terminationChainStub{receiptErr: ethereum.NotFound, tx: tx, pending: true}, wantHash: original},

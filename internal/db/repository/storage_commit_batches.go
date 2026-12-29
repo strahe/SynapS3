@@ -20,16 +20,17 @@ type CommitBatchFilter struct {
 
 type CommitBatch struct {
 	storagecommit.Request
-	BucketName    string
-	ProviderID    idtypes.OnChainID
-	ProviderName  *string
-	DataSetID     *idtypes.OnChainID
-	MemberCount   int
-	TotalBytes    *int64
-	OldestReadyAt *time.Time
-	TaskStatus    *model.TaskStatus
-	TaskMessage   *string
-	TaskError     *string
+	BucketName        string
+	ProviderID        idtypes.OnChainID
+	ProviderName      *string
+	DataSetID         *idtypes.OnChainID
+	MemberCount       int
+	TotalBytes        *int64
+	OldestReadyAt     *time.Time
+	TaskStatus        *model.TaskStatus
+	TaskMessage       *string
+	TaskFailureReason *string
+	TaskError         *string
 }
 
 type CommitBatchMember struct {
@@ -46,6 +47,7 @@ func commitBatchQuery(db bun.IDB, dest any) *bun.SelectQuery {
 		ColumnExpr("batch_provider.name AS provider_name").
 		ColumnExpr("batch_task.status AS task_status").
 		ColumnExpr("batch_task.status_message AS task_message").
+		ColumnExpr("batch_task.failure_reason AS task_failure_reason").
 		ColumnExpr("batch_task.last_error AS task_error").
 		ColumnExpr(`CASE WHEN commit_request.status = 'collecting' THEN
 			(SELECT COUNT(*) FROM storage_copies AS member WHERE member.commit_request_id = commit_request.request_id)

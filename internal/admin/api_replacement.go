@@ -745,7 +745,7 @@ func (s *Server) providerReplacementResponseWithProgress(
 	}
 	if retirementTask != nil && retirementTask.Status == model.TaskStatusFailed && retirementTask.SupersededAt == nil {
 		response.RetirementAttention = true
-		response.LastError = retirementTask.LastError
+		response.LastError = taskLastError(retirementTask.Type, retirementTask.FailureReason, retirementTask.LastError)
 		response.WaitReason, response.WaitMessage = "", ""
 		response.Progress.Phase = string(storagereplacement.PhaseNone)
 		if row.Status != storagereplacement.StatusSuperseded {
@@ -759,6 +759,8 @@ func (s *Server) providerReplacementResponseWithProgress(
 			response.Status = string(storagereplacement.StatusRetiring)
 			response.Progress.Phase = string(storagereplacement.PhaseRetire)
 		}
+	} else if row.Status == storagereplacement.StatusCleanupAttention || row.Status == storagereplacement.StatusRetiring {
+		response.LastError = taskLastError(model.TaskTypeStorageDataSetRetire, nil, row.LastError)
 	}
 	if progress.FundingWaitMessage != nil && row.Status.Active() && !response.RetirementAttention {
 		response.WaitReason = string(storagereplacement.WaitReasonFunding)

@@ -121,6 +121,10 @@ type TerminationTarget struct {
 // TerminationResult retains submission evidence and the verified service end,
 // when known. A submitted transaction does not establish its end epoch.
 type TerminationResult struct {
+	// AlreadyEnded means the final preflight skipped submission altogether.
+	AlreadyEnded bool
+	// RelayRequested permits a final provider lookup for a known relay.
+	RelayRequested  bool
 	TxHash          string
 	ConfirmedTxHash string
 	ReceiptStatus   *uint64

@@ -712,7 +712,7 @@ type StorageReplacementRepository interface {
 	MarkCleanupAttention(ctx context.Context, replacementID int64, lastError string) error
 	FailForEngineTask(ctx context.Context, taskID int64, lastError string) error
 	BeginRetirement(ctx context.Context, replacementID int64) error
-	BeginTerminationAttempt(ctx context.Context, input BeginTerminationAttemptInput) error
+	BeginTerminationAttempt(ctx context.Context, input BeginTerminationAttemptInput) (*storagereplacement.TerminationAttempt, error)
 	RecordTerminationEvidence(ctx context.Context, input RecordTerminationEvidenceInput) error
 	RecordTerminationUnsent(ctx context.Context, input RecordTerminationEvidenceInput) error
 	ListTerminationAttempts(ctx context.Context, replacementIDs []int64) ([]storagereplacement.TerminationAttempt, error)

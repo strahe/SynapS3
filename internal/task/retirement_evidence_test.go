@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/storagereplacement"
@@ -86,6 +87,71 @@ func retirementAttempts(t *testing.T, runtime handlerTestRuntime, replacementID 
 		t.Fatalf("termination attempts = %#v err=%v, want %d", attempts, err, count)
 	}
 	return attempts
+}
+
+type unavailableRetirementBinding struct {
+	repository.StorageContentRepository
+}
+
+func (unavailableRetirementBinding) AuthorizeDataSetRetirementTask(context.Context, int64, int64, int64) (*model.StorageDataSet, error) {
+	return nil, errors.New("binding lookup unavailable")
+}
+
+func TestRetirementRecoveryBeforeFirstObservation(t *testing.T) {
+	for _, failure := range []string{"binding lookup", "signing identity"} {
+		t.Run(failure, func(t *testing.T) {
+			term := &retirementEvidenceTerminator{}
+			term.observeErr = synapse.ErrTerminationRequestAbsent
+			term.result = &synapse.TerminationResult{EndEpoch: new(int64(84))}
+			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: term, epochs: testEpochReader{epoch: 90}, retireOnly: true})
+			replacement, row := seedSourceRetirement(t, runtime, storedObjectSequence.Add(1))
+			if failure == "binding lookup" {
+				contents := runtime.repos.Contents
+				runtime.repos.Contents = unavailableRetirementBinding{contents}
+				row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+				runtime.repos.Contents = contents
+			} else {
+				original := term.ContextIdentity()
+				term.identity = original
+				term.identity.ChainID++
+				failed := runOneStorageTask(t, runtime, row, model.TaskStatusFailed)
+				term.identity = original
+				if storagereplacement.RetirementRetryWarning(failed) == "" {
+					t.Fatal("retry can submit a first request without a fee warning")
+				}
+				var err error
+				row, err = runtime.service.Retry(t.Context(), failed.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if term.observations.Load() != 0 {
+				t.Fatal("queried provider before local checks passed")
+			}
+			term.checkCalls(t, 0, 0)
+			retirementAttempts(t, runtime, replacement.ID, 0)
+			runStorageTaskClaims(t, runtime, row, model.TaskStatusPending, 2)
+			term.checkCalls(t, 1, 0)
+			retirementAttempts(t, runtime, replacement.ID, 1)
+		})
+	}
+}
+
+func TestRetirementEmptyLegacyRecoveryStillObservesRelay(t *testing.T) {
+	term := &retirementEvidenceTerminator{}
+	term.observeErr = synapse.ErrTerminationRelayUnavailable
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: term, retireOnly: true})
+	replacement, row := seedSourceRetirement(t, runtime, storedObjectSequence.Add(1))
+	if _, err := runtime.db.NewRaw(`UPDATE tasks SET input_json = input_json - 'checkpoint_before_observation',
+		resume_mode = 'recover' WHERE id = ?`, row.ID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	row = runStorageTaskClaims(t, runtime, row, model.TaskStatusPending, 2)
+	if row.ResumeMode != model.TaskResumeModeRecover || term.observations.Load() != 2 {
+		t.Fatalf("legacy relay history was discarded: %s", describeTask(row))
+	}
+	term.checkCalls(t, 0, 0)
+	retirementAttempts(t, runtime, replacement.ID, 0)
 }
 
 func TestRetirementQueuedBeforeAnyLocalRequest(t *testing.T) {
@@ -324,6 +390,52 @@ func TestRetirementEndsBetweenObservationAndAdmission(t *testing.T) {
 	runStorageTaskClaims(t, runtime, row, model.TaskStatusCompleted, 2)
 	terminator.checkCalls(t, 0, 0)
 	retirementAttempts(t, runtime, replacement.ID, 0)
+}
+
+type relayCompletedDuringTakeover struct {
+	retirementEvidenceTerminator
+	ended *synapse.TerminationResult
+}
+
+func (r *relayCompletedDuringTakeover) TerminateServiceDirect(_ context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
+	if !hooks.PriorRelay {
+		return nil, errors.New("wallet takeover lost the pending relay")
+	}
+	return r.ended, nil
+}
+
+func TestRetirementRelayEndsDuringWalletTakeover(t *testing.T) {
+	for name, published := range map[string]bool{"epoch only": false, "with receipt": true} {
+		t.Run(name, func(t *testing.T) {
+			term := &relayCompletedDuringTakeover{ended: &synapse.TerminationResult{AlreadyEnded: true, EndEpoch: new(int64(84))}}
+			term.err = synapse.ErrTerminationTransactionNotSent
+			if published {
+				term.ended.TxHash, term.ended.ConfirmedTxHash, term.ended.ReceiptStatus = "0xrelay", "0xmined", new(uint64(1))
+			}
+			budget := 1
+			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: term, epochs: testEpochReader{epoch: 90}, retireOnly: true, maxAttempts: &budget})
+			replacement, row := seedSourceRetirement(t, runtime, storedObjectSequence.Add(1))
+			row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+			before := retirementAttempts(t, runtime, replacement.ID, 1)[0]
+			failed := exhaustRetirementObservationWindows(t, runtime, row, budget)
+			next := retryRetirement(t, runtime, failed)
+			runStorageTaskClaims(t, runtime, next, model.TaskStatusCompleted, 3)
+			after := retirementAttempts(t, runtime, replacement.ID, 1)[0]
+			if after.TaskID == nil || *after.TaskID != row.ID || after.AttemptedAt == nil || before.AttemptedAt == nil || !after.AttemptedAt.Equal(*before.AttemptedAt) || after.UnsentAt != nil {
+				t.Fatalf("lost relay ownership: before=%#v after=%#v", before, after)
+			}
+			if !published {
+				if after.TxHash != nil || after.ConfirmedTxHash != nil || after.ReceiptStatus != nil {
+					t.Fatalf("unexpected transaction evidence: %#v", after)
+				}
+				return
+			}
+			if derefTaskField(after.TxHash) != term.ended.TxHash || derefTaskField(after.ConfirmedTxHash) != term.ended.ConfirmedTxHash ||
+				after.ReceiptStatus == nil || *after.ReceiptStatus != 1 {
+				t.Fatalf("lost late relay receipt: %#v", after)
+			}
+		})
+	}
 }
 
 func TestRetirementRevertedWalletDoesNotReplaceLateRelay(t *testing.T) {

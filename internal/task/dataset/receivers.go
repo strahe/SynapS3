@@ -73,7 +73,7 @@ func NewRetireDataSetReceiver(deps RetireReceiverDependencies) (taskengine.Messa
 		}
 		taskRow, _, err := deps.Scheduler.EnqueueInTransaction(ctx, tx, taskengine.EnqueueRequest{
 			Type:  model.TaskTypeStorageDataSetRetire,
-			Input: storagereplacement.RetireInput{ReplacementID: msg.ReplacementID, DataSetID: row.ID, Generation: generation},
+			Input: storagereplacement.NewRetireInput(msg.ReplacementID, row.ID, generation),
 		})
 		if err != nil {
 			return err

@@ -106,6 +106,11 @@ type TerminationAttempt struct {
 	Role          TerminationRole `bun:",scanonly"`
 }
 
+func (a *TerminationAttempt) HasHash(hash string) bool {
+	return hash != "" && ((a.TxHash != nil && hash == *a.TxHash) ||
+		(a.ConfirmedTxHash != nil && hash == *a.ConfirmedTxHash))
+}
+
 // Item is one unit of migration work. Items are keyed by storage upload, not by
 // object version, so content shared by many versions is copied once.
 type Item struct {

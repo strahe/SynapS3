@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"math/big"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -90,15 +89,16 @@ func TestTerminationObservationRequiresDefinitiveRegistryAbsence(t *testing.T) {
 				errors.Is(err, ErrTerminationObservationUnavailable) {
 				t.Fatalf("unexpected registry classification: result=%+v pending=%t err=%v", got, pending, err)
 			}
-			if tc.wantErr != ErrTerminationRelayUnavailable {
-				return
-			}
 			hash := common.HexToHash("0x123")
 			chain := &terminationChainStub{receipt: &ethtypes.Receipt{TxHash: hash, Status: ethtypes.ReceiptStatusFailed}}
 			adapter.terminationChain = chain
 			got, pending, err = adapter.ObserveTermination(t.Context(), target, TerminationResult{TxHash: hash.Hex()})
-			if !pending || got == nil || got.ReceiptStatus == nil || *got.ReceiptStatus != ethtypes.ReceiptStatusFailed || !errors.Is(err, ErrTerminationTransactionFailed) {
-				t.Fatalf("saved transaction not checked after registry removal: result=%+v pending=%t err=%v", got, pending, err)
+			if !pending || got == nil || got.ReceiptStatus == nil || *got.ReceiptStatus != ethtypes.ReceiptStatusFailed ||
+				!errors.Is(err, ErrTerminationTransactionFailed) || !errors.Is(err, tc.wantErr) || TerminationRecheckComplete(err) != (tc.wantErr == ErrTerminationRelayUnavailable) {
+				t.Fatalf("unexpected receipt and registry result: result=%+v pending=%t err=%v", got, pending, err)
+			}
+			if TerminationRecheckComplete(errors.Join(err, rpcErr)) {
+				t.Fatal("a mixed RPC failure permitted another transaction")
 			}
 		})
 	}
@@ -106,39 +106,44 @@ func TestTerminationObservationRequiresDefinitiveRegistryAbsence(t *testing.T) {
 
 func TestTerminationSDKLeavesStatusPollingAndRetryAfterToRecovery(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		submitStatus int
-		responseBody string
-		wantPosts    int
+		name   string
+		status int
+		body   string
+		delay  string
+		wait   time.Duration
 	}{
-		{"accepted relay then rate limited", http.StatusAccepted, "", 1},
-		{"already queued then rate limited", http.StatusConflict, `{"code":1,"message":"queued"}`, 1},
-		{"rate limited then dial fails and status is absent", http.StatusTooManyRequests, "", 2},
+		{"accepted", http.StatusAccepted, "", "", 0},
+		{"already queued", http.StatusConflict, `{"code":1,"message":"queued"}`, "", 0},
+		{"limited without deadline", http.StatusTooManyRequests, "", "", 0},
+		{"limited beyond submission timeout", http.StatusTooManyRequests, "", "300", 5 * time.Minute},
+		{"unavailable with deadline", http.StatusServiceUnavailable, "", "300", 5 * time.Minute},
+		{"unavailable with HTTP date", http.StatusServiceUnavailable, "", "date", 5 * time.Minute},
+		{"malformed deadline", http.StatusServiceUnavailable, "", "invalid", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
 				posts, gets := 0, 0
-				dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 				adapter := terminationObserver(t, func(r *http.Request) (*http.Response, error) {
 					if r.URL.Path != "/pdp/data-sets/42/terminate" {
 						t.Fatalf("unexpected termination URL: %s", r.URL)
 					}
-					status, body, headers := tc.submitStatus, tc.responseBody, http.Header{}
+					status, body, header := tc.status, tc.body, tc.delay
 					switch r.Method {
 					case http.MethodPost:
 						posts++
-						if posts > 1 {
-							return nil, dialErr
+						if header == "date" {
+							header = start.Add(tc.wait).UTC().Format(http.TimeFormat)
 						}
 					case http.MethodGet:
 						gets++
-						status, body = http.StatusNotFound, ""
-						if tc.wantPosts == 1 {
-							status = http.StatusTooManyRequests
-							headers.Set("Retry-After", "60")
-						}
+						status, body, header = http.StatusTooManyRequests, "", "60"
 					default:
 						t.Fatalf("unexpected method %s", r.Method)
+					}
+					headers := http.Header{}
+					if header != "" {
+						headers.Set("Retry-After", header)
 					}
 					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: headers, Request: r}, nil
 				}, runningService())
@@ -147,23 +152,26 @@ func TestTerminationSDKLeavesStatusPollingAndRetryAfterToRecovery(t *testing.T) 
 					t.Fatal("unexpected wallet submission")
 					return nil
 				}})
-				if posts != tc.wantPosts || gets != 0 || result == nil || result.TxHash != "" || result.EndEpoch != nil || errors.Is(err, ErrTerminationNotSent) {
+				wantErr := tc.status == http.StatusTooManyRequests || tc.status == http.StatusServiceUnavailable
+				if posts != 1 || gets != 0 || result == nil || !result.RelayRequested || result.TxHash != "" || result.EndEpoch != nil ||
+					!time.Now().Equal(start) || (err != nil) != wantErr || errors.Is(err, ErrTerminationNotSent) || errors.Is(err, ErrTerminationTransactionNotSent) != wantErr {
 					t.Fatalf("submission posts=%d gets=%d result=%+v err=%v", posts, gets, result, err)
 				}
-				if tc.wantPosts == 1 && err != nil || tc.wantPosts == 2 && (!errors.Is(err, dialErr) || !errors.Is(err, ErrTerminationTransactionNotSent)) {
-					t.Fatalf("unexpected relay evidence: %v", err)
-				}
-				started := time.Now()
-				got, pending, err := adapter.ObserveTermination(t.Context(), target, *result)
-				if posts != tc.wantPosts || gets != 1 || pending || got != nil || !time.Now().Equal(started) {
-					t.Fatalf("status posts=%d gets=%d pending=%t got=%+v err=%v", posts, gets, pending, got, err)
-				}
-				if tc.wantPosts == 2 {
-					if !errors.Is(err, ErrTerminationRequestAbsent) || errors.Is(err, ErrTerminationNotSent) || errors.Is(err, ErrTerminationRelayUnavailable) {
-						t.Fatalf("unexpected missing-status evidence: %v", err)
+				if tc.status == http.StatusServiceUnavailable {
+					if _, ok := errors.AsType[*pdp.TerminateServiceNotSupportedError](err); !ok {
+						t.Fatalf("lost SDK error: %v", err)
 					}
-				} else if rateLimit, ok := errors.AsType[*pdp.HTTPError](err); !ok || rateLimit.StatusCode != http.StatusTooManyRequests || rateLimit.RetryAfter != time.Minute {
-					t.Fatalf("lost Retry-After: %v", err)
+				}
+				until := TerminationRetryAt(err)
+				if (tc.wait == 0 && !until.IsZero()) || (tc.wait > 0 && !until.Equal(start.Add(tc.wait))) {
+					t.Fatalf("POST deadline = %v, expected delay %v", until, tc.wait)
+				}
+				if wantErr {
+					return
+				}
+				got, pending, err := adapter.ObserveTermination(t.Context(), target, *result)
+				if posts != 1 || gets != 1 || pending || got != nil || !TerminationRetryAt(err).Equal(start.Add(time.Minute)) {
+					t.Fatalf("status posts=%d gets=%d pending=%t got=%+v err=%v", posts, gets, pending, got, err)
 				}
 			})
 		})
@@ -184,11 +192,16 @@ func TestTerminationSDKRejectsChangedClientBindingBeforePolling(t *testing.T) {
 	if !errors.Is(err, ErrTerminationTargetMismatch) {
 		t.Fatalf("changed SDK client ID: %v", err)
 	}
+	if _, err := adapter.TerminateService(t.Context(), target, TerminationHooks{}); !errors.Is(err, ErrTerminationTargetMismatch) || !errors.Is(err, ErrTerminationNotSent) {
+		t.Fatalf("sent a termination for a changed binding: %v", err)
+	}
 }
 
 type terminationWallet struct {
-	calls int
-	err   error
+	calls   int
+	err     error
+	receipt *ethtypes.Receipt
+	waitErr error
 }
 
 func (w *terminationWallet) TerminateDataSet(_ context.Context, id sdktypes.BigInt, _ storage.FWSSTerminationOptions) (*sdktypes.WriteResult, error) {
@@ -202,8 +215,43 @@ func (w *terminationWallet) TerminateDataSet(_ context.Context, id sdktypes.BigI
 	return &sdktypes.WriteResult{Hash: common.HexToHash("0x123")}, nil
 }
 
-func (*terminationWallet) WaitForTermination(_ context.Context, _ sdktypes.BigInt, hash common.Hash, _ time.Duration, _ []warmstorage.WriteOption) (*sdktypes.WriteResult, sdktypes.Epoch, error) {
+func (w *terminationWallet) WaitForTermination(_ context.Context, _ sdktypes.BigInt, hash common.Hash, _ time.Duration, _ []warmstorage.WriteOption) (*sdktypes.WriteResult, sdktypes.Epoch, error) {
+	if w.waitErr != nil {
+		return &sdktypes.WriteResult{Receipt: w.receipt}, 0, w.waitErr
+	}
 	return &sdktypes.WriteResult{Receipt: &ethtypes.Receipt{TxHash: hash, Status: ethtypes.ReceiptStatusSuccessful}}, 101, nil
+}
+
+func TestDirectTerminationPreservesReceiptWhenAnotherRequestEndsService(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status uint64
+	}{
+		{"reverted", ethtypes.ReceiptStatusFailed},
+		{"successful without matching event", ethtypes.ReceiptStatusSuccessful},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			confirmed := common.HexToHash("0x456")
+			wallet := &terminationWallet{receipt: &ethtypes.Receipt{TxHash: confirmed, Status: tc.status}, waitErr: errors.New("no termination event")}
+			service, err := storage.New(storage.Options{DataSetTerminator: wallet})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := runningService()
+			adapter := terminationAdapter(service, state)
+			target := testTerminationTarget()
+			result, err := adapter.TerminateServiceDirect(t.Context(), target, TerminationHooks{})
+			if !errors.Is(err, wallet.waitErr) || result == nil || result.TxHash != common.HexToHash("0x123").Hex() || result.ConfirmedTxHash != confirmed.Hex() ||
+				result.ReceiptStatus == nil || *result.ReceiptStatus != tc.status || result.EndEpoch != nil {
+				t.Fatalf("direct evidence=%+v err=%v", result, err)
+			}
+			state.endEpochs = []int64{84}
+			ended, pending, err := adapter.ObserveTerminationDirect(t.Context(), target, *result)
+			if err != nil || pending || ended == nil || ended.EndEpoch == nil || *ended.EndEpoch != 84 || ended.ReceiptStatus == nil || *ended.ReceiptStatus != tc.status || wallet.calls != 1 {
+				t.Fatalf("ended=%+v err=%v calls=%d", ended, err, wallet.calls)
+			}
+		})
+	}
 }
 
 func TestDirectTerminationSDKChecksPaymentDebtAndClassifiesBroadcasts(t *testing.T) {

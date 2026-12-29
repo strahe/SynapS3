@@ -1007,6 +1007,7 @@ type adminTaskItem struct {
 	SupersededAt       *string `json:"superseded_at,omitempty"`
 	MaxAttempts        *int    `json:"max_attempts"`
 	Retryable          bool    `json:"retryable"`
+	RetryWarning       *string `json:"retry_warning,omitempty"`
 	Acknowledgeable    bool    `json:"acknowledgeable"`
 	LastError          *string `json:"last_error,omitempty"`
 	StatusMessage      *string `json:"status_message,omitempty"`
@@ -1264,22 +1265,36 @@ func (c *adminAPIClient) taskRetryWarning(ctx context.Context, path string, id i
 	const fallback = "Could not check retry costs. Retrying may incur a wallet transaction fee."
 	var detail struct {
 		Task struct {
-			ID           int64          `json:"id"`
-			Type         model.TaskType `json:"type"`
-			Retryable    *bool          `json:"retryable"`
-			RetryWarning *string        `json:"retry_warning"`
+			ID           int64            `json:"id"`
+			Type         model.TaskType   `json:"type"`
+			Status       model.TaskStatus `json:"status"`
+			Retryable    *bool            `json:"retryable"`
+			RetryWarning *string          `json:"retry_warning"`
 		} `json:"task"`
 	}
 	if err := c.getJSON(ctx, path, &detail); err != nil || detail.Task.ID != id || detail.Task.Type == "" {
 		return fallback
 	}
-	if detail.Task.RetryWarning != nil {
-		return *detail.Task.RetryWarning
+	task := detail.Task
+	if task.RetryWarning != nil && *task.RetryWarning != "" {
+		return *task.RetryWarning
 	}
-	if detail.Task.Type == model.TaskTypeStorageDataSetRetire && (detail.Task.Retryable == nil || *detail.Task.Retryable) {
+	if task.Type != model.TaskTypeStorageDataSetRetire {
+		return ""
+	}
+	//exhaustive:enforce
+	switch task.Status {
+	case model.TaskStatusPending, model.TaskStatusRunning:
+		// A live task can fail and become eligible for a paid retry before POST.
 		return fallback
+	case model.TaskStatusCompleted, model.TaskStatusCancelled:
+		return ""
+	case model.TaskStatusFailed:
+		if task.RetryWarning != nil || (task.Retryable != nil && !*task.Retryable) {
+			return ""
+		}
 	}
-	return ""
+	return fallback
 }
 
 func acknowledgeSingleTask(ctx context.Context, cmd *cli.Command) error {
@@ -1578,14 +1593,17 @@ func writeAdminTasksTable(w io.Writer, tasks []adminTaskItem) error {
 }
 
 func adminTaskDetails(task adminTaskItem) string {
+	var details []string
 	switch {
 	case task.StatusMessage != nil && *task.StatusMessage != "":
-		return *task.StatusMessage
-	case task.LastError != nil:
-		return *task.LastError
-	default:
-		return ""
+		details = append(details, *task.StatusMessage)
+	case task.LastError != nil && *task.LastError != "":
+		details = append(details, *task.LastError)
 	}
+	if task.RetryWarning != nil && *task.RetryWarning != "" {
+		details = append(details, *task.RetryWarning)
+	}
+	return strings.Join(details, " ")
 }
 
 func writeAdminTaskStatsTable(w io.Writer, stats []adminTaskStatusCount) error {

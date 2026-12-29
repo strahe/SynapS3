@@ -78,7 +78,7 @@ test('Storage shows a fee warning only when the retirement retry carries one', a
     updated_at: baseline.updated_at,
   }
   await page.route(endpoint, (route) => route.fulfill({ json: { ...baseline, replacements: [replacement] } }))
-  for (const message of [warning, undefined]) {
+  for (const message of [warning, '', undefined]) {
     replacement.retry_warning = message
     await page.reload()
     await page.getByRole('tab', { name: 'Storage', exact: true }).click()
@@ -136,13 +136,18 @@ test('provider replacement renders mocked setup eligibility and confirmations', 
       await page.getByRole('menuitem', { name: 'Replace provider', exact: true }).click()
       const confirmation = page.getByRole('alertdialog', { name: 'Replace provider' })
       const oldCharges = confirmation.getByText('You keep paying the old provider until its service ends.')
-      const walletFee = confirmation.getByText('If your wallet sends the request directly, you pay a transaction fee.')
+      const walletFee = confirmation.getByText(
+        /may automatically send the transaction from your wallet\. You pay the transaction fee\./
+      )
+      await expect(confirmation.getByText(/Setup may wait for funds or FWSS approval/)).toBeVisible()
+      await expect(
+        confirmation.getByText(/Charges for the new provider start when its data set is created/)
+      ).toBeVisible()
       if (ready) {
         await expect(confirmation.getByText('Data to copy', { exact: true })).toBeVisible()
         await expect(oldCharges).toBeVisible()
         await expect(walletFee).toBeVisible()
       } else {
-        await expect(confirmation.getByText(/This creates a replica on the new provider/)).toBeVisible()
         await expect(confirmation.getByText('Data to copy', { exact: true })).toHaveCount(0)
         await expect(oldCharges).toHaveCount(0)
         await expect(walletFee).toHaveCount(0)

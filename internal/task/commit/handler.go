@@ -900,11 +900,14 @@ func (h *Handler) resignCommit(run commitRun, reason string) taskengine.Result {
 // abandonCommit gives up a request its data set can never take and fails its
 // members. A member still being transferred settles first.
 func (h *Handler) abandonCommit(run commitRun, cause error) taskengine.Result {
-	message := "the data set no longer accepts new data"
-	if cause != nil {
-		message = errtext.Format(cause)
+	message := "Could not submit the batch. The data set no longer accepts new data."
+	if synapse.IsDataSetWriteBlocked(cause) {
+		message = "Could not submit the batch. Data set payments ended."
 	}
-	return taskengine.Complete("Data set no longer accepts this batch", h.abandonCommitSettlement(run, message))
+	if cause != nil {
+		h.deps.Logger.Warn("data set refused batch", "task_id", run.taskID(), "commit_request_id", run.request.RequestID, "error", errtext.Format(cause))
+	}
+	return taskengine.Complete(message, h.abandonCommitSettlement(run, message))
 }
 
 func (h *Handler) abandonCommitSettlement(run commitRun, reason string) taskengine.Settlement {

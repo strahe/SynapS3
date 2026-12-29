@@ -621,12 +621,15 @@ func (r *BunStorageReplacementRepo) BeginRetirement(ctx context.Context, replace
 // BeginTerminationAttempt admits one request for the current retirement owner.
 // A new attempt requires a reverted predecessor; repeating its admission is inert.
 // A released attempt is admitted again in place, by its task or a successor, and
-// so is an unresolved one by a successor when ResumeUnresolved.
-func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context, input BeginTerminationAttemptInput) error {
+// so is an unresolved one by a successor when ResumeUnresolved. Only a relay
+// takeover returns the previous admission for restoration if the wallet never sends.
+func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context, input BeginTerminationAttemptInput) (*storagereplacement.TerminationAttempt, error) {
 	if input.AttemptNo <= 0 || input.PreviousAttemptNo < 0 || input.AttemptedAt.IsZero() {
-		return fmt.Errorf("admitting termination attempt: %w", ErrInvalidInput)
+		return nil, fmt.Errorf("admitting termination attempt: %w", ErrInvalidInput)
 	}
-	return runMaybeTx(ctx, r.db, func(db bun.IDB) error {
+	var priorRelay *storagereplacement.TerminationAttempt
+	err := runMaybeTx(ctx, r.db, func(db bun.IDB) error {
+		priorRelay = nil
 		termination, err := authorizeTerminationEvidence(ctx, db, RecordTerminationEvidenceInput{
 			ReplacementID: input.ReplacementID, DataSetID: input.DataSetID, Generation: input.Generation,
 			TaskID: input.TaskID, Role: input.Role,
@@ -641,10 +644,16 @@ func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context,
 		if err != nil {
 			return err
 		}
+		if input.ResumeUnresolved && (previous == nil || previous.AttemptNo != input.AttemptNo || previous.UnsentAt != nil ||
+			previous.TaskID == nil || previous.AttemptedAt == nil || previous.TxHash != nil || previous.ConfirmedTxHash != nil || previous.ReceiptStatus != nil) {
+			return ErrConflict
+		}
 		if previous != nil && previous.AttemptNo == input.AttemptNo {
 			owned := previous.TaskID != nil && *previous.TaskID == input.TaskID
-			unresolved := input.ResumeUnresolved && !owned && previous.TxHash == nil && previous.ConfirmedTxHash == nil && previous.ReceiptStatus == nil
-			if previous.UnsentAt != nil || unresolved {
+			if input.ResumeUnresolved && !owned {
+				priorRelay = previous
+			}
+			if previous.UnsentAt != nil || priorRelay != nil {
 				_, err := db.NewUpdate().Model((*storagereplacement.TerminationAttempt)(nil)).
 					Set("task_id = ?", input.TaskID).Set("attempted_at = ?", input.AttemptedAt).
 					Set("unsent_at = NULL").Set("updated_at = ?", time.Now().UTC()).Where("id = ?", previous.ID).Exec(ctx)
@@ -671,6 +680,10 @@ func (r *BunStorageReplacementRepo) BeginTerminationAttempt(ctx context.Context,
 		_, err = db.NewInsert().Model(attempt).Exec(ctx)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return priorRelay, nil
 }
 
 // RecordTerminationEvidence preserves each attempt's immutable transaction pair
@@ -702,7 +715,7 @@ func (r *BunStorageReplacementRepo) RecordTerminationEvidence(ctx context.Contex
 				// evidence without attributing its submission to the observing task.
 				attempt = &storagereplacement.TerminationAttempt{TerminationID: termination.ID, AttemptNo: 1}
 			} else if input.AttemptNo == 0 && attempt.ReceiptStatus != nil && *attempt.ReceiptStatus == 0 &&
-				!sameTerminationHash(attempt, input.TxHash) && !sameTerminationHash(attempt, input.ConfirmedTxHash) {
+				!attempt.HasHash(input.TxHash) && !attempt.HasHash(input.ConfirmedTxHash) {
 				// A late relay is independent of the reverted wallet transaction.
 				attempt = &storagereplacement.TerminationAttempt{TerminationID: termination.ID, AttemptNo: attempt.AttemptNo + 1}
 			}
@@ -720,8 +733,9 @@ func (r *BunStorageReplacementRepo) RecordTerminationEvidence(ctx context.Contex
 }
 
 // RecordTerminationUnsent releases the latest admission after the current
-// retirement owner proved that no transaction from it can land. Releasing again
-// is inert; an attempt with any transaction evidence cannot be released.
+// retirement owner proved that no transaction from it can land. Releasing an
+// already released admission is inert. Restoring a relay returns ownership to
+// its original task and requires the wallet task to own the admission.
 func (r *BunStorageReplacementRepo) RecordTerminationUnsent(ctx context.Context, input RecordTerminationEvidenceInput) error {
 	if input.AttemptNo <= 0 || input.TxHash != "" || input.ConfirmedTxHash != "" || input.ReceiptStatus != nil || input.Epoch != nil {
 		return fmt.Errorf("releasing termination attempt: %w", ErrInvalidInput)
@@ -810,11 +824,6 @@ func latestTerminationAttempt(ctx context.Context, db bun.IDB, terminationID int
 		return nil, nil
 	}
 	return attempt, err
-}
-
-func sameTerminationHash(attempt *storagereplacement.TerminationAttempt, hash string) bool {
-	return hash != "" && ((attempt.TxHash != nil && hash == *attempt.TxHash) ||
-		(attempt.ConfirmedTxHash != nil && hash == *attempt.ConfirmedTxHash))
 }
 
 func mergeTerminationAttempt(ctx context.Context, db bun.IDB, attempt *storagereplacement.TerminationAttempt, input RecordTerminationEvidenceInput) error {

@@ -31,6 +31,7 @@ type dataSetWriteReader interface {
 type StorageServiceAdapter struct {
 	service          *storage.Service
 	terminator       storageServiceTerminator
+	submitRelay      relaySubmitter
 	terminationChain terminationTransactionReader
 	payments         storage.PaymentStateReader
 	paymentToken     common.Address

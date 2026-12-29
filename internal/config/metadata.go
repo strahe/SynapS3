@@ -232,7 +232,7 @@ var fieldMetadataByPath = map[string]FieldMetadata{
 		Env: "SYNAPS3_WORKER_TASKS_COMMIT_MAX_WAIT", Editable: true,
 	},
 	"worker.tasks.commit_seal_on_cache_pressure": {
-		Label: "Submit batches early to free cache space", Description: "Submit batches early when automatic cache cleanup cannot free enough space. May increase transaction costs. Restart required.",
+		Label: "Submit batches early to free cache space", Description: "Skip the collection delay when automatic cache cleanup cannot free enough space. Submission still requires funds and approval. May increase transaction costs. Restart required.",
 		Env: "SYNAPS3_WORKER_TASKS_COMMIT_SEAL_ON_CACHE_PRESSURE", Editable: true,
 	},
 	"worker.tasks.removal_max_pieces": {

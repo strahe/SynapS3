@@ -91,7 +91,7 @@ test('a superseded replacement retains its identity while unused storage retirem
   assert.deepEqual(activeReplacements([stopped]), [stopped])
   assert.equal(stopped.status, 'superseded')
   assert.equal(replacementRetryable(stopped), true)
-  assert.equal(replacementNextStep(stopped), 'The unused data set could not be shut down. Check its retirement task.')
+  assert.match(replacementNextStep(stopped) ?? '', /Could not confirm.*unused data set.*Charges may continue.*task/)
   assert.deepEqual(activeReplacements([replacement({ status: 'superseded' })]), [])
 })
 
@@ -253,15 +253,14 @@ test('stopped storage setup permits retry or another provider', () => {
   assert.equal(dataSetSetupMessage(dataSet({ setup_error: refused.setup_error })), null)
 })
 
-// The two attention states have different consequences: one means the data has
-// not moved, the other means it has and the old provider is still being paid
-// for. Calling both "needs your attention" hid that difference.
-test('failure and cleanup attention say different things', () => {
+test('cleanup confirms data moved but leaves old service charges uncertain', () => {
   const failed = replacementStatusLabel('failed')
   const attention = replacementStatusLabel('cleanup_attention')
   assert.notEqual(failed, attention)
   assert.match(replacementNextStep(replacement({ status: 'failed' })) ?? '', /finished/)
-  assert.match(replacementNextStep(replacement({ status: 'cleanup_attention' })) ?? '', /still being paid for/)
+  const message = replacementNextStep(replacement({ status: 'cleanup_attention' })) ?? ''
+  assert.match(message, /new provider has your data/)
+  assert.match(message, /Could not confirm that the old service ended.*Charges may continue/)
 })
 
 // The card shows what happened and what to do; the recorded error is developer

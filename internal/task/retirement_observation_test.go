@@ -22,10 +22,20 @@ import (
 
 type observingRetirementTerminator struct {
 	testServiceTerminator
-	observations atomic.Int64
-	pending      bool
-	observeErr   error
-	observed     *synapse.TerminationResult
+	observations   atomic.Int64
+	relayRequested atomic.Bool
+	pending        bool
+	observeErr     error
+	observed       *synapse.TerminationResult
+}
+
+func expireRetirementBackoff(t *testing.T, runtime handlerTestRuntime, id int64) {
+	t.Helper()
+	if _, err := runtime.db.NewRaw(`UPDATE tasks SET checkpoint_json = jsonb_set(checkpoint_json,
+		'{protocol_next_observation_at}', to_jsonb(now() - interval '1 second')), available_at = now() - interval '1 second'
+		WHERE id = ?`, id).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRetirementObservationRateLimitCanResumeBeforeAnySend(t *testing.T) {
@@ -44,14 +54,7 @@ func TestRetirementObservationRateLimitCanResumeBeforeAnySend(t *testing.T) {
 	if err := json.Unmarshal(row.Checkpoint, &checkpoint); err != nil || !checkpoint.Complete() || checkpoint.Sends != 0 || !checkpoint.AttemptedAt.IsZero() || checkpoint.ProtocolNextObservationAt.IsZero() || terminator.calls.Load() != 0 {
 		t.Fatalf("observation throttle changed send evidence: checkpoint=%s requests=%d err=%v", row.Checkpoint, terminator.calls.Load(), err)
 	}
-	checkpoint.ProtocolNextObservationAt = time.Now().UTC().Add(-time.Second)
-	raw, err := json.Marshal(checkpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.db.NewRaw("UPDATE tasks SET checkpoint_json = ?, available_at = ? WHERE id = ?", json.RawMessage(raw), time.Now().Add(-time.Second), row.ID).Exec(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	expireRetirementBackoff(t, runtime, row.ID)
 	terminator.observeErr = nil
 	terminator.pending = false
 	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
@@ -65,13 +68,99 @@ func TestRetirementObservationRateLimitCanResumeBeforeAnySend(t *testing.T) {
 	}
 }
 
-func (t *observingRetirementTerminator) ObserveTermination(context.Context, synapse.TerminationTarget, synapse.TerminationResult) (*synapse.TerminationResult, bool, error) {
+func (t *observingRetirementTerminator) ObserveTermination(_ context.Context, _ synapse.TerminationTarget, known synapse.TerminationResult) (*synapse.TerminationResult, bool, error) {
 	t.observations.Add(1)
+	t.relayRequested.Store(known.RelayRequested)
 	return t.observed, t.pending, t.observeErr
+}
+
+func TestRetirementRelayEndsBeforeFirstObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withReceipt bool
+	}{
+		{name: "provider supplies both hashes", withReceipt: true},
+		{name: "provider unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := &retirementEvidenceTerminator{}
+			term.err = synapse.ErrTerminationTransactionNotSent
+			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: term, epochs: testEpochReader{epoch: 90}, retireOnly: true})
+			replacement, row := seedSourceRetirement(t, runtime, storedObjectSequence.Add(1))
+			row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+			term.checkCalls(t, 1, 0)
+			if term.relayRequested.Load() || term.observations.Load() != 1 {
+				t.Fatal("first observation assumed a prior relay")
+			}
+			term.observed = &synapse.TerminationResult{EndEpoch: new(int64(84))}
+			if tc.withReceipt {
+				term.observed.TxHash, term.observed.ConfirmedTxHash = "0xrelay", "0xmined"
+				term.observed.ReceiptStatus = new(uint64(1))
+			}
+			runStorageTaskClaims(t, runtime, row, model.TaskStatusCompleted, 2)
+			term.checkCalls(t, 1, 0)
+			if !term.relayRequested.Load() || term.observations.Load() != 2 {
+				t.Fatal("first observation after submission lost the relay")
+			}
+			attempt := retirementAttempts(t, runtime, replacement.ID, 1)[0]
+			if !tc.withReceipt {
+				if attempt.TxHash != nil || attempt.ConfirmedTxHash != nil || attempt.ReceiptStatus != nil {
+					t.Fatalf("epoch alone produced transaction evidence: %#v", attempt)
+				}
+				return
+			}
+			if derefTaskField(attempt.TxHash) != term.observed.TxHash || derefTaskField(attempt.ConfirmedTxHash) != term.observed.ConfirmedTxHash ||
+				attempt.ReceiptStatus == nil || *attempt.ReceiptStatus != 1 {
+				t.Fatalf("completed relay evidence = %#v", attempt)
+			}
+		})
+	}
+}
+
+func TestRetirementRelaySubmissionBackoffSurvivesManualRetry(t *testing.T) {
+	term := &retirementEvidenceTerminator{}
+	limited := &pdp.HTTPError{StatusCode: 429, RetryAfter: time.Hour, Body: "relay submission rate limited"}
+	term.err = errors.Join(synapse.ErrTerminationTransactionNotSent, limited)
+	budget := 1
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: term, retireOnly: true, maxAttempts: &budget})
+	replacement, row := seedSourceRetirement(t, runtime, storedObjectSequence.Add(1))
+	earliest := time.Now().Add(limited.RetryAfter)
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	var checkpoint struct {
+		Deadline time.Time `json:"protocol_next_observation_at"`
+	}
+	if err := json.Unmarshal(row.Checkpoint, &checkpoint); err != nil || checkpoint.Deadline.Before(earliest) {
+		t.Fatalf("missing relay submission deadline: checkpoint=%s err=%v", row.Checkpoint, err)
+	}
+	wakeTask(t, runtime, row.ID)
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	failed := exhaustRetirementObservationWindows(t, runtime, row, budget)
+	if derefTaskField(failed.FailureReason) != "attempts_exhausted" || !strings.Contains(derefTaskField(failed.LastError), limited.Body) {
+		t.Fatalf("lost submission backoff diagnostic: %s", describeTask(failed))
+	}
+	next, err := runtime.service.Retry(t.Context(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = runOneStorageTask(t, runtime, next, model.TaskStatusPending)
+	term.checkCalls(t, 1, 0)
+	if term.observations.Load() != 1 || next.ResumeMode != model.TaskResumeModeRecover {
+		t.Fatalf("early wake or manual retry bypassed submission backoff: reads=%d task=%s", term.observations.Load(), describeTask(next))
+	}
+	term.observed, term.pending = &synapse.TerminationResult{TxHash: "0xlate"}, true
+	expireRetirementBackoff(t, runtime, next.ID)
+	next = runOneStorageTask(t, runtime, next, model.TaskStatusPending)
+	term.checkCalls(t, 1, 0)
+	attempt := retirementAttempts(t, runtime, replacement.ID, 1)[0]
+	if term.observations.Load() != 2 || next.ResumeMode != model.TaskResumeModeRecover || derefTaskField(attempt.TxHash) != "0xlate" ||
+		attempt.TaskID == nil || *attempt.TaskID != failed.ID || attempt.UnsentAt != nil {
+		t.Fatalf("late relay lost after submission backoff: attempt=%#v task=%s", attempt, describeTask(next))
+	}
 }
 
 type failedRetirementTerminator struct {
 	testServiceTerminator
+	providerErr        error
 	directCalls        atomic.Int64
 	directObservations atomic.Int64
 	payerChecks        atomic.Int64
@@ -92,7 +181,7 @@ func (f *failedRetirementTerminator) ObserveTermination(_ context.Context, _ syn
 		return nil, false, nil
 	}
 	// The provider keeps its first request after a direct replacement transaction.
-	return &synapse.TerminationResult{TxHash: "0xattempt-a", ConfirmedTxHash: "0xmined-a", ReceiptStatus: new(uint64(0))}, false, synapse.ErrTerminationTransactionFailed
+	return &synapse.TerminationResult{TxHash: "0xattempt-a", ConfirmedTxHash: "0xmined-a", ReceiptStatus: new(uint64(0))}, false, errors.Join(f.providerErr, synapse.ErrTerminationTransactionFailed)
 }
 
 func (f *failedRetirementTerminator) TerminateServiceDirect(_ context.Context, _ synapse.TerminationTarget, hooks synapse.TerminationHooks) (*synapse.TerminationResult, error) {
@@ -196,6 +285,39 @@ func seedFailedRetirement(t *testing.T, abandoned bool, terminator *failedRetire
 		t.Fatalf("failed transaction was resent: provider=%d direct=%d", terminator.calls.Load(), terminator.directCalls.Load())
 	}
 	return runtime, replacement, row
+}
+
+func TestRetirementRevertedReceiptPreservesProviderChecks(t *testing.T) {
+	terminator := &failedRetirementTerminator{
+		testServiceTerminator: testServiceTerminator{result: &synapse.TerminationResult{TxHash: "0xattempt-a"}, err: context.DeadlineExceeded},
+		providerErr:           &pdp.HTTPError{StatusCode: 429, RetryAfter: time.Hour},
+	}
+	earliest := time.Now().Add(time.Hour)
+	runtime, replacement, failed := seedFailedRetirement(t, false, terminator)
+	next, err := runtime.service.Retry(t.Context(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminator.providerErr = errors.New("registry RPC unavailable")
+	next = runOneStorageTask(t, runtime, next, model.TaskStatusPending)
+	if next.AvailableAt.Before(earliest) || next.RetryCount != 0 || terminator.directCalls.Load() != 0 {
+		t.Fatalf("lost provider backoff during retry: %s", describeTask(next))
+	}
+	expireRetirementBackoff(t, runtime, next.ID)
+	next = runOneStorageTask(t, runtime, next, model.TaskStatusPending)
+	if next.RetryCount != 1 || next.ResumeMode != model.TaskResumeModeRecover || terminator.directCalls.Load() != 0 {
+		t.Fatalf("failed registry lookup allowed a paid retry: %s", describeTask(next))
+	}
+	attempts := retirementAttempts(t, runtime, replacement.ID, 1)
+	if attempts[0].ReceiptStatus == nil || *attempts[0].ReceiptStatus != 0 {
+		t.Fatalf("lost reverted receipt: %#v", attempts[0])
+	}
+	terminator.providerErr = synapse.ErrTerminationRelayUnavailable
+	wakeTask(t, runtime, next.ID)
+	next = stepTask(t, runtime, next, 2)
+	if terminator.directCalls.Load() != 1 || terminator.calls.Load() != 1 {
+		t.Fatalf("retry did not resume after registry recovery: %s", describeTask(next))
+	}
 }
 
 func TestRetirementManualRetryKeepsFailedAttemptAndObservesDirectTransaction(t *testing.T) {
@@ -327,11 +449,12 @@ func TestRetirementManualRetryFindsServiceEndedWithoutChangingFailedReceipt(t *t
 
 // unresolvedRelayTerminator leaves its relayed request without an outcome:
 // the provider cannot be reached, or it reports relayHash once that is set.
-// A direct transaction ends the service on its first observation.
+// The service has ended by the first observation of the wallet transaction.
 type unresolvedRelayTerminator struct {
 	testServiceTerminator
 	relayHash                atomic.Value
 	directCalls              atomic.Int64
+	directReceipt            uint64
 	providerReadsAfterDirect atomic.Int64
 }
 
@@ -362,7 +485,7 @@ func (u *unresolvedRelayTerminator) ObserveTerminationDirect(_ context.Context, 
 	if known.TxHash != "0xdirect" {
 		return nil, false, errors.New("direct observation did not use the direct transaction")
 	}
-	return &synapse.TerminationResult{TxHash: "0xdirect", ConfirmedTxHash: "0xdirect", ReceiptStatus: new(uint64(1)), EndEpoch: new(int64(84))}, false, nil
+	return &synapse.TerminationResult{TxHash: "0xdirect", ConfirmedTxHash: "0xdirect", ReceiptStatus: new(u.directReceipt), EndEpoch: new(int64(84))}, false, nil
 }
 
 // A relayed request that never resolves stops the task once its retries run
@@ -370,14 +493,16 @@ func (u *unresolvedRelayTerminator) ObserveTerminationDirect(_ context.Context, 
 // provider has since reported the relay's transaction.
 func TestRetirementManualRetryCompletesAnUnresolvedRelayDirectly(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		relayedLater bool
+		name          string
+		relayedLater  bool
+		directReceipt uint64
 	}{
-		{name: "provider stays unreachable"},
+		{name: "provider stays unreachable", directReceipt: 1},
+		{name: "relay ends service and wallet transaction reverts", directReceipt: 0},
 		{name: "relay reported before the direct send", relayedLater: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			terminator := &unresolvedRelayTerminator{}
+			terminator := &unresolvedRelayTerminator{directReceipt: tc.directReceipt}
 			maxAttempts := 2
 			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{terminator: terminator, epochs: testEpochReader{epoch: 90}, retireOnly: true, maxAttempts: &maxAttempts})
 			replacement, row := seedSourceRetirement(t, runtime, storedObjectSequence.Add(1))
@@ -420,7 +545,8 @@ func TestRetirementManualRetryCompletesAnUnresolvedRelayDirectly(t *testing.T) {
 			}
 			attempts, err := runtime.repos.Replacements.ListTerminationAttempts(t.Context(), []int64{replacement.ID})
 			if err != nil || len(attempts) != 1 || attempts[0].AttemptNo != 1 || attempts[0].TaskID == nil || *attempts[0].TaskID != next.ID ||
-				attempts[0].TxHash == nil || *attempts[0].TxHash != "0xdirect" || attempts[0].ReceiptStatus == nil || *attempts[0].ReceiptStatus != 1 {
+				derefTaskField(attempts[0].TxHash) != "0xdirect" || derefTaskField(attempts[0].ConfirmedTxHash) != "0xdirect" ||
+				attempts[0].ReceiptStatus == nil || *attempts[0].ReceiptStatus != tc.directReceipt {
 				t.Fatalf("completed attempt = %#v err=%v", attempts, err)
 			}
 			stored, err := runtime.repos.Replacements.GetByID(t.Context(), replacement.ID)
@@ -630,18 +756,7 @@ func TestRetirementSubmittedEvidenceSurvivesObservationLossAndManualRetry(t *tes
 			}
 			terminator.observeErr = nil
 			terminator.observed = &synapse.TerminationResult{TxHash: "0xoriginal", ConfirmedTxHash: "0xconfirmed", EndEpoch: new(int64(84))}
-			if err := json.Unmarshal(row.Checkpoint, &checkpoint); err != nil {
-				t.Fatal(err)
-			}
-			checkpoint["protocol_next_observation_at"] = time.Now().Add(-time.Second)
-			raw, err = json.Marshal(checkpoint)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := runtime.db.NewRaw(`UPDATE tasks SET checkpoint_json = ? WHERE id = ?`, json.RawMessage(raw), row.ID).Exec(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			wakeTask(t, runtime, row.ID)
+			expireRetirementBackoff(t, runtime, row.ID)
 			row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
 			if strings.Contains(string(row.Checkpoint), "observation_diagnostic") {
 				t.Fatalf("successful observation retained the old diagnostic: %s", row.Checkpoint)

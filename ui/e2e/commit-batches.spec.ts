@@ -100,7 +100,8 @@ test('manual submission keeps the list open and exposes batch contents and confi
   await expect(page.getByRole('button', { name: 'Submit next batch', exact: true }).first()).toBeVisible({
     timeout: 30_000,
   })
-  await expect(page.getByText(/Submit next batch sends one now; the remaining pieces keep collecting\./)).toBeVisible()
+  await expect(page.getByText(/Submit next batch skips that wait for one batch\./)).toBeVisible()
+  await expect(page.getByText(/Submission still requires sufficient funds and FWSS approval\./)).toBeVisible()
   await expect(page.getByRole('cell', { name: 'Collecting data', exact: true }).first()).toBeVisible()
   await expect(page.getByRole('cell', { name: '1', exact: true }).first()).toBeVisible()
   const detail = page.getByRole('dialog', { name: 'manual-batches-e2e →' })

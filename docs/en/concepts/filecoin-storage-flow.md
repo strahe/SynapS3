@@ -63,11 +63,15 @@ Replace a storage provider when it is permanently unavailable or when you want t
 2. Select **Replace provider**.
 3. Under **New provider**, select **Choose automatically** or **Choose a provider**, review the price list, and confirm.
 
-One confirmation covers the whole move: SynapS3 creates the new data set, sends new uploads to it once it is ready, copies the bucket's stored data from another replica or the local cache, and then terminates the old data set. Data stays readable from the old storage provider until every retained version is readable on the new one.
+One confirmation covers the whole move. Setup may wait for funds or FWSS approval. Charges for the new storage provider start when its data set is created. Once it is ready, SynapS3 sends new uploads there and copies existing data from another replica or the local cache. SynapS3 requests termination of the old service only once every retained version is readable on the new storage provider.
 
 A replica can be replaced when its data set is ready, or when its data set setup task has failed. While the setup task is still pending or running, for example because its storage provider is unreachable, the replica cannot be replaced.
 
-The **Storage** tab shows the progress of each replacement and what it is waiting for: the new data set, the new storage provider, wallet funds, or a readable source. Most waits resume on their own. Content that cannot be copied after its retries, such as content with no readable replica and no local copy, is set aside while the rest continues. The replacement then stops before terminating the old data set; fix the cause and select **Retry** on the **Storage** tab. If terminating the old data set requires settling a payment, settle it, then select **Retry**. If the old storage provider never carries out the termination sent to it, the replacement stops once its retries run out. **Retry** then terminates the data set from your wallet: you pay the transaction fee, and payments for the old data set continue until its service end epoch instead of ending immediately. If the storage provider also carries out its termination later, one of the two transactions fails on chain and its fee is spent.
+The **Storage** tab shows replacement progress and any wait for the new data set, the new storage provider, wallet funds, or a readable source. Most waits resolve on their own. If a copy still fails after retries, for example because no replica is readable and no local copy remains, SynapS3 sets it aside and copies the remaining content. The replacement then stops before terminating the old data set. Fix the cause and select **Retry** on the **Storage** tab. Settle any outstanding storage charges before retrying.
+
+If the old provider has no active storage service registered and no termination is pending, SynapS3 may automatically send the termination transaction from your wallet. If the provider has a pending request but repeated checks find no transaction, the replacement pauses. **Retry** checks again and may send the transaction from your wallet. You pay the fee for a wallet transaction. If the provider also submits a transaction, one may fail and still incur a fee.
+
+Charges for the old data set continue until the service end epoch. If SynapS3 cannot confirm that the old service ended, you may still be paying for it.
 
 ## Planned Replica Repair
 

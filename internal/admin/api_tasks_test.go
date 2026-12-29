@@ -369,6 +369,72 @@ func TestAPITasksHidesStaleRunningWaitWithoutInventingStart(t *testing.T) {
 	}
 }
 
+func TestAPIStorageTaskDiagnosticsStayOutOfCurrentAndPastAttempts(t *testing.T) {
+	f := newAdminTaskFixture(t)
+	const diagnostic = "provider returned HTTP 503: private diagnostic"
+	for _, tc := range []struct {
+		taskType model.TaskType
+		pending  repository.TaskTransition
+		failure  string
+		wantLive string
+		wantStop string
+	}{
+		{
+			model.TaskTypeStorageDataSetRetire,
+			repository.TaskTransition{WaitReason: new("provider_confirmation"), StatusMessage: new("Waiting for data set retirement")},
+			"termination_payer_mismatch",
+			"Could not confirm whether the service has ended.",
+			"A different wallet pays for this data set. Check the wallet and network.",
+		},
+		{
+			model.TaskTypeStorageDataSetEnsure,
+			repository.TaskTransition{FailureReason: new("storage_funding_failed"), IncrementRetry: true},
+			"attempts_exhausted",
+			"Could not check the funds available for storage.",
+			"Could not finish setting up the data set after repeated attempts.",
+		},
+	} {
+		t.Run(string(tc.taskType), func(t *testing.T) {
+			row := f.enqueue(t, tc.taskType, string(tc.taskType), time.Now(), "", "")
+			path := "/api/v1/tasks/" + strconv.FormatInt(row.ID, 10)
+			tc.pending.Status, tc.pending.ResumeMode = model.TaskStatusPending, model.TaskResumeModeRecover
+			tc.pending.AvailableAt, tc.pending.LastError = time.Now(), new(diagnostic)
+			f.transition(t, row.ID, tc.pending)
+			check := func(status, want string) taskListItem {
+				t.Helper()
+				rr := f.request(http.MethodGet, path, nil)
+				var detail struct{ Task taskListItem }
+				decodeJSON(t, rr, &detail)
+				if rr.Code != http.StatusOK || detail.Task.Status != status || detail.Task.LastError == nil || *detail.Task.LastError != want {
+					t.Fatalf("%s task = %d %s", status, rr.Code, rr.Body.String())
+				}
+				return detail.Task
+			}
+			item := check("pending", tc.wantLive)
+			if tc.pending.StatusMessage != nil && (item.StatusMessage == nil || *item.StatusMessage != *tc.pending.StatusMessage || item.Presentation != "waiting") {
+				t.Fatalf("lost current wait: %#v", item)
+			}
+			claimed, err := f.repos.Tasks.ClaimNext(t.Context(), time.Minute, repository.TaskClaimFilter{})
+			if err != nil || claimed == nil || claimed.ID != row.ID || claimed.LastError == nil || *claimed.LastError != diagnostic {
+				t.Fatalf("recorded diagnostic = %#v, %v", claimed, err)
+			}
+			check("running", tc.wantLive)
+			if err := f.repos.Tasks.Settle(t.Context(), row.ID, claimed.ClaimGeneration, repository.TaskTransition{
+				Status: model.TaskStatusFailed, ResumeMode: model.TaskResumeModeRecover, FailureReason: &tc.failure, LastError: new(diagnostic),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check("failed", tc.wantStop)
+			rr := f.request(http.MethodGet, path+"/history", nil)
+			var history taskListResponse
+			decodeJSON(t, rr, &history)
+			if rr.Code != http.StatusOK || len(history.Tasks) != 1 || history.Tasks[0].LastError == nil || *history.Tasks[0].LastError != tc.wantStop {
+				t.Fatalf("history = %d %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
 func TestAPITasksRejectsRemovedAndInvalidFilters(t *testing.T) {
 	fixture := newAdminTaskFixture(t)
 	for _, path := range []string{

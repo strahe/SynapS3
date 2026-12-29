@@ -138,8 +138,8 @@ function CommitBatchesPage() {
       {batches.data?.batches.some((batch) => batch.can_seal) && (
         <Alert>
           <AlertDescription>
-            Batches submit on their own when full or after the configured wait. Submit next batch sends one now; the
-            remaining pieces keep collecting.
+            Batches normally wait until full or until the timer expires. Submit next batch skips that wait for one
+            batch. Submission still requires sufficient funds and FWSS approval.
           </AlertDescription>
         </Alert>
       )}
