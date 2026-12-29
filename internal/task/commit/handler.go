@@ -14,6 +14,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagecommit"
 	"github.com/strahe/synaps3/internal/storagepipeline"
+	"github.com/strahe/synaps3/internal/storagepull"
 	"github.com/strahe/synaps3/internal/synapse"
 	bindingtask "github.com/strahe/synaps3/internal/task/binding"
 	idtypes "github.com/strahe/synaps3/internal/types"
@@ -325,7 +326,7 @@ func (h *Handler) runReadyCommit(ctx context.Context, run commitRun) taskengine.
 		return retryTask(err, "commit_members_load_failed")
 	}
 	if len(stalled) > 0 {
-		return h.retryStalledMembers(ctx, run, stalled, nil, nil)
+		return h.retryStalledMembers(ctx, run, stalled, storagecommit.Observation{})
 	}
 	if transferring {
 		return waitForCommitMembers(nil)
@@ -469,24 +470,20 @@ func (h *Handler) runSubmittedCommit(ctx context.Context, run commitRun) taskeng
 	if err != nil {
 		return taskengine.RetryInMode(err, "provider_confirmation", model.TaskResumeModeRecover, nil)
 	}
-	noted := h.observationSettlement(run, observation)
 	transferring, stalled := false, []int64(nil)
 	if observation.Kind == storagecommit.ObservePending || observation.Kind == storagecommit.ObserveResendDue {
 		if transferring, stalled, err = h.commitMemberProgress(ctx, run); err != nil {
 			return retryTask(errors.Join(err, observation.Cause, observation.Diagnostic), "commit_members_load_failed")
 		}
+		if len(stalled) > 0 {
+			return h.retryStalledMembers(ctx, run, stalled, observation)
+		}
 	}
+	noted := h.observationSettlement(run, observation)
 	//exhaustive:enforce
 	switch observation.Kind {
 	case storagecommit.ObservePending:
-		if len(stalled) > 0 {
-			return h.retryStalledMembers(ctx, run, stalled, noted, errors.Join(observation.Cause, observation.Diagnostic))
-		}
-		settlement := noted
-		if observation.Cause != nil {
-			return taskengine.RetryInMode(errors.Join(observation.Cause, observation.Diagnostic), "provider_confirmation", model.TaskResumeModeRecover, settlement)
-		}
-		return taskengine.WaitForObservation(model.TaskResumeModeRecover, "provider_confirmation", "Waiting for batch confirmation", settlement).WithDiagnostic(observation.Diagnostic)
+		return waitForCommitObservation(observation, noted)
 	case storagecommit.ObserveConfirmed:
 		return h.confirmCommit(run, target, commit, *observation.Confirmation)
 	case storagecommit.ObserveStop:
@@ -496,10 +493,7 @@ func (h *Handler) runSubmittedCommit(ctx context.Context, run commitRun) taskeng
 	case storagecommit.ObserveResendDue:
 		// A member the provider dropped cannot be added until it is
 		// transferred again; sending before that is refused for nothing.
-		if transferring || len(stalled) > 0 {
-			if len(stalled) > 0 {
-				return h.retryStalledMembers(ctx, run, stalled, noted, errors.Join(observation.Cause, observation.Diagnostic))
-			}
+		if transferring {
 			return waitForCommitMembers(noted).WithDiagnostic(observation.Diagnostic)
 		}
 		resendAt, err := h.commitResendDeadline(ctx, run)
@@ -1104,21 +1098,54 @@ func commitAttentionError(request *storagecommit.Request) error {
 	return errors.New("batch requires attention")
 }
 
-func (h *Handler) retryStalledMembers(ctx context.Context, run commitRun, stalled []int64, observed taskengine.Settlement, diagnostic error) taskengine.Result {
+func waitForCommitObservation(observation storagecommit.Observation, noted taskengine.Settlement) taskengine.Result {
+	if observation.Cause != nil {
+		return taskengine.RetryInMode(errors.Join(observation.Cause, observation.Diagnostic), "provider_confirmation", model.TaskResumeModeRecover, noted)
+	}
+	return taskengine.WaitForObservation(model.TaskResumeModeRecover, "provider_confirmation", "Waiting for batch confirmation", noted).WithDiagnostic(observation.Diagnostic)
+}
+
+func (h *Handler) retryStalledMembers(ctx context.Context, run commitRun, stalled []int64, observation storagecommit.Observation) taskengine.Result {
+	observed := h.observationSettlement(run, observation)
+	diagnostic := errors.Join(observation.Cause, observation.Diagnostic)
+	paymentTerminated := false
 	for _, copyID := range stalled {
 		copyRow, err := h.deps.Repositories.Contents.GetUploadCopyByID(ctx, copyID)
 		if err != nil {
 			return retryTask(errors.Join(err, diagnostic), "commit_member_recovery_load_failed")
 		}
-		if copyRow != nil && copyRow.ActiveTaskID != nil {
-			source, err := h.deps.Repositories.Tasks.GetByID(ctx, *copyRow.ActiveTaskID)
-			if err != nil {
-				return retryTask(errors.Join(err, diagnostic), "commit_member_recovery_load_failed")
-			}
-			if source != nil && source.FailureReason != nil && storagepipeline.ExecutionIdentityBlocked(*source.FailureReason) {
-				return taskengine.Fail(errors.Join(errors.New("batch member requires manual recovery"), diagnostic), "commit_member_recovery_blocked", observed)
-			}
+		if copyRow == nil {
+			continue
 		}
+		var source *model.Task
+		if copyRow.ActiveTaskID != nil {
+			source, err = h.deps.Repositories.Tasks.GetByID(ctx, *copyRow.ActiveTaskID)
+		} else {
+			source, err = h.deps.Repositories.Tasks.LatestForSubject(ctx, model.TaskSubjectStorageCopy, fmt.Sprint(copyID), model.TaskTypeStorageTransferPlan, model.TaskTypeStorageStore, model.TaskTypeStoragePull)
+		}
+		if err != nil {
+			return retryTask(errors.Join(err, diagnostic), "commit_member_recovery_load_failed")
+		}
+		if source == nil || source.FailureReason == nil || !storagepipeline.AutomaticRetryBlocked(*source.FailureReason) {
+			continue
+		}
+		if *source.FailureReason != storagepull.FailurePaymentTerminated {
+			return taskengine.Fail(errors.Join(errors.New("batch member requires manual recovery"), diagnostic), "commit_member_recovery_blocked", observed)
+		}
+		paymentTerminated = true
+	}
+	if paymentTerminated {
+		// A refused pull says nothing about an earlier submission of the batch.
+		if run.request.Status == storagecommit.RequestStatusReady {
+			return h.checkPaymentBlockedCommit(ctx, run)
+		}
+		if observation.Kind == storagecommit.ObservePending {
+			return waitForCommitObservation(observation, observed)
+		}
+		if diagnostic != nil {
+			return taskengine.RetryInMode(diagnostic, "provider_confirmation", model.TaskResumeModeRecover, observed)
+		}
+		return taskengine.Fail(errors.New("batch member requires manual recovery"), "commit_member_recovery_blocked", observed)
 	}
 	canResign := run.request.Status == storagecommit.RequestStatusReady && run.request.Sends == 0 && run.request.TxHash == nil
 	if canResign && run.execution.RetryCount()+1 >= run.execution.Policy().MaxAttempts {
@@ -1151,6 +1178,29 @@ func (h *Handler) retryStalledMembers(ctx context.Context, run commitRun, stalle
 		}
 	}
 	return taskengine.RetryInMode(errors.Join(errors.New("batch member transfer failed"), diagnostic), "commit_member_retry", model.TaskResumeModeRecover, nil).WithRetrySettlements(h.retransferStalledMembers(run, stalled, observed), observed)
+}
+
+func (h *Handler) checkPaymentBlockedCommit(ctx context.Context, run commitRun) taskengine.Result {
+	target, commit, result, ok := h.loadCommit(ctx, run)
+	if !ok {
+		return result
+	}
+	prepared := run.advancer.Prepare(ctx, commit)
+	//exhaustive:enforce
+	switch prepared.Outcome {
+	case storagecommit.PrepareConfirmed:
+		return h.confirmCommit(run, target, commit, storagecommit.Confirmation{FirstPieceID: prepared.Proof.FirstPieceID})
+	case storagecommit.PrepareAbandon:
+		return h.abandonCommit(run, prepared.Cause)
+	case storagecommit.PrepareRetry:
+		return taskengine.RetryInMode(prepared.Cause, "dataset", model.TaskResumeModeRecover, nil)
+	case storagecommit.PrepareConflict:
+		return taskengine.Fail(errors.New("batch evidence conflicts with the chain"), "commit_member_recovery_blocked", nil)
+	case storagecommit.PrepareSend:
+		return taskengine.Fail(errors.New("batch member requires manual recovery"), "commit_member_recovery_blocked", nil)
+	default:
+		return taskengine.Fail(fmt.Errorf("unknown batch check %d", prepared.Outcome), "commit_prepare_invalid", nil)
+	}
 }
 
 func (h *Handler) giveUpUnacceptedCommit(ctx context.Context, run commitRun) taskengine.Result {

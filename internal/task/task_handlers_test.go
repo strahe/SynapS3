@@ -3286,7 +3286,6 @@ func TestPullClientErrorsRetainAttemptAndCopy(t *testing.T) {
 	}{
 		{name: "bad request", err: &pdp.HTTPError{StatusCode: http.StatusBadRequest}},
 		{name: "invalid arguments", err: storage.ErrInvalidArgument},
-		{name: "payment terminated", err: &storage.DataSetPDPPaymentTerminatedError{DataSetID: sdktypes.NewBigInt(202), PDPEndEpoch: 123}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3297,28 +3296,6 @@ func TestPullClientErrorsRetainAttemptAndCopy(t *testing.T) {
 				t.Fatalf("pull calls = %d, want 1", pullCalls.Load())
 			}
 		})
-	}
-}
-
-func TestPullPaymentTerminationAfterAcceptanceKeepsAuthorization(t *testing.T) {
-	var calls atomic.Int64
-	runtime, pipeline, row := newPullTask(t, func(_ context.Context, request storage.PullRequest) (*storage.PullResult, error) {
-		if calls.Add(1) == 1 {
-			return pullStatusResult(request, storage.PullStatusPending), nil
-		}
-		return nil, fmt.Errorf("pull: %w", &storage.DataSetPDPPaymentTerminatedError{DataSetID: sdktypes.NewBigInt(202), PDPEndEpoch: 123})
-	}, nil, nil)
-	pending := runOneStorageTask(t, runtime, row, model.TaskStatusPending)
-	attempt, err := runtime.repos.Contents.GetUnresolvedPullAttempt(t.Context(), pipeline.target.ContentID, pipeline.target.StorageDataSetID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wakeTask(t, runtime, row.ID)
-	failed := assertProtectedPullFailure(t, runtime, pipeline, pending, storagepull.FailureOutcomeUnknown)
-	retained, err := runtime.repos.Contents.GetUnresolvedPullAttempt(t.Context(), pipeline.target.ContentID, pipeline.target.StorageDataSetID)
-	if err != nil || retained.AttemptID != attempt.AttemptID || retained.ExtraDataHex != attempt.ExtraDataHex ||
-		failed.RetryCount != 0 || calls.Load() != 2 {
-		t.Fatalf("payment termination changed the request or consumed retries: %#v, %v, %s, calls=%d", retained, err, describeTask(failed), calls.Load())
 	}
 }
 

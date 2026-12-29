@@ -278,6 +278,12 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 		}
 		return taskengine.WaitForObservation(model.TaskResumeModeRecover, storagepull.WaitQueueFull, "Waiting for the provider to accept storage transfers", nil)
 	}
+	if synapse.IsDataSetWriteBlocked(err) {
+		if freshAttempt {
+			return h.failPullTask(execution, input, copyRow, attempt.AttemptID, err, storagepull.FailurePaymentTerminated)
+		}
+		return h.recoverTerminatedPull(ctx, execution, input, copyRow, checkpoint, target, attempt, pieceCID, extra, err)
+	}
 	if err != nil {
 		if synapse.ClassifyPullError(err) == synapse.PullErrorTerminal {
 			return failPullOutcome(err)
@@ -303,6 +309,67 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 		return h.observePullPiece(ctx, execution, input, copyRow, target, attempt, pieceCID, true)
 	default:
 		return retryTask(fmt.Errorf("unknown pull status %q", status), "pull_status_invalid")
+	}
+}
+
+type acceptedPullReplayer interface {
+	ReplayAcceptedPull(context.Context, cid.Cid, string, []byte) (storage.PullStatus, error)
+}
+
+func (h *PullHandler) recoverTerminatedPull(
+	ctx context.Context,
+	execution taskengine.Execution,
+	input storagepipeline.CopyGenerationInput,
+	copyRow *model.StorageCopy,
+	checkpoint pullCheckpoint,
+	target synapse.DataSetTarget,
+	attempt *storagepull.Attempt,
+	pieceCID cid.Cid,
+	extra []byte,
+	blocked error,
+) taskengine.Result {
+	replayer, ok := target.(acceptedPullReplayer)
+	if !checkpoint.Accepted || !ok {
+		// A previous send can have lost its response before recording acceptance.
+		return taskengine.Fail(blocked, storagepull.FailurePaymentTerminated, nil)
+	}
+	key := "pull:" + attempt.AttemptID
+	if execution.Mode() == model.TaskResumeModeRecover {
+		// Curio uses the original POST for status. Retire the acknowledged
+		// admission before fencing the replay, including on a manual retry.
+		return taskengine.Wait(model.TaskResumeModeExecute, "provider_confirmation", "Checking storage transfer",
+			func(ctx context.Context, repos *repository.Repositories) error {
+				if _, err := repos.Tasks.ObserveOperation(ctx, execution.ID(), execution.ClaimGeneration(), key); err != nil {
+					return err
+				}
+				return repos.Tasks.ResolveOperation(ctx, execution.ID(), execution.ClaimGeneration(), key)
+			})
+	}
+	var status storage.PullStatus
+	attempted, err := execution.WithCheckpointedEffect(ctx, key, checkpoint,
+		func(ctx context.Context, repos *repository.Repositories) error {
+			return repos.Contents.ReservePullRequest(ctx, pullReservation(input, execution.ID(), attempt))
+		}, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, pullSubmitTimeout)
+			defer cancel()
+			var err error
+			status, err = replayer.ReplayAcceptedPull(ctx, pieceCID, attempt.SourceRetrievalURL, extra)
+			return err
+		})
+	if !attempted {
+		return retryTask(err, "pull_checkpoint_failed")
+	}
+	if err != nil {
+		return taskengine.Fail(errors.Join(blocked, err), storagepull.FailurePaymentTerminated, nil)
+	}
+	switch status {
+	case storage.PullStatusPending, storage.PullStatusInProgress, storage.PullStatusRetrying:
+		return taskengine.WaitForObservation(model.TaskResumeModeRecover, "provider_confirmation", "Checking storage transfer", nil)
+	case storage.PullStatusFailed, storage.PullStatusComplete:
+		// The pull has ended. Even a parked piece cannot be added to this data set.
+		return h.failPullTask(execution, input, copyRow, attempt.AttemptID, blocked, storagepull.FailurePaymentTerminated)
+	default:
+		return taskengine.Fail(blocked, storagepull.FailurePaymentTerminated, nil)
 	}
 }
 

@@ -8,6 +8,8 @@ package storagepipeline
 
 import (
 	"errors"
+
+	"github.com/strahe/synaps3/internal/storagepull"
 )
 
 // UploadPlanReplacementWaitReason isolates uploads blocked by a reserved replacement slot.
@@ -16,6 +18,17 @@ const UploadPlanReplacementWaitReason = "replacement"
 // DataSetProviderRejectedFailure is the failure reason of a data set ensure
 // task whose provider refused every send before submitting anything.
 const DataSetProviderRejectedFailure = "dataset_provider_rejected"
+
+func AutomaticRetryBlocked(reason string) bool {
+	switch reason {
+	case "storage_identity_missing", "storage_identity_changed", "dataset_identity_changed", "dataset_identity_mismatch",
+		"termination_identity_changed", "store_identity_mismatch", "store_identity_unverified",
+		"commit_member_recovery_blocked", storagepull.FailurePaymentTerminated:
+		return true
+	default:
+		return false
+	}
+}
 
 // UploadPlanInput names the content to ingest. Ingest is a property of the
 // bytes, so two versions of identical content share one plan.

@@ -495,8 +495,6 @@ func testDataSetReader(ref storage.DataSetRef, payer common.Address) staticDataS
 	}}
 }
 
-// staticDataSetRecordReader answers every lookup with the same record: the SDK
-// reports a mismatch as a conflict only when a second read repeats it.
 type staticDataSetRecordReader struct {
 	storage.FWSSDataSetReader
 	record warmstorage.DataSetInfo
@@ -514,6 +512,7 @@ func (r staticDataSetRecordReader) GetDataSetWithMetadata(ctx context.Context, i
 	return record, map[string]string{}, err
 }
 
+// The SDK confirms a client ID conflict on a second matching read.
 func (r staticDataSetRecordReader) FindDataSetByClientDataSetID(context.Context, common.Address, sdktypes.BigInt) (*warmstorage.DataSetInfo, error) {
 	record := r.record
 	return &record, nil

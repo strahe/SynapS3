@@ -3,6 +3,7 @@ package task_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagecommit"
 	"github.com/strahe/synaps3/internal/storagepipeline"
+	"github.com/strahe/synaps3/internal/storagepull"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/strahe/synaps3/internal/testwait"
@@ -1243,6 +1245,106 @@ func TestCommitBlockedMemberIsolationPreservesSubmissionEvidence(t *testing.T) {
 				t.Fatalf("unresolved batch lost its membership: request=%#v bad=%#v good=%#v", after, bad, good)
 			}
 		})
+	}
+}
+
+func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
+	for _, phase := range []storagecommit.RequestStatus{storagecommit.RequestStatusReady, storagecommit.RequestStatusSubmitted} {
+		for _, outcome := range []string{"abandoned", "confirmed", "writable", "conflict"} {
+			t.Run(string(phase)+"/"+outcome, func(t *testing.T) {
+				ctx := t.Context()
+				nonces := &testutil.MockCommitNonces{}
+				runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{commitNonces: nonces, policy: cache.EvictionPolicyNone})
+				member, target, original := seedSealedReplacementBatch(t, runtime, 2, phase)
+				runtime.storage.OpenDataSetTargetFunc = func(context.Context, sdktypes.BigInt, storage.NewDataSetContextOptions) (synapse.DataSetTarget, error) {
+					return target, nil
+				}
+				blocked := &storage.DataSetPDPPaymentTerminatedError{DataSetID: *target.DataSetIDValue, PDPEndEpoch: 123}
+				target.CheckWritableFunc = func(context.Context) error { return blocked }
+				target.SubmitCommitFunc = func(context.Context, storage.CommitRequest) (*storage.CommitSubmission, error) {
+					t.Error("submitted a batch with a blocked transfer")
+					return nil, blocked
+				}
+				pull := bindCopyTask(t, runtime, member, model.TaskTypeStoragePull)
+				if outcome == "confirmed" {
+					target.SubmitPullFunc = func(_ context.Context, request storage.PullRequest) (*storage.PullResult, error) {
+						return pullStatusResult(request, storage.PullStatusPending), nil
+					}
+					pull = runOneStorageTask(t, runtime, pull, model.TaskStatusPending)
+					wakeTask(t, runtime, pull.ID)
+				}
+				target.SubmitPullFunc = func(context.Context, storage.PullRequest) (*storage.PullResult, error) { return nil, blocked }
+				failed := runOneStorageTask(t, runtime, pull, model.TaskStatusFailed)
+				if failed.FailureReason == nil || *failed.FailureReason != storagepull.FailurePaymentTerminated {
+					t.Fatalf("pull failure = %s", describeTask(failed))
+				}
+				stalled := loadCopy(t, runtime, member.ID)
+				if !stalled.CommitPinned() || (stalled.ActiveTaskID != nil) != (outcome == "confirmed") {
+					t.Fatalf("unexpected transfer ownership: %#v", stalled)
+				}
+				commit, err := runtime.repos.Tasks.GetByID(ctx, *original.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantStatus, wantPhase := model.TaskStatusCompleted, storagecommit.RequestStatusAbandoned
+				wantReason := "commit_member_recovery_blocked"
+				extra, err := hex.DecodeString(*original.ExtraDataHex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch outcome {
+				case "confirmed":
+					if phase == storagecommit.RequestStatusSubmitted {
+						record := repository.CommitSubmissionInput{
+							CommitSendInput: repository.CommitSendInput{RequestID: original.RequestID, TaskID: commit.ID, Sends: original.Sends},
+							TxHash:          "0x123", StatusURL: "https://provider.example/status/0x123",
+						}
+						if err := runtime.repos.Contents.RecordCommitSubmission(ctx, record); err != nil {
+							t.Fatal(err)
+						}
+						ref, _ := target.DataSetRef()
+						target.GetCommitStatusFunc = func(context.Context, string) (*storage.CommitStatus, error) {
+							return &storage.CommitStatus{DataSet: &ref, Kind: storage.CommitKindAddPieces, TransactionID: record.TxHash, State: storage.CommitStatePending}, nil
+						}
+						wakeTask(t, runtime, commit.ID)
+						commit = runOneStorageTask(t, runtime, commit, model.TaskStatusPending)
+						if commit.RetryCount != 0 || commit.WaitReason == nil || *commit.WaitReason != "provider_confirmation" {
+							t.Fatalf("stopped observing pending receipt: %s", describeTask(commit))
+						}
+						target.GetCommitStatusFunc = func(context.Context, string) (*storage.CommitStatus, error) {
+							return nil, errors.New("provider unavailable")
+						}
+					}
+					pieces, err := runtime.repos.Contents.ListCommitRequestPieces(ctx, original.RequestID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					nonces.ConsumeRequest(extra, *target.DataSetIDValue, sdktypes.NewBigInt(42), []cid.Cid{cid.MustParse(pieces[0].PieceCID), cid.MustParse(pieces[1].PieceCID)})
+					wantPhase = storagecommit.RequestStatusConfirmed
+				case "conflict":
+					nonces.ConsumeExtraData(extra, sdktypes.NewBigInt(9999), sdktypes.NewBigInt(42), testPieceCID(t, "unrelated"))
+					wantStatus, wantPhase = model.TaskStatusFailed, phase
+					if phase == storagecommit.RequestStatusSubmitted {
+						wantReason = string(storagecommit.AttentionSubmissionMismatch)
+					}
+				case "writable":
+					target.CheckWritableFunc = nil
+					wantStatus, wantPhase = model.TaskStatusFailed, phase
+				}
+				wakeTask(t, runtime, commit.ID)
+				settled := runOneStorageTask(t, runtime, commit, wantStatus)
+				if wantStatus == model.TaskStatusFailed && (settled.FailureReason == nil || *settled.FailureReason != wantReason) {
+					t.Fatalf("expected manual recovery: %s", describeTask(settled))
+				}
+				current, err := runtime.repos.Contents.GetCommitRequest(ctx, original.RequestID)
+				if err != nil || current.Status != wantPhase || current.Sends != original.Sends || *current.ExtraDataHex != *original.ExtraDataHex {
+					t.Fatalf("batch after payment termination = %#v, %v", current, err)
+				}
+				if next, err := runtime.repos.Tasks.GetDirectSuccessor(ctx, pull.ID); err != nil || next != nil {
+					t.Fatalf("automatic pull recovery = %#v, %v", next, err)
+				}
+			})
+		}
 	}
 }
 
