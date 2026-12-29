@@ -122,6 +122,12 @@ func TestObserveConfirmsOnlyWhatTheChainProves(t *testing.T) {
 	if err != nil || observation.Kind != storagecommit.ObservePending {
 		t.Fatalf("receipt ahead of the chain = %#v, %v, want pending", observation, err)
 	}
+	c.nonces.Err = errors.New("rpc unavailable")
+	observation, err = c.advancer().Observe(ctx, c.commit())
+	if err != nil || observation.Kind != storagecommit.ObservePending || observation.DropEvidence || !errors.Is(observation.Cause, c.nonces.Err) {
+		t.Fatalf("unverified receipt = %#v, %v, want pending with evidence", observation, err)
+	}
+	c.nonces.Err = nil
 	c.land(40, c.pieces)
 	observation, err = c.advancer().Observe(ctx, c.commit())
 	if err != nil || observation.Kind != storagecommit.ObserveConfirmed ||
@@ -154,6 +160,21 @@ func TestObserveConfirmsOnlyWhatTheChainProves(t *testing.T) {
 	observation, err = c.advancer().Observe(ctx, c.commit())
 	if err != nil || observation.Kind != storagecommit.ObserveResendDue || !observation.DropEvidence {
 		t.Fatalf("non-consecutive receipt = %#v, %v, want its evidence dropped and a resend", observation, err)
+	}
+}
+
+func TestObserveIgnoresConfirmedHashForDifferentPieceIDs(t *testing.T) {
+	for _, ids := range [][]uint64{{40}, {40, 41}} {
+		c := newCommitCase(t, len(ids))
+		c.receipt(storage.CommitStateConfirmed, ids...)
+		c.land(50, c.pieces)
+
+		got, err := c.advancer().Observe(t.Context(), c.commit())
+		if err != nil || got.Kind != storagecommit.ObserveConfirmed || got.Confirmation == nil ||
+			got.Confirmation.FirstPieceID.String() != "50" || got.Confirmation.TxHash != *c.request.TxHash ||
+			got.Confirmation.ConfirmedTxHash != "" || got.DropEvidence {
+			t.Errorf("receipt for %v: got %+v, confirmation %+v, err %v", ids, got, got.Confirmation, err)
+		}
 	}
 }
 

@@ -362,6 +362,9 @@ func (a *Advancer) Observe(ctx context.Context, c Commit) (observation Observati
 		}
 		switch proof.Outcome {
 		case ProofLanded:
+			if !status.PieceIDs[0].Equal(proof.FirstPieceID) {
+				return a.confirmedByNonce(c, proof), nil
+			}
 			confirmation := Confirmation{
 				TxHash:          status.TransactionID,
 				ConfirmedTxHash: status.ConfirmedTransactionID,
