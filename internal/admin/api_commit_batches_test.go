@@ -190,4 +190,16 @@ func TestAPICommitBatchesPagingAndSealIntent(t *testing.T) {
 	if rr.Code != http.StatusOK || detail.TxHash == nil || *detail.TxHash != "0xsubmitted" || detail.ConfirmedTxHash == nil || *detail.ConfirmedTxHash != "0xconfirmed" {
 		t.Fatalf("transaction detail = %#v (%d)", detail, rr.Code)
 	}
+
+	if _, err := f.db.NewUpdate().Model((*storagecommit.Request)(nil)).
+		Set("confirmed_tx_hash = NULL").Where("request_id = ?", "c").Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rr = request(http.MethodGet, "/api/v1/commit-batches/c", nil)
+	var byNonce map[string]json.RawMessage
+	decodeJSON(t, rr, &byNonce)
+	if rr.Code != http.StatusOK || string(byNonce["status"]) != `"confirmed"` || string(byNonce["tx_hash"]) != `"0xsubmitted"` ||
+		string(byNonce["confirmed_tx_hash"]) != "null" {
+		t.Fatalf("batch confirmed by nonce = %s (%d)", byNonce, rr.Code)
+	}
 }

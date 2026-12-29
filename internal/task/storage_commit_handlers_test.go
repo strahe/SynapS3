@@ -1479,6 +1479,39 @@ func TestLostSendThatLandedIsConfirmedWithoutSendingAgain(t *testing.T) {
 	}
 }
 
+func TestCommitUsesChainPieceIDsWhenReceiptDisagrees(t *testing.T) {
+	f := newRegistrationFixture(t, 2, nil, 0)
+	f.provider.script = []sendOutcome{sendAcceptUnlanded}
+	requestID, taskID := f.collect(t)
+	row, err := f.runtime.repos.Tasks.GetByID(t.Context(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row = runOneStorageTask(t, f.runtime, row, model.TaskStatusPending)
+	original := f.request(t, requestID)
+	if original.TxHash == nil || original.StatusURL == nil {
+		t.Fatal("missing submission receipt")
+	}
+
+	// The receipt names 100 and 101, but the nonce proves 50 and 51.
+	sends, extras := f.provider.sent()
+	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, sdktypes.NewBigInt(50), sends[0])
+	wakeTask(t, f.runtime, taskID)
+	runOneStorageTask(t, f.runtime, row, model.TaskStatusCompleted)
+	got := f.request(t, requestID)
+	if got.Status != storagecommit.RequestStatusConfirmed || got.FirstPieceID == nil || got.FirstPieceID.String() != "50" ||
+		got.TxHash == nil || *got.TxHash != *original.TxHash || got.StatusURL == nil || *got.StatusURL != *original.StatusURL ||
+		got.ConfirmedTxHash != nil || got.Sends != 1 {
+		t.Fatalf("want confirmation by nonce with original submission: %+v", got)
+	}
+	for i, member := range f.copies {
+		copyRow := loadCopy(t, f.runtime, member.ID)
+		if copyRow.Status != model.StorageCopyStatusCommitted || copyRow.PieceID == nil || copyRow.PieceID.String() != fmt.Sprint(50+i) {
+			t.Fatalf("member %d: got %s, piece %v", i, copyRow.Status, copyRow.PieceID)
+		}
+	}
+}
+
 func TestCommitRecoveryKeepsReceiptOnMalformedStatus(t *testing.T) {
 	f := newRegistrationFixture(t, 2, nil, 0)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
