@@ -108,7 +108,8 @@ func TestSystemGoldenPath(t *testing.T) {
 			return value, false, nil
 		}
 		for _, copy := range value.Copies {
-			if copy.Status != "committed" || copy.ProviderID == "" || copy.DataSetID == "" || copy.PieceID == "" || copy.RetrievalURL == "" {
+			if copy.Status != "committed" || copy.ProviderID == "" || copy.DataSetID == "" || copy.PieceID == "" ||
+				!strings.HasSuffix(copy.RetrievalURL, "/public/"+value.PieceCID) {
 				return value, false, nil
 			}
 		}

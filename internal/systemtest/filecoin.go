@@ -447,7 +447,7 @@ func (c *memoryTarget) ServiceURL() string {
 }
 
 func (c *memoryTarget) PieceURL(pieceCID cid.Cid) string {
-	return c.ServiceURL() + "/piece/" + pieceCID.String()
+	return c.ServiceURL() + "/public/" + pieceCID.String()
 }
 
 // FindParkedPiece observes provider-local bytes independently of registration.

@@ -20,6 +20,8 @@ Admin API 可以修改数据、S3 凭据和钱包资金。保持 `admin.auth.ena
 
 SynapS3 需要能出站访问 `filecoin.rpc_url` 和存储提供方的服务 URL。
 
+从每个存储提供方的 `/public/<pieceCID>` 地址和已有的 `/piece/<pieceCID>` 地址下载分片并校验内容。跟随重定向，检查跳转后是否保留了代理所需的路径前缀。仅凭 Ping 成功无法确认分片可读。
+
 ## 数据与备份
 
 - 创建存储桶时决定是否加密，之后无法更改。任何人都能下载存到 Filecoin 的数据，包括密文。见[数据可见性](../concepts/data-visibility.md)。
