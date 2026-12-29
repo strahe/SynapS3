@@ -343,6 +343,19 @@ func TestReplaySynapseV080Commit(t *testing.T) {
 		}
 		return f
 	}
+	t.Run("saved resend deadline has not passed", func(t *testing.T) {
+		f := flaggedReplay(t)
+		deadline := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Microsecond)
+		if _, err := f.runtime.db.NewRaw(`UPDATE tasks
+			SET checkpoint_json = jsonb_set(checkpoint_json, '{next_resend_at}', to_jsonb(?::text), false)
+			WHERE id = ?`, deadline.Format(time.RFC3339Nano), f.task.ID).Exec(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.step(t, model.TaskStatusPending, storagecommit.RequestStatusSubmitted, 0)
+		if f.task.ResumeMode != model.TaskResumeModeRecover || !f.task.AvailableAt.Equal(deadline) {
+			t.Fatalf("expected recovery at the saved deadline %s: %s", deadline, describeTask(f.task))
+		}
+	})
 	t.Run("data set no longer writable", func(t *testing.T) {
 		f := flaggedReplay(t)
 		f.target.CheckWritableFunc = func(context.Context) error { return storage.ErrDataSetUnavailable }
