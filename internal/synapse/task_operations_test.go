@@ -24,13 +24,16 @@ import (
 	sdktypes "github.com/strahe/synapse-go/types"
 )
 
-func storeSessionTestTarget(t *testing.T, serviceURL string, client *http.Client) *dataSetTargetAdapter {
+func testDataSetTarget(t *testing.T, serviceURL string, client *http.Client) *dataSetTargetAdapter {
 	t.Helper()
 	ref, err := storage.NewDataSetRef(sdktypes.NewBigInt(101), sdktypes.NewBigInt(202), sdktypes.NewBigInt(303))
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataSet, err := storage.NewDataSetContext(storage.Provider{ID: ref.ProviderID(), ServiceURL: serviceURL}, &inertPDPProviderClient{}, nil, ref)
+	payer := common.HexToAddress("0x1001")
+	dataSet, err := storage.NewDataSetContext(storage.Provider{ID: ref.ProviderID(), ServiceURL: serviceURL}, testPDPClient(t, serviceURL), nil, ref,
+		storage.WithPayer(payer), storage.WithChainID(314159), storage.WithRecordKeeper(common.HexToAddress("0x2002")),
+		storage.WithFWSSDataSetReader(testDataSetReader(ref, payer)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +102,7 @@ func TestTaskStoreSessionStages(t *testing.T) {
 	}))
 	defer server.Close()
 	serviceURL := server.URL + "/provider/api"
-	target := storeSessionTestTarget(t, serviceURL, server.Client())
+	target := testDataSetTarget(t, serviceURL, server.Client())
 	counters := observability.NewTransferCounters()
 	target.transferCounters = counters
 	id, err := target.CreateStoreSession(t.Context())
@@ -157,7 +160,7 @@ func TestTaskStoreSessionErrorsPreserveHTTPStatus(t *testing.T) {
 				http.Error(w, "provider response", tc.status)
 			}))
 			defer server.Close()
-			target := storeSessionTestTarget(t, server.URL, server.Client())
+			target := testDataSetTarget(t, server.URL, server.Client())
 			var got error
 			if tc.finalize {
 				got = target.FinalizeStoreSession(t.Context(), server.URL, id, info.CIDv2)
@@ -195,7 +198,7 @@ func TestTaskStoreSessionTruncatedUploadPreservesReadError(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	target := storeSessionTestTarget(t, server.URL, server.Client())
+	target := testDataSetTarget(t, server.URL, server.Client())
 	body := io.MultiReader(bytes.NewReader(payload[:len(payload)/2]), iotest.ErrReader(io.ErrUnexpectedEOF))
 	result, err := target.UploadStoreSession(t.Context(), server.URL, "12345678-1234-4234-8234-123456789abc", body, &storage.StoreOptions{PieceCID: info.CIDv2})
 	if result != nil || !errors.Is(err, ErrStoreUploadTruncated) || !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -224,7 +227,7 @@ func TestTaskStoreSessionCancellation(t *testing.T) {
 			}))
 			defer server.Close()
 			defer close(release)
-			target := storeSessionTestTarget(t, server.URL, server.Client())
+			target := testDataSetTarget(t, server.URL, server.Client())
 			counters := observability.NewTransferCounters()
 			target.transferCounters = counters
 			ctx, cancel := context.WithCancel(t.Context())
@@ -294,7 +297,7 @@ func TestTaskStoreSessionKeepsOriginalProviderURL(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer current.Close()
-	target := storeSessionTestTarget(t, current.URL, original.Client())
+	target := testDataSetTarget(t, current.URL, original.Client())
 	if _, err := target.UploadStoreSession(t.Context(), original.URL, id, bytes.NewReader(payload), &storage.StoreOptions{PieceCID: info.CIDv2}); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +326,7 @@ func TestTaskStoreSessionRejectsUnsafeLocation(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 			}))
 			defer server.Close()
-			target := storeSessionTestTarget(t, server.URL, server.Client())
+			target := testDataSetTarget(t, server.URL, server.Client())
 			if id, err := target.CreateStoreSession(t.Context()); err == nil || id != "" {
 				t.Fatalf("unsafe session location = %q, %v", id, err)
 			}
@@ -355,7 +358,7 @@ func TestTaskStoreSessionPreservesProviderURLPolicy(t *testing.T) {
 				w.WriteHeader(http.StatusTemporaryRedirect)
 			}))
 			defer server.Close()
-			target := storeSessionTestTarget(t, server.URL, NewProviderHTTPClient(0, tc.allowPrivate))
+			target := testDataSetTarget(t, server.URL, NewProviderHTTPClient(0, tc.allowPrivate))
 			if id, err := target.CreateStoreSession(t.Context()); err == nil || id != "" {
 				t.Fatalf("unsafe session request = %q, %v", id, err)
 			}
@@ -375,7 +378,7 @@ func TestTaskStoreSessionProgressPanicReturnsToCaller(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	target := storeSessionTestTarget(t, server.URL, server.Client())
+	target := testDataSetTarget(t, server.URL, server.Client())
 	counters := observability.NewTransferCounters()
 	target.transferCounters = counters
 	defer func() {
@@ -433,7 +436,7 @@ func TestTaskStoreSessionEarlyResponseStopsBodyRead(t *testing.T) {
 		_ = http.NewResponseController(w).Flush()
 	}))
 	defer server.Close()
-	target := storeSessionTestTarget(t, server.URL, server.Client())
+	target := testDataSetTarget(t, server.URL, server.Client())
 	done := make(chan error, 1)
 	go func() {
 		_, err := target.UploadStoreSession(t.Context(), server.URL, "12345678-1234-4234-8234-123456789abc", body, &storage.StoreOptions{PieceCID: info.CIDv2})
@@ -482,7 +485,7 @@ func TestTaskDataSetObservationUsesOneStatusRequest(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			provider, err := storage.NewProviderContext(storage.Provider{ID: sdktypes.NewBigInt(101), ServiceURL: server.URL}, &inertPDPProviderClient{}, nil)
+			provider, err := storage.NewProviderContext(storage.Provider{ID: sdktypes.NewBigInt(101), ServiceURL: server.URL}, testPDPClient(t, server.URL), nil)
 			if err != nil {
 				t.Fatal(err)
 			}

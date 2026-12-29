@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/spregistry"
@@ -118,6 +119,21 @@ func IsProviderUnavailable(err error) bool {
 	return errors.As(err, &unavailable)
 }
 
+// IsPDPStatusMismatch reports validation failures for commit and data set
+// creation statuses. Decode errors for these responses match ErrInvalidStatus
+// through Is but unwrap to the decoder error.
+func IsPDPStatusMismatch(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err == pdp.ErrInvalidStatus {
+			return true
+		}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			return slices.ContainsFunc(joined.Unwrap(), IsPDPStatusMismatch)
+		}
+	}
+	return false
+}
+
 // ClassifyPullError keeps SDK-specific pull failures at the adapter boundary.
 // Provider and caller interruptions remain retryable; deterministic request or
 // provider rejection errors are terminal. Unknown errors use the task's bounded
@@ -129,7 +145,12 @@ func ClassifyPullError(err error) PullErrorDisposition {
 	if IsProviderUnavailable(err) || errors.Is(err, context.Canceled) || providerOperationUnavailable(err) {
 		return PullErrorRetryable
 	}
-	if errors.Is(err, pdp.ErrPullFailed) || errors.Is(err, storage.ErrInvalidArgument) || IsDataSetServiceEnded(err) {
+	// A terminal response missing a requested piece also matches ErrPullFailed.
+	if errors.Is(err, pdp.ErrInvalidStatus) {
+		return PullErrorUnknown
+	}
+	if errors.Is(err, pdp.ErrPullFailed) || errors.Is(err, storage.ErrInvalidArgument) ||
+		IsDataSetServiceEnded(err) || IsDataSetWriteBlocked(err) {
 		return PullErrorTerminal
 	}
 	if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok {
@@ -143,8 +164,7 @@ func ClassifyPullError(err error) PullErrorDisposition {
 	return PullErrorUnknown
 }
 
-// CommitRejection classifies a SubmitCommit failure the provider answered with
-// a 4xx status.
+// CommitRejection classifies an explicit refusal of SubmitCommit.
 type CommitRejection uint8
 
 const (
@@ -152,24 +172,28 @@ const (
 	// CommitRejectedDataSetUnavailable means the provider does not know the
 	// data set (404) or reports it terminated (409).
 	CommitRejectedDataSetUnavailable
-	// CommitRejectedByProvider covers every other 4xx, including a piece the
+	// CommitRejectedByProvider covers other refusals, including a piece the
 	// provider no longer holds and rate limiting.
 	CommitRejectedByProvider
 )
 
-// ClassifyCommitRejection reports whether a SubmitCommit error is a provider
-// 4xx. AddPieces is the only provider call SubmitCommit makes, and Curio
-// answers every 4xx from it before sending a transaction, so a rejected
-// submission never reached the chain.
+// ClassifyCommitRejection leaves uncertain submissions to nonce recovery.
 func ClassifyCommitRejection(err error) CommitRejection {
+	if _, uncertain := errors.AsType[*storage.CommitRecoveryError](err); uncertain {
+		return CommitNotRejected
+	}
 	httpErr, ok := errors.AsType[*pdp.HTTPError](err)
 	if !ok || httpErr.StatusCode < http.StatusBadRequest || httpErr.StatusCode >= http.StatusInternalServerError {
 		return CommitNotRejected
 	}
-	if httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusConflict {
+	switch httpErr.StatusCode {
+	case http.StatusRequestTimeout:
+		return CommitNotRejected
+	case http.StatusNotFound, http.StatusConflict:
 		return CommitRejectedDataSetUnavailable
+	default:
+		return CommitRejectedByProvider
 	}
-	return CommitRejectedByProvider
 }
 
 type RemovalRejection uint8

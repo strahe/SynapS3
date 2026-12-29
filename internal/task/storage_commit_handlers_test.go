@@ -3,9 +3,12 @@ package task_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagecommit"
 	"github.com/strahe/synaps3/internal/storagepipeline"
+	"github.com/strahe/synaps3/internal/storagepull"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/strahe/synaps3/internal/testwait"
@@ -114,7 +118,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		default:
 			p.nonces.ConsumeRequest(request.ExtraData, p.dataSet, sdktypes.NewBigInt(p.nextID), pieces)
 		}
-		tx := fmt.Sprintf("0xtx-%d", len(p.sends))
+		tx := fmt.Sprintf("0x%064x", len(p.sends))
 		ids := make([]sdktypes.BigInt, len(pieces))
 		for i := range ids {
 			ids[i] = sdktypes.NewBigInt(p.nextID + uint64(i))
@@ -126,7 +130,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		}
 		ref, _ := p.target.DataSetRef()
 		submission := storage.CommitSubmission{
-			Kind: storage.CommitKindAddPieces, TransactionID: tx, StatusURL: "https://provider.example/status/" + tx,
+			Kind: storage.CommitKindAddPieces, TransactionID: tx, StatusURL: p.target.ServiceURL() + "/status/" + tx,
 			DataSet: &ref, PieceCIDs: pieces,
 		}
 		request.OnSubmitted(submission)
@@ -138,7 +142,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		if p.statusDown {
 			return nil, &pdp.HTTPError{StatusCode: 503, Body: "unavailable"}
 		}
-		tx := statusURL[len("https://provider.example/status/"):]
+		tx := strings.TrimPrefix(statusURL, p.target.ServiceURL()+"/status/")
 		ref, _ := p.target.DataSetRef()
 		return &storage.CommitStatus{
 			Kind: storage.CommitKindAddPieces, State: storage.CommitStateConfirmed, TransactionID: tx,
@@ -1244,6 +1248,106 @@ func TestCommitBlockedMemberIsolationPreservesSubmissionEvidence(t *testing.T) {
 	}
 }
 
+func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
+	for _, phase := range []storagecommit.RequestStatus{storagecommit.RequestStatusReady, storagecommit.RequestStatusSubmitted} {
+		for _, outcome := range []string{"abandoned", "confirmed", "writable", "conflict"} {
+			t.Run(string(phase)+"/"+outcome, func(t *testing.T) {
+				ctx := t.Context()
+				nonces := &testutil.MockCommitNonces{}
+				runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{commitNonces: nonces, policy: cache.EvictionPolicyNone})
+				member, target, original := seedSealedReplacementBatch(t, runtime, 2, phase)
+				runtime.storage.OpenDataSetTargetFunc = func(context.Context, sdktypes.BigInt, storage.NewDataSetContextOptions) (synapse.DataSetTarget, error) {
+					return target, nil
+				}
+				blocked := &storage.DataSetPDPPaymentTerminatedError{DataSetID: *target.DataSetIDValue, PDPEndEpoch: 123}
+				target.CheckWritableFunc = func(context.Context) error { return blocked }
+				target.SubmitCommitFunc = func(context.Context, storage.CommitRequest) (*storage.CommitSubmission, error) {
+					t.Error("submitted a batch with a blocked transfer")
+					return nil, blocked
+				}
+				pull := bindCopyTask(t, runtime, member, model.TaskTypeStoragePull)
+				if outcome == "confirmed" {
+					target.SubmitPullFunc = func(_ context.Context, request storage.PullRequest) (*storage.PullResult, error) {
+						return pullStatusResult(request, storage.PullStatusPending), nil
+					}
+					pull = runOneStorageTask(t, runtime, pull, model.TaskStatusPending)
+					wakeTask(t, runtime, pull.ID)
+				}
+				target.SubmitPullFunc = func(context.Context, storage.PullRequest) (*storage.PullResult, error) { return nil, blocked }
+				failed := runOneStorageTask(t, runtime, pull, model.TaskStatusFailed)
+				if failed.FailureReason == nil || *failed.FailureReason != storagepull.FailurePaymentTerminated {
+					t.Fatalf("pull failure = %s", describeTask(failed))
+				}
+				stalled := loadCopy(t, runtime, member.ID)
+				if !stalled.CommitPinned() || (stalled.ActiveTaskID != nil) != (outcome == "confirmed") {
+					t.Fatalf("unexpected transfer ownership: %#v", stalled)
+				}
+				commit, err := runtime.repos.Tasks.GetByID(ctx, *original.TaskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantStatus, wantPhase := model.TaskStatusCompleted, storagecommit.RequestStatusAbandoned
+				wantReason := "commit_member_recovery_blocked"
+				extra, err := hex.DecodeString(*original.ExtraDataHex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch outcome {
+				case "confirmed":
+					if phase == storagecommit.RequestStatusSubmitted {
+						record := repository.CommitSubmissionInput{
+							CommitSendInput: repository.CommitSendInput{RequestID: original.RequestID, TaskID: commit.ID, Sends: original.Sends},
+							TxHash:          "0x123", StatusURL: "https://provider.example/status/0x123",
+						}
+						if err := runtime.repos.Contents.RecordCommitSubmission(ctx, record); err != nil {
+							t.Fatal(err)
+						}
+						ref, _ := target.DataSetRef()
+						target.GetCommitStatusFunc = func(context.Context, string) (*storage.CommitStatus, error) {
+							return &storage.CommitStatus{DataSet: &ref, Kind: storage.CommitKindAddPieces, TransactionID: record.TxHash, State: storage.CommitStatePending}, nil
+						}
+						wakeTask(t, runtime, commit.ID)
+						commit = runOneStorageTask(t, runtime, commit, model.TaskStatusPending)
+						if commit.RetryCount != 0 || commit.WaitReason == nil || *commit.WaitReason != "provider_confirmation" {
+							t.Fatalf("stopped observing pending receipt: %s", describeTask(commit))
+						}
+						target.GetCommitStatusFunc = func(context.Context, string) (*storage.CommitStatus, error) {
+							return nil, errors.New("provider unavailable")
+						}
+					}
+					pieces, err := runtime.repos.Contents.ListCommitRequestPieces(ctx, original.RequestID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					nonces.ConsumeRequest(extra, *target.DataSetIDValue, sdktypes.NewBigInt(42), []cid.Cid{cid.MustParse(pieces[0].PieceCID), cid.MustParse(pieces[1].PieceCID)})
+					wantPhase = storagecommit.RequestStatusConfirmed
+				case "conflict":
+					nonces.ConsumeExtraData(extra, sdktypes.NewBigInt(9999), sdktypes.NewBigInt(42), testPieceCID(t, "unrelated"))
+					wantStatus, wantPhase = model.TaskStatusFailed, phase
+					if phase == storagecommit.RequestStatusSubmitted {
+						wantReason = string(storagecommit.AttentionSubmissionMismatch)
+					}
+				case "writable":
+					target.CheckWritableFunc = nil
+					wantStatus, wantPhase = model.TaskStatusFailed, phase
+				}
+				wakeTask(t, runtime, commit.ID)
+				settled := runOneStorageTask(t, runtime, commit, wantStatus)
+				if wantStatus == model.TaskStatusFailed && (settled.FailureReason == nil || *settled.FailureReason != wantReason) {
+					t.Fatalf("expected manual recovery: %s", describeTask(settled))
+				}
+				current, err := runtime.repos.Contents.GetCommitRequest(ctx, original.RequestID)
+				if err != nil || current.Status != wantPhase || current.Sends != original.Sends || *current.ExtraDataHex != *original.ExtraDataHex {
+					t.Fatalf("batch after payment termination = %#v, %v", current, err)
+				}
+				if next, err := runtime.repos.Tasks.GetDirectSuccessor(ctx, pull.ID); err != nil || next != nil {
+					t.Fatalf("automatic pull recovery = %#v, %v", next, err)
+				}
+			})
+		}
+	}
+}
+
 func TestSubmittedRequestWaitsForADroppedMemberBeforeSendingAgain(t *testing.T) {
 	parked := &droppedPieces{missing: map[string]bool{}}
 	f := newRegistrationFixture(t, 2, parked, 0)
@@ -1372,6 +1476,82 @@ func TestLostSendThatLandedIsConfirmedWithoutSendingAgain(t *testing.T) {
 	// carried them.
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusConfirmed || request.ConfirmedTxHash != nil {
 		t.Fatalf("request = %#v, want confirmed by its nonce", request)
+	}
+}
+
+func TestCommitRecoveryKeepsReceiptOnMalformedStatus(t *testing.T) {
+	f := newRegistrationFixture(t, 2, nil, 0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"txHash":`))
+	}))
+	defer server.Close()
+	f.provider.target.ServiceURLValue = server.URL
+	f.provider.script = []sendOutcome{sendAcceptUnlanded}
+	requestID, taskID := f.collect(t)
+	row, err := f.runtime.repos.Tasks.GetByID(t.Context(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row = runOneStorageTask(t, f.runtime, row, model.TaskStatusPending)
+	original := f.request(t, requestID)
+	if original.TxHash == nil || original.StatusURL == nil {
+		t.Fatal("missing original submission receipt")
+	}
+
+	// The first resend deadline has passed, but the request has not reached
+	// the attention threshold. Restore the checkpoint in its v0.8.0 format.
+	sentAt := time.Now().UTC().Add(-6 * time.Minute).Truncate(time.Microsecond)
+	checkpoint := fmt.Sprintf(`{%s, "request_id":%q, "transaction_id":%q,
+		"sends":1, "sent_at":%q, "next_resend_at":%q}`, synapseV080Identity, requestID,
+		*original.TxHash, sentAt.Format(time.RFC3339Nano), sentAt.Add(5*time.Minute).Format(time.RFC3339Nano))
+	if _, err := f.runtime.db.NewRaw(`UPDATE storage_commit_requests SET first_sent_at = ?, submitted_at = ?, last_sent_at = ? WHERE request_id = ?`,
+		sentAt, sentAt, sentAt, requestID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.runtime.db.NewRaw(`UPDATE tasks SET checkpoint_json = ? WHERE id = ?`, json.RawMessage(checkpoint), taskID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := pdp.New(server.URL, pdp.WithHTTPClient(server.Client()), pdp.WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := f.provider.target.GetCommitStatusFunc
+	polls := 0
+	f.provider.target.GetCommitStatusFunc = func(ctx context.Context, url string) (*storage.CommitStatus, error) {
+		polls++
+		if url != *original.StatusURL {
+			t.Errorf("status URL = %q, want %q", url, *original.StatusURL)
+		}
+		_, err := client.GetAddPiecesStatus(ctx, url)
+		if !errors.Is(err, pdp.ErrInvalidStatus) {
+			t.Errorf("expected malformed SDK status, got %v", err)
+		}
+		return nil, err
+	}
+	for i, chainErr := range []error{nil, errors.New("RPC unavailable")} {
+		f.provider.nonces.Err = chainErr
+		wakeTask(t, f.runtime, taskID)
+		row = runOneStorageTask(t, f.runtime, row, model.TaskStatusPending)
+		if polls != i+1 {
+			t.Fatalf("status queries = %d, want %d", polls, i+1)
+		}
+		request := f.request(t, requestID)
+		if request.TxHash == nil || *request.TxHash != *original.TxHash || request.StatusURL == nil || *request.StatusURL != *original.StatusURL ||
+			request.Sends != 1 || request.AttentionAt != nil || row.ResumeMode != model.TaskResumeModeRecover || row.RetryCount != 0 {
+			t.Fatalf("malformed status with chain error %v changed submission evidence or retry policy: %#v, %s", chainErr, request, describeTask(row))
+		}
+	}
+
+	f.provider.nonces.Err = nil
+	f.provider.target.GetCommitStatusFunc = status
+	sends, extras := f.provider.sent()
+	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, sdktypes.NewBigInt(100), sends[0])
+	wakeTask(t, f.runtime, taskID)
+	runOneStorageTask(t, f.runtime, row, model.TaskStatusCompleted)
+	request := f.request(t, requestID)
+	if request.Sends != 1 || request.ConfirmedTxHash == nil || *request.ConfirmedTxHash != *original.TxHash {
+		t.Fatalf("want confirmation of the original transaction without a resend: %#v", request)
 	}
 }
 

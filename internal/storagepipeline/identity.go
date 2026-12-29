@@ -40,15 +40,6 @@ func (identity ExecutionIdentity) Present() bool {
 	return identity.Identity != nil || identity.PDPVerifier != nil
 }
 
-func ExecutionIdentityBlocked(reason string) bool {
-	switch reason {
-	case "storage_identity_missing", "storage_identity_changed", "dataset_identity_changed", "dataset_identity_mismatch", "termination_identity_changed", "store_identity_mismatch", "store_identity_unverified", "commit_member_recovery_blocked":
-		return true
-	default:
-		return false
-	}
-}
-
 func ExecutionIdentityFailure(err error) string {
 	if errors.Is(err, ErrExecutionIdentityMissing) {
 		return "storage_identity_missing"

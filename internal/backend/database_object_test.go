@@ -20,7 +20,6 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
-	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 )
@@ -59,7 +58,7 @@ func countTasks(t *testing.T, tb *testBackend) int {
 	return int(count)
 }
 
-func TestSmallObjectsAreHeldInTheDatabase(t *testing.T) {
+func TestObjectStorageBoundary(t *testing.T) {
 	writers := map[string]func(t *testing.T, tb *testBackend, bucket string, data []byte){
 		"PutObject": func(t *testing.T, tb *testBackend, bucket string, data []byte) {
 			putSmallObject(t, tb, bucket, "object", data)
@@ -116,7 +115,7 @@ func TestSmallObjectsAreHeldInTheDatabase(t *testing.T) {
 		},
 	}
 	for name, write := range writers {
-		for _, size := range []int{0, 1, int(objectlimits.MinFOCUploadSize) - 1} {
+		for _, size := range []int{0, 1, 126, 127} {
 			t.Run(fmt.Sprintf("%s/%d bytes", name, size), func(t *testing.T) {
 				tb := newTestBackend(t)
 				bucket := seedActiveBucket(t, tb, "small-object-bucket")
@@ -129,8 +128,17 @@ func TestSmallObjectsAreHeldInTheDatabase(t *testing.T) {
 					t.Fatalf("read back %d bytes with Content-Length %d, want the %d written", len(got), aws.ToInt64(out.ContentLength), size)
 				}
 				current, err := tb.repos.Objects.GetCurrentVersionByBucketAndKey(t.Context(), bucket.ID, "object")
-				if err != nil || current == nil || !current.InDatabase() || current.State != model.ObjectStateDatabase {
-					t.Fatalf("current version = %+v, err=%v; want it held in the database", current, err)
+				if err != nil || current == nil {
+					t.Fatalf("current version = %+v, err=%v", current, err)
+				}
+				if size == 127 {
+					if current.ContentID == nil || current.State != model.ObjectStateCached {
+						t.Fatalf("current version = %+v, want cached content", current)
+					}
+					return
+				}
+				if !current.InDatabase() || current.State != model.ObjectStateDatabase {
+					t.Fatalf("current version = %+v, want it held in the database", current)
 				}
 				if contents, tasks, used := countContents(t, tb), countTasks(t, tb), tb.cache.UsedBytes(); contents != 0 || tasks != 0 || used != 0 {
 					t.Fatalf("small write left contents=%d tasks=%d cache bytes=%d, want none", contents, tasks, used)
@@ -152,7 +160,7 @@ func TestSmallObjectWritesSucceedWhenTheCacheIsFull(t *testing.T) {
 	tb := newTestBackendWithCache(t, fullCache{Cache: newTestCache(t, 1<<30)})
 	ctx := t.Context()
 	bucket := seedActiveBucket(t, tb, "small-full-cache-bucket")
-	data := []byte("abc")
+	data := bytes.Repeat([]byte("s"), 126)
 
 	source := putSmallObject(t, tb, bucket.Name, "declared", data)
 	if _, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
@@ -169,27 +177,14 @@ func TestSmallObjectWritesSucceedWhenTheCacheIsFull(t *testing.T) {
 	if _, err := tb.backend.RestoreObjectVersion(ctx, bucket.Name, "declared", source.VersionID, current.VersionID); err != nil {
 		t.Fatalf("RestoreObjectVersion: %v", err)
 	}
+	if tasks := countTasks(t, tb); tasks != 0 {
+		t.Fatalf("small writes enqueued %d tasks, want none", tasks)
+	}
 
 	_, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: &bucket.Name, Key: aws.String("large"), Body: strings.NewReader(validTestObjectBody("large")),
 	})
 	requireAPIErrorCode(t, err, s3err.GetAPIError(s3err.ErrSlowDown))
-}
-
-func TestObjectAtFilecoinMinimumStaysOnTheContentPath(t *testing.T) {
-	tb := newTestBackend(t)
-	bucket := seedActiveBucket(t, tb, "minimum-object-bucket")
-	data := bytes.Repeat([]byte("m"), int(objectlimits.MinFOCUploadSize))
-
-	putSmallObject(t, tb, bucket.Name, "object", data)
-
-	current, err := tb.repos.Objects.GetCurrentVersionByBucketAndKey(t.Context(), bucket.ID, "object")
-	if err != nil || current == nil || current.InDatabase() || current.ContentID == nil {
-		t.Fatalf("current version = %+v, err=%v; want it backed by content", current, err)
-	}
-	if got, _ := readObject(t, tb, &s3.GetObjectInput{Bucket: &bucket.Name, Key: aws.String("object")}); !bytes.Equal(got, data) {
-		t.Fatalf("read back %d bytes, want the %d written", len(got), len(data))
-	}
 }
 
 func TestSmallObjectMetadataMatchesItsBytes(t *testing.T) {

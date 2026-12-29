@@ -146,9 +146,11 @@ export function replacementNextStep(replacement: ProviderReplacement, sourceRepl
         }
         return 'Storage setup stopped. Check its task before continuing.'
       }
-      return sourceReplaceable
-        ? 'The replacement has not finished. Retry, or choose a different provider.'
-        : 'The replacement has not finished. Retry to continue where it stopped.'
+      if (sourceReplaceable) return 'The replacement has not finished. Retry, or choose a different provider.'
+      if (replacement.retryable && replacement.progress.phase === 'migrate') {
+        return 'If payments ended, go to Tasks and retry any affected “Replicate data” tasks that show Retry. Then retry the replacement.'
+      }
+      return 'The replacement has not finished. Retry to continue where it stopped.'
     case 'cleanup_attention':
       return 'The data is on the new provider. The old one could not be shut down and is still being paid for.'
     case 'waiting':

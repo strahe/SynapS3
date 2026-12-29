@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	MinFOCUploadSize = int64(chain.MinUploadSize)
+	// MinFOCUploadSize is the smallest object SynapS3 sends to Filecoin.
+	MinFOCUploadSize = 127
 	// MaxFOCUploadSize is the raw payload of a 1 GiB padded piece. It is the
 	// stable object size limit, independent of the larger SDK upload maximum.
 	MaxFOCUploadSize = int64(chain.GiB * 127 / 128)
@@ -27,7 +28,7 @@ func MaxObjectSize(encrypted bool) int64 {
 }
 
 var (
-	ErrTooSmall = errors.New("object size below FOC minimum")
+	ErrTooSmall = errors.New("object size below the SynapS3 upload threshold")
 	ErrTooLarge = errors.New("object size above the maximum")
 )
 
@@ -46,11 +47,11 @@ func TooLarge(size, limit int64) *SizeError {
 func (e *SizeError) Error() string {
 	switch {
 	case errors.Is(e.Err, ErrTooSmall):
-		return fmt.Sprintf("object size %d is below FOC minimum %d bytes", e.Size, MinFOCUploadSize)
+		return fmt.Sprintf("object size %d is below the SynapS3 upload threshold of %d bytes", e.Size, MinFOCUploadSize)
 	case errors.Is(e.Err, ErrTooLarge):
 		return fmt.Sprintf("object size %d exceeds the maximum of %d bytes", e.Size, e.Limit)
 	default:
-		return "object size violates FOC upload limits"
+		return "object size is outside the upload limits"
 	}
 }
 

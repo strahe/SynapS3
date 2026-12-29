@@ -17,13 +17,13 @@ import (
 	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/storagecleanup"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
 	cachetask "github.com/strahe/synaps3/internal/task/cache"
 	"github.com/strahe/synaps3/internal/testutil"
 	taskengine "github.com/strahe/synaps3/internal/worker"
-	"github.com/strahe/synapse-go/chain"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/auth"
 	"github.com/versity/versitygw/s3err"
@@ -249,10 +249,10 @@ func newTestCache(t *testing.T, maxBytes int64) cache.Cache {
 }
 
 func validTestObjectBody(seed string) string {
-	if len(seed) >= chain.MinUploadSize {
+	if len(seed) >= objectlimits.MinFOCUploadSize {
 		return seed
 	}
-	return seed + strings.Repeat(".", chain.MinUploadSize-len(seed))
+	return seed + strings.Repeat(".", objectlimits.MinFOCUploadSize-len(seed))
 }
 
 func testSHA256Hex(body string) string {

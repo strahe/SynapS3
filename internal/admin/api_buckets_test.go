@@ -39,7 +39,6 @@ import (
 	"github.com/strahe/synaps3/internal/testutil"
 	idtypes "github.com/strahe/synaps3/internal/types"
 	taskengine "github.com/strahe/synaps3/internal/worker"
-	"github.com/strahe/synapse-go/chain"
 	"github.com/strahe/synapse-go/storage"
 	"github.com/uptrace/bun"
 	"github.com/versity/versitygw/auth"
@@ -5084,7 +5083,7 @@ func TestAPIBucketObjectUpload_RejectsMissingUploaderSize(t *testing.T) {
 }
 
 func TestAPIBucketObjectUpload_PassesSmallObjectsToUploader(t *testing.T) {
-	for _, size := range []int{0, 1, chain.MinUploadSize - 1} {
+	for _, size := range []int{0, 1, 126} {
 		t.Run(strconv.Itoa(size)+" bytes", func(t *testing.T) {
 			srv, repos := newBucketAPITestServer(t)
 			bucket := &model.Bucket{Name: "upload-small-bucket", Status: model.BucketStatusActive, DefaultCopies: 1, MinimumDurableCopies: 1}
@@ -5164,10 +5163,10 @@ func TestAPIBucketObjectUpload_RejectsFOCSizeLimits(t *testing.T) {
 }
 
 func validAdminUploadBody(seed string) string {
-	if len(seed) >= chain.MinUploadSize {
+	if len(seed) >= objectlimits.MinFOCUploadSize {
 		return seed
 	}
-	return seed + strings.Repeat(".", chain.MinUploadSize-len(seed))
+	return seed + strings.Repeat(".", objectlimits.MinFOCUploadSize-len(seed))
 }
 
 func TestAPIBucketObjectUpload_RejectsEmptyKey(t *testing.T) {

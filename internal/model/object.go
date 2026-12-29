@@ -66,8 +66,7 @@ type ObjectVersion struct {
 	ObjectID  int64  `bun:",notnull"`
 	BucketID  int64  `bun:",notnull"`
 	Key       string `bun:"type:text,notnull"`
-	// A data version names its bytes through exactly one of ContentID and
-	// InlineData. InlineData holds an object too small for Filecoin.
+	// A data version sets exactly one of ContentID and InlineData.
 	ContentID         *int64               `bun:",nullzero"`
 	InlineData        []byte               `bun:"type:bytea" json:"-"`
 	Size              int64                `bun:",notnull"`

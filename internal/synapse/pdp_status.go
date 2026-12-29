@@ -90,7 +90,7 @@ func (c *PDPStatusChecker) CheckDataSetCreationStatus(ctx context.Context, input
 	}
 	status, err := client.GetDataSetCreationStatus(ctx, statusURL)
 	if status == nil {
-		if errors.Is(err, pdp.ErrInvalidStatus) {
+		if IsPDPStatusMismatch(err) {
 			return result.withError(PDPStatusMismatch, err.Error())
 		}
 		if err == nil {
@@ -103,7 +103,7 @@ func (c *PDPStatusChecker) CheckDataSetCreationStatus(ctx context.Context, input
 	if status.DataSetID != nil {
 		result.DataSetID = status.DataSetID.String()
 	}
-	if errors.Is(err, pdp.ErrInvalidStatus) {
+	if IsPDPStatusMismatch(err) {
 		return result.withError(PDPStatusMismatch, err.Error())
 	}
 	if err != nil && !errors.Is(err, pdp.ErrTxRejected) {

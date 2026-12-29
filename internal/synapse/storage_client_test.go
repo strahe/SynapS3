@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/strahe/synaps3/internal/observability"
 	sdkcosts "github.com/strahe/synapse-go/costs"
 	"github.com/strahe/synapse-go/payments"
+	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
@@ -127,7 +129,8 @@ func TestStorageServiceAdapterSharesTransferCountersWithDataSetTargets(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataSet, err := storage.NewDataSetContext(storage.Provider{ID: ref.ProviderID(), ServiceURL: server.URL}, &inertPDPProviderClient{}, nil, ref,
+	dataSet, err := storage.NewDataSetContext(storage.Provider{ID: ref.ProviderID(), ServiceURL: server.URL}, testPDPClient(t, server.URL), nil, ref,
+		storage.WithFWSSDataSetReader(testDataSetReader(ref, payer)),
 		storage.WithPayer(payer), storage.WithChainID(chainID), storage.WithRecordKeeper(recordKeeper))
 	if err != nil {
 		t.Fatal(err)
@@ -182,10 +185,9 @@ func TestStorageServiceAdapterSelectUploadTargetsPreservesPartialSelection(t *te
 	payer := common.HexToAddress("0x1001")
 	recordKeeper := common.HexToAddress("0x2002")
 	chainID := sdktypes.ChainID(314159)
-	providerID := sdktypes.NewBigInt(101)
+	provider := storage.Provider{ID: sdktypes.NewBigInt(101), ServiceURL: "https://provider.example"}
 	providerContext, err := storage.NewProviderContext(
-		storage.Provider{ID: providerID, ServiceURL: "https://provider.example"},
-		&inertPDPProviderClient{}, nil,
+		provider, testPDPClient(t, provider.ServiceURL), nil,
 		storage.WithPayer(payer), storage.WithChainID(chainID), storage.WithRecordKeeper(recordKeeper),
 	)
 	if err != nil {
@@ -299,15 +301,14 @@ func TestStorageServiceAdapterPrepareUploadReturnsCostsWithoutFunding(t *testing
 	payer := common.HexToAddress("0x1001")
 	recordKeeper := common.HexToAddress("0x2002")
 	chainID := sdktypes.ChainID(314159)
-	providerContext, err := storage.NewProviderContext(
-		storage.Provider{ID: sdktypes.NewBigInt(101), ServiceURL: "https://provider.example"},
-		&inertPDPProviderClient{}, nil,
+	provider := storage.Provider{ID: sdktypes.NewBigInt(101), ServiceURL: "https://provider.example", Payee: common.HexToAddress("0x3003")}
+	providerContext, err := storage.NewProviderContext(provider, testPDPClient(t, provider.ServiceURL), nil,
 		storage.WithPayer(payer), storage.WithChainID(chainID), storage.WithRecordKeeper(recordKeeper),
-	)
+		storage.WithFWSSDataSetReader(staticDataSetRecordReader{}))
 	if err != nil {
 		t.Fatalf("NewProviderContext: %v", err)
 	}
-	want := &sdkcosts.MultiContextCosts{DepositNeeded: big.NewInt(123), NeedsFWSSMaxApproval: true, Ready: false}
+	want := &sdkcosts.MultiContextCosts{DepositNeeded: big.NewInt(123), NeedsFWSSMaxApproval: true, RequiredLockupPeriod: big.NewInt(86400)}
 	costs := &staticCostCalculator{costs: want}
 	funder := &recordingPaymentsFunder{}
 	service, err := storage.New(storage.Options{
@@ -332,6 +333,92 @@ func TestStorageServiceAdapterPrepareUploadReturnsCostsWithoutFunding(t *testing
 	}
 	if !costs.refs[0].IsNewDataSet {
 		t.Fatalf("calculator ref = %#v, want a new data set", costs.refs[0])
+	}
+	if costs.bufferEpochs != nil {
+		t.Fatal("upload overrides the SDK deposit buffer")
+	}
+	if funder.calls != 0 {
+		t.Fatalf("funding calls = %d, want none", funder.calls)
+	}
+}
+
+func TestStorageServiceAdapterPrepareUploadPricesExistingDataSet(t *testing.T) {
+	t.Parallel()
+	payer := common.HexToAddress("0x1001")
+	recordKeeper := common.HexToAddress("0x2002")
+	token := common.HexToAddress("0x3003")
+	ref, err := storage.NewDataSetRef(sdktypes.NewBigInt(101), sdktypes.NewBigInt(202), sdktypes.NewBigInt(303))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := testDataSetReader(ref, payer)
+	reader := &uploadCostReader{
+		record: snapshot.record,
+		block:  789,
+		rail: payments.RailView{
+			From: payer, Token: token, Operator: recordKeeper, EndEpoch: new(big.Int),
+			PaymentRate: big.NewInt(13), LockupPeriod: big.NewInt(7200),
+		},
+	}
+	reader.record.PDPRailID = sdktypes.NewBigInt(404)
+	reader.record.LifecycleReserveBalance = big.NewInt(33)
+	reader.record.PendingOneTimePayments = big.NewInt(7)
+	opts := []storage.ContextOption{
+		storage.WithPayer(payer), storage.WithChainID(314159), storage.WithRecordKeeper(recordKeeper),
+		storage.WithFWSSDataSetReader(snapshot),
+	}
+	provider := storage.Provider{ID: ref.ProviderID(), ServiceURL: "https://provider.example"}
+	dataSet, err := storage.NewDataSetContext(provider, testPDPClient(t, provider.ServiceURL), nil, ref, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := storage.Provider{ID: sdktypes.NewBigInt(102), ServiceURL: "https://second.example", Payee: common.HexToAddress("0x4004")}
+	fresh, err := storage.NewProviderContext(second, testPDPClient(t, second.ServiceURL), nil, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCosts := &sdkcosts.MultiContextCosts{DepositNeeded: big.NewInt(123)}
+	costs := &staticCostCalculator{costs: wantCosts}
+	funder := &recordingPaymentsFunder{}
+	service, err := storage.New(storage.Options{
+		ChainID: 314159, PayerAddress: payer, RecordKeeper: recordKeeper, PaymentToken: token,
+		ContextResolver:   &staticDataSetContextResolver{dataSet: dataSet},
+		DataSetCostReader: reader, CostCalculator: costs, PaymentsFunder: funder,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := AdaptStorageService(service, nil, storage.ContextIdentity{})
+	existing, err := adapter.OpenDataSetTarget(t.Context(), ref.DataSetID(), storage.NewDataSetContextOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []StorageTarget{existing, newProviderTargetAdapter(fresh)}
+	got, err := adapter.PrepareUpload(t.Context(), 4096, targets)
+	if err != nil || got != wantCosts {
+		t.Fatalf("PrepareUpload = %#v, %v, want the calculated costs", got, err)
+	}
+	wantRefs := []sdkcosts.MultiContextRef{
+		{
+			CurrentDataSetLeafCount:        big.NewInt(16),
+			CurrentLifecycleReserveBalance: big.NewInt(33),
+			PendingOneTimePayments:         big.NewInt(7),
+			PDPEndEpoch:                    new(sdktypes.Epoch),
+			Pricing: &sdkcosts.DataSetPricing{
+				StorageTermsID: new(common.Hash), PaymentRate: big.NewInt(13), LockupPeriod: big.NewInt(7200),
+			},
+		},
+		{IsNewDataSet: true},
+	}
+	if !reflect.DeepEqual(costs.refs, wantRefs) || costs.bufferEpochs != nil {
+		t.Fatalf("calculator refs = %+v, buffer = %v, want %+v with SDK defaults", costs.refs, costs.bufferEpochs, wantRefs)
+	}
+
+	reader.railErr = errors.New("rail unavailable")
+	costs.refs = nil
+	got, err = adapter.PrepareUpload(t.Context(), 4096, targets)
+	if !errors.Is(err, reader.railErr) || got != nil || costs.refs != nil {
+		t.Fatalf("rail failure returned costs = %#v, error = %v, calculator refs = %+v", got, err, costs.refs)
 	}
 	if funder.calls != 0 {
 		t.Fatalf("funding calls = %d, want none", funder.calls)
@@ -368,9 +455,9 @@ func TestProviderTargetDataSetCorrelationAfterWorkerRotation(t *testing.T) {
 				ClientDataSetID: clientDataSetID, ProviderID: providerID,
 			}
 			tc.mutate(&record)
+			provider := storage.Provider{ID: providerID, ServiceURL: "https://provider.example", ServiceProvider: currentWorker}
 			providerContext, err := storage.NewProviderContext(
-				storage.Provider{ID: providerID, ServiceURL: "https://provider.example", ServiceProvider: currentWorker},
-				&inertPDPProviderClient{}, nil,
+				provider, testPDPClient(t, provider.ServiceURL), nil,
 				storage.WithPayer(payer), storage.WithChainID(314159), storage.WithRecordKeeper(common.HexToAddress("0x2002")),
 				storage.WithFWSSDataSetReader(staticDataSetRecordReader{record: record}),
 			)
@@ -392,15 +479,40 @@ func TestProviderTargetDataSetCorrelationAfterWorkerRotation(t *testing.T) {
 	}
 }
 
-type inertPDPProviderClient struct{ storage.PDPProviderClient }
+func testPDPClient(t *testing.T, serviceURL string) *pdp.Client {
+	t.Helper()
+	client, err := pdp.New(serviceURL, pdp.WithHTTPClient(http.DefaultClient), pdp.WithMaxRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
 
-// staticDataSetRecordReader answers every lookup with the same record: the SDK
-// reports a mismatch as a conflict only when a second read repeats it.
+func testDataSetReader(ref storage.DataSetRef, payer common.Address) staticDataSetRecordReader {
+	return staticDataSetRecordReader{record: warmstorage.DataSetInfo{
+		DataSetID: ref.DataSetID(), ClientDataSetID: ref.ClientDataSetID(), ProviderID: ref.ProviderID(),
+		Payer: payer, StorageTermsID: new(common.Hash),
+	}}
+}
+
 type staticDataSetRecordReader struct {
 	storage.FWSSDataSetReader
 	record warmstorage.DataSetInfo
 }
 
+func (r staticDataSetRecordReader) GetDataSet(_ context.Context, id sdktypes.BigInt) (*warmstorage.DataSetInfo, error) {
+	if !id.Equal(r.record.DataSetID) {
+		return nil, warmstorage.ErrNotFound
+	}
+	return &r.record, nil
+}
+
+func (r staticDataSetRecordReader) GetDataSetWithMetadata(ctx context.Context, id sdktypes.BigInt) (*warmstorage.DataSetInfo, map[string]string, error) {
+	record, err := r.GetDataSet(ctx, id)
+	return record, map[string]string{}, err
+}
+
+// The SDK confirms a client ID conflict on a second matching read.
 func (r staticDataSetRecordReader) FindDataSetByClientDataSetID(context.Context, common.Address, sdktypes.BigInt) (*warmstorage.DataSetInfo, error) {
 	record := r.record
 	return &record, nil
@@ -446,15 +558,52 @@ func dataSetDetails(dataSetID, clientDataSetID, providerID uint64, live, managed
 }
 
 type staticCostCalculator struct {
-	costs      *sdkcosts.MultiContextCosts
-	pieceSizes []uint64
-	refs       []sdkcosts.MultiContextRef
+	costs        *sdkcosts.MultiContextCosts
+	pieceSizes   []uint64
+	refs         []sdkcosts.MultiContextRef
+	bufferEpochs *int64
 }
 
-func (c *staticCostCalculator) CalculateMultiContextCosts(_ context.Context, _ common.Address, pieceSizes []uint64, refs []sdkcosts.MultiContextRef, _ *sdkcosts.UploadCostOptions) (*sdkcosts.MultiContextCosts, error) {
+func (c *staticCostCalculator) CalculateMultiContextCosts(_ context.Context, _ common.Address, pieceSizes []uint64, refs []sdkcosts.MultiContextRef, opts *sdkcosts.UploadCostOptions) (*sdkcosts.MultiContextCosts, error) {
 	c.pieceSizes = append([]uint64(nil), pieceSizes...)
 	c.refs = append([]sdkcosts.MultiContextRef(nil), refs...)
+	c.bufferEpochs = opts.BufferEpochs
 	return c.costs, nil
+}
+
+type uploadCostReader struct {
+	record  warmstorage.DataSetInfo
+	block   uint64
+	rail    payments.RailView
+	railErr error
+}
+
+func (r *uploadCostReader) BlockNumber(context.Context) (uint64, error) {
+	return r.block, nil
+}
+
+func (r *uploadCostReader) GetDataSetAt(_ context.Context, id sdktypes.BigInt, block uint64) (*warmstorage.DataSetInfo, error) {
+	if block != r.block || !id.Equal(r.record.DataSetID) {
+		return nil, errors.New("unexpected data set query")
+	}
+	return &r.record, nil
+}
+
+func (r *uploadCostReader) GetDataSetLeafCountAt(_ context.Context, id sdktypes.BigInt, block uint64) (*big.Int, error) {
+	if block != r.block || !id.Equal(r.record.DataSetID) {
+		return nil, errors.New("unexpected leaf count query")
+	}
+	return big.NewInt(16), nil
+}
+
+func (r *uploadCostReader) GetRailAt(_ context.Context, id sdktypes.BigInt, block uint64) (*payments.RailView, error) {
+	if block != r.block || !id.Equal(r.record.PDPRailID) {
+		return nil, errors.New("unexpected rail query")
+	}
+	if r.railErr != nil {
+		return nil, r.railErr
+	}
+	return &r.rail, nil
 }
 
 type recordingPaymentsFunder struct{ calls int }

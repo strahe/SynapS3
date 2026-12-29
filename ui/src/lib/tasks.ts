@@ -75,7 +75,17 @@ export function taskSystemDescription(type: string) {
   return descriptions[type] ?? 'Runs maintenance for this node.'
 }
 
-export function taskDetailsView(task: Pick<TaskItem, 'status' | 'last_error' | 'status_message'>) {
+export function taskDetailsView(
+  task: Pick<TaskItem, 'status' | 'last_error' | 'status_message' | 'failure_reason' | 'retryable'>
+) {
+  if (task.failure_reason === 'pull_payment_terminated') {
+    const action = task.retryable ? 'Retrying may start a new transfer.' : "See the bucket's Storage tab."
+    return {
+      value: `Could not replicate data. Data set payments ended. ${action}`,
+      label: 'Task error',
+      lastError: undefined,
+    }
+  }
   const failed = task.status === 'failed'
   const value = failed ? task.last_error || task.status_message : task.status_message
   return {

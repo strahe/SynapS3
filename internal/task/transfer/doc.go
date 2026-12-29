@@ -2,8 +2,8 @@
 // cache_restore copies store from the local cache; peer_pull copies pull from
 // a readable committed copy. Without one, a replacement target or a retry
 // falls back to the cache and other copies wait; without the cache too, the
-// replacement target fails and the retry waits. A pull the provider reports
-// failed also falls back to the cache when it is available.
+// replacement target fails and the retry waits. A provider-reported pull
+// failure can fall back to the cache while the target accepts writes.
 //
 // Store verifies the cached bytes' SHA-256 and PieceCID and uploads them under
 // one cache read hold. Store and pull complete only when the provider reports

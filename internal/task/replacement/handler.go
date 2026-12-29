@@ -17,6 +17,7 @@ import (
 	taskengine "github.com/strahe/synaps3/internal/worker"
 
 	"github.com/strahe/synaps3/internal/storagepipeline"
+	"github.com/strahe/synaps3/internal/storagepull"
 
 	"github.com/strahe/synaps3/internal/storagereplacement"
 )
@@ -175,7 +176,7 @@ func (h *Handler) replacementCoordinateHandler() *taskengine.FuncHandler {
 					if err != nil {
 						return err
 					}
-					if child != nil && child.Status == model.TaskStatusFailed && (child.FailureReason == nil || !storagepipeline.ExecutionIdentityBlocked(*child.FailureReason)) {
+					if child != nil && child.Status == model.TaskStatusFailed && (child.FailureReason == nil || !storagepipeline.AutomaticRetryBlocked(*child.FailureReason)) {
 						if _, err := h.deps.Scheduler.RetryInTransaction(ctx, repos, child.ID, time.Now().UTC()); err != nil {
 							return err
 						}
@@ -360,7 +361,8 @@ func (h *Handler) replacementCoordinateHandler() *taskengine.FuncHandler {
 			return h.retryReplacement(execution, row.ID, err, "replacement_progress_failed")
 		}
 		if snapshot.HasFailed {
-			return h.failReplacement(row.ID, errors.New("Some stored content could not be copied to the new provider. Retry the replacement to try it again."), "replacement_item_attention") //nolint:staticcheck // ST1005: this error is displayed directly to the user.
+			const message = "Could not copy some data to the new provider. If payments ended, go to Tasks and retry any affected “Replicate data” tasks that show Retry. Then retry the replacement."
+			return h.failReplacement(row.ID, errors.New(message), "replacement_item_attention") //nolint:staticcheck // ST1005: this error is displayed directly to the user.
 		}
 		if !snapshot.SeedingComplete || snapshot.HasPending {
 			return taskengine.Wait(model.TaskResumeModeRecover, "copy_work", "Waiting for stored content migration", nil)
@@ -390,8 +392,9 @@ type dependencyRetry struct {
 }
 
 type replacementItemRetry struct {
-	itemID int64
-	copyID int64
+	itemID        int64
+	copyID        int64
+	manualRetryID int64
 	dependencyRetry
 }
 
@@ -407,7 +410,7 @@ func (h *Handler) planDependencyRetry(ctx context.Context, execution taskengine.
 	if source.LastError != nil {
 		decision.message = *source.LastError
 	}
-	if source.FailureReason != nil && storagepipeline.ExecutionIdentityBlocked(*source.FailureReason) {
+	if source.FailureReason != nil && storagepipeline.AutomaticRetryBlocked(*source.FailureReason) {
 		return decision, nil
 	}
 	eligible, err := h.deps.RetryPolicy.RetryableContext(ctx, source)
@@ -422,6 +425,7 @@ func (h *Handler) planDependencyRetry(ctx context.Context, execution taskengine.
 
 func (h *Handler) coordinateReplacementItems(ctx context.Context, execution taskengine.Execution, replacement *storagereplacement.Replacement, checkpoint replacementProgressCheckpoint, items []storagereplacement.Item) taskengine.Result {
 	var decisions []replacementItemRetry
+	var coordinator *model.Task
 	dependencies := make(map[int64]dependencyRetry)
 	for _, item := range items {
 		_, err := h.deps.Repositories.Replacements.InspectItem(ctx, repository.AcquireReplacementItemInput{ReplacementID: replacement.ID, ItemID: item.ID})
@@ -439,17 +443,28 @@ func (h *Handler) coordinateReplacementItems(ctx context.Context, execution task
 			continue
 		}
 		if copyRow.Status == model.StorageCopyStatusFailed && copyRow.ActiveTaskID == nil {
-			decision := dependencyRetry{key: copyDependencyKey(copyRow.ID), message: "replacement copy transfer failed"}
+			decision := replacementItemRetry{itemID: item.ID, copyID: copyRow.ID, dependencyRetry: dependencyRetry{
+				key: copyDependencyKey(copyRow.ID), message: "replacement copy transfer failed",
+			}}
 			latest, loadErr := h.deps.Repositories.Tasks.LatestForSubject(ctx, model.TaskSubjectStorageCopy, strconv.FormatInt(copyRow.ID, 10), model.TaskTypeStorageTransferPlan, model.TaskTypeStorageStore, model.TaskTypeStoragePull)
 			if loadErr != nil {
 				return h.retryReplacement(execution, replacement.ID, loadErr, "replacement_copy_task_load_failed")
 			}
-			if latest != nil && latest.FailureReason != nil && storagepipeline.ExecutionIdentityBlocked(*latest.FailureReason) {
-				decisions = append(decisions, replacementItemRetry{itemID: item.ID, copyID: copyRow.ID, dependencyRetry: decision})
-				continue
+			if latest == nil || latest.FailureReason == nil || !storagepipeline.AutomaticRetryBlocked(*latest.FailureReason) {
+				decision.at, _ = execution.DependencyRetryAt(checkpoint.DependencyRetries[decision.key])
+			} else if *latest.FailureReason == storagepull.FailurePaymentTerminated && latest.ID < execution.ID() {
+				if coordinator == nil {
+					coordinator, err = h.deps.Repositories.Tasks.GetByID(ctx, execution.ID())
+					if err != nil {
+						return h.retryReplacement(execution, replacement.ID, err, "replacement_retry_eligibility_failed")
+					}
+				}
+				if coordinator != nil && coordinator.RetryOfTaskID != nil && latest.FinishedAt != nil && latest.FinishedAt.Before(coordinator.CreatedAt) {
+					decision.manualRetryID = latest.ID
+					decision.at = time.Now().UTC()
+				}
 			}
-			decision.at, _ = execution.DependencyRetryAt(checkpoint.DependencyRetries[decision.key])
-			decisions = append(decisions, replacementItemRetry{itemID: item.ID, copyID: copyRow.ID, dependencyRetry: decision})
+			decisions = append(decisions, decision)
 			continue
 		}
 		if workID := copyRow.WorkTaskID(); workID != nil {
@@ -563,6 +578,9 @@ func (h *Handler) coordinateReplacementItems(ctx context.Context, execution task
 				if failed != nil && failed.Status == model.TaskStatusFailed {
 					recoveryID = failed.ID
 				}
+				if decision.manualRetryID != 0 && decision.manualRetryID != recoveryID {
+					return repository.ErrConflict
+				}
 				if err := repos.Contents.ReopenFailedUploadCopy(ctx, copyRow.ID); err != nil {
 					return err
 				}
@@ -570,7 +588,9 @@ func (h *Handler) coordinateReplacementItems(ctx context.Context, execution task
 					return err
 				}
 			}
-			progress.DependencyRetries[decision.key]++
+			if decision.manualRetryID == 0 {
+				progress.DependencyRetries[decision.key]++
+			}
 		}
 		progress.ScanAfterItemID = batch.LastItemID
 		if batch.Scanned < replacementSeedBatchSize {
@@ -639,6 +659,7 @@ func (h *Handler) waitForSourceWrites(
 	dependencies := make(map[int64]dependencyRetry)
 	waiting := false
 	retrying := false
+	message := "The old provider did not finish writes it had already accepted, so it cannot be shut down yet. Retry the replacement after the old provider recovers."
 	for i := range writes {
 		taskID := writes[i].WorkTaskID()
 		if taskID == nil {
@@ -656,6 +677,9 @@ func (h *Handler) waitForSourceWrites(
 			waiting = true
 			continue
 		}
+		if source.FailureReason != nil && *source.FailureReason == storagepull.FailurePaymentTerminated {
+			message = "Could not shut down the old provider. Payments ended before replication finished. In Tasks, retry the affected “Replicate data” tasks. Once they finish, retry the replacement."
+		}
 		decision, err := h.planDependencyRetry(ctx, execution, checkpoint, source)
 		if err != nil {
 			return h.retryReplacement(execution, replacement.ID, err, "replacement_retry_eligibility_failed")
@@ -666,7 +690,6 @@ func (h *Handler) waitForSourceWrites(
 			retrying = true
 		}
 	}
-	const message = "The old provider did not finish writes it had already accepted, so it cannot be shut down yet. Retry the replacement after the old provider recovers."
 	if !waiting && len(dependencies) > 0 {
 		return taskengine.Fail(errors.New(message), "replacement_source_write_failed", func(ctx context.Context, repos *repository.Repositories) error { //nolint:staticcheck // ST1005: this error is displayed directly to the user.
 			if _, err := repos.Replacements.LockCoordinatorTask(ctx, replacement.ID, replacement.TaskGeneration, execution.ID()); err != nil {

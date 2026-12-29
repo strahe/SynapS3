@@ -263,6 +263,9 @@ func TestSendTellsRefusalsFromUnknownOutcomes(t *testing.T) {
 		{"data set unknown to provider", func(storage.CommitRequest) (*storage.CommitSubmission, error) {
 			return nil, &pdp.HTTPError{StatusCode: 404}
 		}, storagecommit.SendRefused},
+		{"request timeout", func(storage.CommitRequest) (*storage.CommitSubmission, error) {
+			return nil, &pdp.HTTPError{StatusCode: 408}
+		}, storagecommit.SendUnknown},
 		{"refused by the SDK before sending", func(storage.CommitRequest) (*storage.CommitSubmission, error) {
 			return nil, storage.ErrDataSetUnavailable
 		}, storagecommit.SendNotSent},
