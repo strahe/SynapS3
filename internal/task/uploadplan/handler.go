@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -23,7 +22,6 @@ import (
 
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	idtypes "github.com/strahe/synaps3/internal/types"
-	sdkcosts "github.com/strahe/synapse-go/costs"
 
 	bindingtask "github.com/strahe/synaps3/internal/task/binding"
 )
@@ -196,7 +194,7 @@ func (h *Handler) uploadPlanHandler() *taskengine.FuncHandler {
 			return retryTask(err, "storage_funding_failed")
 		}
 		if costs == nil || !costs.Ready {
-			return taskengine.WaitForObservation(model.TaskResumeModeExecute, "funding", uploadFundingWaitMessage(costs), nil)
+			return taskengine.WaitForObservation(model.TaskResumeModeExecute, "funding", storagepipeline.UploadFundingWaitMessage(costs), nil)
 		}
 		bindingPlan := make([]bindingtask.Plan, 0, len(plan))
 		for i := range plan {
@@ -347,20 +345,6 @@ func (h *Handler) logStorageDependencyFailure(ctx context.Context, execution tas
 	h.deps.Logger.Log(ctx, level, "storage task waiting for dependency",
 		"task_id", execution.ID(), "task_type", execution.Type(), "wait_reason", reason, "error", summary)
 	return err
-}
-
-func uploadFundingWaitMessage(costs *sdkcosts.MultiContextCosts) string {
-	parts := make([]string, 0, 2)
-	if costs != nil && costs.DepositNeeded != nil && costs.DepositNeeded.Sign() > 0 {
-		parts = append(parts, fmt.Sprintf("deposit %s USDFC base units", costs.DepositNeeded.String()))
-	}
-	if costs != nil && costs.NeedsFWSSMaxApproval {
-		parts = append(parts, "approve FWSS spending")
-	}
-	if len(parts) == 0 {
-		return "Waiting for Filecoin payment funding"
-	}
-	return "Waiting for Filecoin payment funding: " + strings.Join(parts, "; ")
 }
 
 func (h *Handler) ingressProviderID(ctx context.Context, plan []bindingtask.Plan) (idtypes.OnChainID, error) {

@@ -92,6 +92,14 @@ func (s *StorageServiceAdapter) SetTransferCounters(counters *observability.Tran
 }
 
 func (s *StorageServiceAdapter) PrepareUpload(ctx context.Context, dataSize uint64, targets []StorageTarget) (*sdkcosts.MultiContextCosts, error) {
+	return s.prepare(ctx, []uint64{dataSize}, targets)
+}
+
+func (s *StorageServiceAdapter) PrepareBatch(ctx context.Context, pieceSizes []uint64, target StorageTarget) (*sdkcosts.MultiContextCosts, error) {
+	return s.prepare(ctx, pieceSizes, []StorageTarget{target})
+}
+
+func (s *StorageServiceAdapter) prepare(ctx context.Context, pieceSizes []uint64, targets []StorageTarget) (*sdkcosts.MultiContextCosts, error) {
 	contexts := make([]storage.StorageContext, 0, len(targets))
 	for i, target := range targets {
 		adapter, ok := target.(interface{ sdkStorageContext() storage.StorageContext })
@@ -101,7 +109,7 @@ func (s *StorageServiceAdapter) PrepareUpload(ctx context.Context, dataSize uint
 		contexts = append(contexts, adapter.sdkStorageContext())
 	}
 	prepared, err := s.service.Prepare(ctx, &storage.PrepareOptions{
-		PieceSizes: []uint64{dataSize},
+		PieceSizes: pieceSizes,
 		Contexts:   contexts,
 	})
 	if err != nil {

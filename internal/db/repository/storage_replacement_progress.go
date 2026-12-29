@@ -58,16 +58,21 @@ func (r *BunStorageReplacementRepo) ReplacementProgresses(
 		ItemsWaitingSource int                       `bun:"items_waiting_source"`
 		ItemsFailed        int                       `bun:"items_failed"`
 		NextRetryAt        *time.Time                `bun:"next_retry_at"`
+		FundingWaitMessage *string                   `bun:"funding_wait_message"`
 	}
 	var rows []progressRow
 	now := time.Now()
 	if err := r.db.NewRaw(`WITH item_progress AS (
 		SELECT replacement.id AS replacement_id,
 		       replacement.status AS replacement_status,
+		       replacement.source_data_set_id,
 		       target.is_current AS target_is_current,
+		       CASE WHEN target.status IN ('pending', 'creating') THEN target.ensure_task_id END AS ensure_task_id,
 		       replacement.seeding_complete,
 		       item.id AS item_id,
 		       item.status AS item_status,
+		       CASE WHEN item.status = 'pending' AND copy_task.status = 'pending' AND copy_task.wait_reason = 'funding'
+		            THEN COALESCE(copy_task.status_message, '') END AS copy_funding_message,
 		       CASE
 		         WHEN item.id IS NULL THEN NULL
 		         WHEN item.status <> 'pending' THEN item.status
@@ -78,11 +83,13 @@ func (r *BunStorageReplacementRepo) ReplacementProgresses(
 		                             FROM storage_replacement_items AS waiting_item
 		                             WHERE waiting_item.replacement_id = replacement.id
 		                               AND waiting_item.status = 'pending') THEN 'waiting_source'
-		         WHEN copy_task.status = 'pending' AND copy_task.retry_count > 0 AND copy_task.available_at > ? THEN 'retrying'
+		         WHEN copy_task.status = 'pending' AND copy_task.retry_count > 0 AND copy_task.available_at > ?
+		              AND copy_task.wait_reason IS DISTINCT FROM 'funding' THEN 'retrying'
 		         WHEN copy_task.status IN ('pending', 'running') THEN 'active'
 		         ELSE 'pending'
 		       END AS progress_status,
 		       CASE WHEN copy_task.status = 'pending' AND copy_task.retry_count > 0 AND copy_task.available_at > ?
+		                 AND copy_task.wait_reason IS DISTINCT FROM 'funding'
 		            THEN copy_task.available_at END AS next_retry_at
 		FROM storage_replacements AS replacement
 		JOIN storage_data_sets AS target ON target.id = replacement.target_data_set_id
@@ -109,9 +116,24 @@ func (r *BunStorageReplacementRepo) ReplacementProgresses(
 		       COALESCE(SUM(CASE WHEN progress_status = 'retrying' THEN 1 ELSE 0 END), 0) AS items_retrying,
 		       COALESCE(SUM(CASE WHEN progress_status = 'waiting_source' THEN 1 ELSE 0 END), 0) AS items_waiting_source,
 		       COALESCE(SUM(CASE WHEN progress_status = 'failed' THEN 1 ELSE 0 END), 0) AS items_failed,
-		       MIN(next_retry_at) AS next_retry_at
+		       MIN(next_retry_at) AS next_retry_at,
+		       COALESCE(
+		         (SELECT COALESCE(status_message, '') FROM tasks
+		          WHERE id = ensure_task_id AND status = 'pending' AND wait_reason = 'funding'),
+		         MIN(copy_funding_message),
+		         CASE WHEN target_is_current AND replacement_status IN ('migrating', 'waiting', 'retiring') THEN
+		           (SELECT COALESCE(source_task.status_message, '')
+		            FROM storage_copies AS source_copy
+		            JOIN storage_commit_requests AS source_request ON source_request.request_id = source_copy.commit_request_id
+		            JOIN tasks AS source_task ON source_task.id = source_request.task_id
+		            WHERE source_copy.storage_data_set_id = item_progress.source_data_set_id
+		              AND source_copy.status = 'committing'
+		              AND source_task.status = 'pending' AND source_task.wait_reason = 'funding'
+		            ORDER BY source_task.id LIMIT 1)
+		         END
+		       ) AS funding_wait_message
 	FROM item_progress
-	GROUP BY replacement_id, replacement_status, target_is_current, seeding_complete`,
+	GROUP BY replacement_id, replacement_status, source_data_set_id, target_is_current, ensure_task_id, seeding_complete`,
 		now, now, bun.List(replacementIDs)).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("loading replacement progress: %w", err)
 	}
@@ -142,6 +164,7 @@ func (r *BunStorageReplacementRepo) ReplacementProgresses(
 			ItemsFailed:         row.ItemsFailed,
 			Percent:             percent,
 			NextRetryAt:         row.NextRetryAt,
+			FundingWaitMessage:  row.FundingWaitMessage,
 		}
 	}
 	return out, nil

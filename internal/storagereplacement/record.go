@@ -141,6 +141,7 @@ type ProgressSnapshot struct {
 	ItemsFailed         int
 	Percent             *int
 	NextRetryAt         *time.Time
+	FundingWaitMessage  *string
 }
 
 // ExecutionSnapshot is the bounded coordinator view of one replacement. It

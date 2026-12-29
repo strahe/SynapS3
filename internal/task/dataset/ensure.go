@@ -15,6 +15,7 @@ import (
 	"github.com/strahe/synaps3/internal/errtext"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/objectcrypt"
+	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
 	bindings "github.com/strahe/synaps3/internal/task/binding"
@@ -223,6 +224,19 @@ func (h *EnsureHandler) sendDataSetCreation(
 	checkpoint dataSetCreationCheckpoint,
 	clientDataSetID sdktypes.BigInt,
 ) taskengine.Result {
+	// Only replacement targets are created before they own the replica slot.
+	if !binding.IsCurrent {
+		costs, err := h.deps.Storage.PrepareUpload(ctx, objectlimits.MinFOCUploadSize, []synapse.StorageTarget{provider})
+		if err != nil {
+			return retryTask(err, "storage_funding_failed")
+		}
+		if costs == nil {
+			return retryTask(errors.New("data set cost estimate is missing"), "storage_funding_failed")
+		}
+		if !costs.Ready {
+			return taskengine.WaitForObservation(model.TaskResumeModeExecute, "funding", storagepipeline.UploadFundingWaitMessage(costs), nil)
+		}
+	}
 	checkpoint.AttemptedAt = time.Now().UTC()
 	checkpoint.Sends++
 	nextResendAt, err := execution.ResendAt(checkpoint.AttemptedAt, checkpoint.Sends)

@@ -274,6 +274,14 @@ test('the next step never echoes the recorded error', () => {
   const step = replacementNextStep(row) ?? ''
   assert.ok(step.length > 0)
   assert.ok(!step.includes('max retries reached'))
+})
+
+test('funding waits stay visible while other replacement work continues', () => {
+  const message = 'Waiting for Filecoin funding'
+  for (const status of ['preparing_target', 'migrating', 'waiting', 'retiring'] as const) {
+    const row = replacement({ status, wait_reason: 'funding', wait_message: message })
+    assert.equal(replacementNextStep(row), message)
+  }
   assert.equal(replacementNextStep(replacement({ status: 'migrating' })), null)
 })
 

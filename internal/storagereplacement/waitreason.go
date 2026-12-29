@@ -16,7 +16,7 @@ const (
 	WaitReasonTargetCreating WaitReason = "target_creating"
 	// WaitReasonTargetWritable means the created service is not writable yet.
 	WaitReasonTargetWritable WaitReason = "target_writable"
-	// WaitReasonFunding means the wallet cannot yet pay for the target service.
+	// WaitReasonFunding means a storage payment needs a deposit or approval.
 	WaitReasonFunding WaitReason = "funding"
 	// WaitReasonProvider means a provider call failed in a way that resolves on
 	// its own.
@@ -58,7 +58,7 @@ func (r WaitReason) Message() string {
 	case WaitReasonTargetWritable:
 		return "Waiting for the replacement data set to become writable"
 	case WaitReasonFunding:
-		return "Waiting for wallet funds to cover the replacement service"
+		return "Waiting for a deposit or approval for storage payments"
 	case WaitReasonProvider:
 		return "Waiting for the storage provider to respond"
 	case WaitReasonTerminationEpoch:

@@ -758,6 +758,13 @@ func (s *Server) providerReplacementResponseWithProgress(
 			response.Progress.Phase = string(storagereplacement.PhaseRetire)
 		}
 	}
+	if progress.FundingWaitMessage != nil && row.Status.Active() && !response.RetirementAttention {
+		response.WaitReason = string(storagereplacement.WaitReasonFunding)
+		response.WaitMessage = *progress.FundingWaitMessage
+		if response.WaitMessage == "" {
+			response.WaitMessage = storagereplacement.WaitReasonFunding.Message()
+		}
+	}
 	return response, nil
 }
 

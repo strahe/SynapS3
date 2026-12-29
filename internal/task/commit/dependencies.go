@@ -33,6 +33,7 @@ type Dependencies struct {
 	}
 	Messenger                 *taskengine.Messenger
 	Resolver                  ReadyDataSetResolver
+	Storage                   synapse.StorageClient
 	CommitNonces              synapse.CommitNonceReader
 	ParkedPieces              synapse.ParkedPieceChecker
 	Cache                     cache.Cache

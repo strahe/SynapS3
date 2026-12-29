@@ -155,6 +155,10 @@ export function replacementNextStep(replacement: ProviderReplacement, sourceRepl
       return 'The data is on the new provider. The old one could not be shut down and is still being paid for.'
     case 'waiting':
       return replacement.wait_message ?? 'Waiting.'
+    case 'preparing_target':
+    case 'migrating':
+    case 'retiring':
+      return replacement.wait_reason === 'funding' ? (replacement.wait_message ?? null) : null
     default:
       return null
   }

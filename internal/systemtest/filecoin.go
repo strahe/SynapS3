@@ -63,9 +63,27 @@ type memoryPiece struct {
 	committedDataSets map[string]struct{}
 }
 
+// StorageFunding controls the two quotes independently. Zero means fully funded.
+type StorageFunding struct {
+	UploadDeposit      uint64
+	BatchDeposit       uint64
+	BatchNeedsApproval bool
+}
+
+type FilecoinCalls struct {
+	LastUploadSize      uint64
+	LastUploadProviders []string
+	LastBatchDataSet    string
+	LastBatchSizes      []uint64
+	Creates             int
+	Commits             int
+}
+
 // MemoryFilecoin is a concurrent, stateful Filecoin boundary for system tests.
 type MemoryFilecoin struct {
-	mu sync.RWMutex
+	mu      sync.RWMutex
+	funding StorageFunding
+	calls   FilecoinCalls
 
 	providers              []sdktypes.BigInt
 	dataSets               map[string]*memoryDataSet
@@ -145,14 +163,57 @@ func (m *MemoryFilecoin) Probe(ctx context.Context, serviceURL string) (provider
 	return providerbenchmark.Measurement{}, fmt.Errorf("%w: unknown provider service URL", errInvalidFilecoinSequence)
 }
 
-func (m *MemoryFilecoin) PrepareUpload(ctx context.Context, _ uint64, targets []synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
+func (m *MemoryFilecoin) SetFunding(funding StorageFunding) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.funding = funding
+}
+
+func (m *MemoryFilecoin) Calls() FilecoinCalls {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	calls := m.calls
+	calls.LastUploadProviders = slices.Clone(calls.LastUploadProviders)
+	calls.LastBatchSizes = slices.Clone(calls.LastBatchSizes)
+	return calls
+}
+
+func (m *MemoryFilecoin) PrepareUpload(ctx context.Context, size uint64, targets []synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("%w: upload has no contexts", errInvalidFilecoinSequence)
 	}
-	return &sdkcosts.MultiContextCosts{DepositNeeded: new(big.Int), Ready: true}, nil
+	providers := make([]string, len(targets))
+	for i, target := range targets {
+		providers[i] = target.ProviderID().String()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls.LastUploadSize, m.calls.LastUploadProviders = size, providers
+	return &sdkcosts.MultiContextCosts{
+		DepositNeeded: new(big.Int).SetUint64(m.funding.UploadDeposit),
+		Ready:         m.funding.UploadDeposit == 0,
+	}, nil
+}
+
+func (m *MemoryFilecoin) PrepareBatch(ctx context.Context, sizes []uint64, target synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ref, bound := target.DataSetRef()
+	if !bound || len(sizes) == 0 {
+		return nil, fmt.Errorf("%w: batch quote requires a dataset and pieces", errInvalidFilecoinSequence)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls.LastBatchDataSet, m.calls.LastBatchSizes = ref.DataSetID().String(), slices.Clone(sizes)
+	return &sdkcosts.MultiContextCosts{
+		DepositNeeded:        new(big.Int).SetUint64(m.funding.BatchDeposit),
+		NeedsFWSSMaxApproval: m.funding.BatchNeedsApproval,
+		Ready:                m.funding.BatchDeposit == 0 && !m.funding.BatchNeedsApproval,
+	}, nil
 }
 
 func (m *MemoryFilecoin) SelectUploadTargets(ctx context.Context, opts storage.SelectUploadContextsOptions) ([]synapse.StorageTarget, error) {
@@ -441,6 +502,7 @@ func (c *memoryProviderTarget) CreateDataSet(ctx context.Context, opts *storage.
 	}
 	m := c.filecoin
 	m.mu.Lock()
+	m.calls.Creates++
 	providerKey := c.provider.String()
 	id, ok := m.pendingDataSets[providerKey]
 	if !ok {
@@ -737,6 +799,7 @@ func (c *memoryDataSetTarget) SubmitCommit(ctx context.Context, request storage.
 		return nil, fmt.Errorf("%w: %w", errInvalidFilecoinSequence, err)
 	}
 	c.filecoin.mu.Lock()
+	c.filecoin.calls.Commits++
 	if err := c.validateAuthorization(request.ExtraData, pieceCIDs(request.Pieces)); err != nil {
 		c.filecoin.mu.Unlock()
 		return nil, err
