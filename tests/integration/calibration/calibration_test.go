@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,8 +46,6 @@ const (
 	adminUsername = "admin"
 )
 
-var uploadDepositPattern = regexp.MustCompile(`deposit ([0-9]+) USDFC base units`)
-
 var errLoopbackAddressReservation = errors.New("loopback address reservation failed")
 
 func TestCalibrationBackedGoldenPath(t *testing.T) {
@@ -76,9 +73,8 @@ func TestCalibrationBackedGoldenPath(t *testing.T) {
 	})
 
 	admin := runtime.Admin
-	walletActions := &calibrationWalletActions{}
 	logStep(t, "checking Calibration readiness")
-	ensureCalibrationReadiness(t, t.Context(), admin, walletActions)
+	ensureCalibrationReadiness(t, t.Context(), admin)
 	preflightCalibrationProviders(t, t.Context(), admin)
 	waitForProviderSpeedTests(t, admin)
 
@@ -109,7 +105,7 @@ func TestCalibrationBackedGoldenPath(t *testing.T) {
 	logStep(t, "verifying immediate S3 read")
 	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
 
-	object := waitForStoredObject(t, admin, bucket, key, walletActions)
+	object := waitForStoredObject(t, admin, bucket, key)
 	provenance := waitForCommittedCopies(t, admin, bucket, object.VersionID)
 	assertDataSetMetadata(t, t.Context(), privateKey, bucket, provenance)
 	waitForCompletedUploadTasks(t, admin)
@@ -588,8 +584,9 @@ func appendDiagnosticSection(b *strings.Builder, label, value string) {
 	fmt.Fprintf(b, "%s:\n%s\n", label, indentLines(value, "  "))
 }
 
-func ensureCalibrationReadiness(t *testing.T, ctx context.Context, admin *e2e.AdminClient, actions *calibrationWalletActions) e2e.ReadinessResult {
+func ensureCalibrationReadiness(t *testing.T, ctx context.Context, admin *e2e.AdminClient) e2e.ReadinessResult {
 	t.Helper()
+	var actions calibrationWalletActions
 	var lastReadiness e2e.ReadinessResult
 	var lastWallet e2e.WalletResponse
 	for step := 0; step < 3; step++ {
@@ -629,7 +626,7 @@ func ensureCalibrationReadiness(t *testing.T, ctx context.Context, admin *e2e.Ad
 			actions.ApproveAttempted = true
 		case e2e.ReadinessActionFund:
 			logStep(t, "readiness requires payment funding amount=%s", plan.Amount)
-			fundWallet(t, ctx, admin, actions, plan.Amount)
+			fundWallet(t, ctx, admin, &actions, plan.Amount)
 		default:
 			t.Fatalf("unsupported readiness action %q", plan.Action)
 		}
@@ -775,6 +772,7 @@ func waitForBucketReady(t *testing.T, admin *e2e.AdminClient, bucket string) {
 	t.Helper()
 	progress := newProgressLog()
 	e2e.Eventually(t, t.Context(), bucketProvisionTimeout, "Calibration bucket storage to become ready", func(ctx context.Context) (string, bool, error) {
+		failOnFundingWait(t, ctx, admin, progress, "bucket_provision")
 		var status calibrationBucketStatus
 		raw, err := admin.GetJSON(ctx, "/api/v1/buckets/"+url.PathEscape(bucket), &status)
 		if err != nil {
@@ -807,11 +805,11 @@ func calibrationBucketStatusSummary(bucket calibrationBucketStatus) string {
 	return strings.Join(lines, "\n")
 }
 
-func waitForStoredObject(t *testing.T, admin *e2e.AdminClient, bucket, key string, actions *calibrationWalletActions) storedObject {
+func waitForStoredObject(t *testing.T, admin *e2e.AdminClient, bucket, key string) storedObject {
 	t.Helper()
 	progress := newProgressLog()
-	taskProgress := newProgressLog()
 	return e2e.Eventually(t, t.Context(), 30*time.Minute, "Calibration upload to complete", func(ctx context.Context) (storedObject, bool, error) {
+		failOnFundingWait(t, ctx, admin, progress, "upload_plan", "storage_commit")
 		var list e2e.ObjectListResponse
 		raw, err := admin.GetJSON(ctx, "/api/v1/buckets/"+bucket+"/objects?prefix="+url.QueryEscape(key), &list)
 		if err != nil {
@@ -825,48 +823,24 @@ func waitForStoredObject(t *testing.T, admin *e2e.AdminClient, bucket, key strin
 		if item.Status == "warning" || item.State == "failed" {
 			return storedObject{VersionID: item.CurrentVersionID, Snapshot: raw}, false, fmt.Errorf("object entered failed state: %s", e2e.DiagnosticValue(item))
 		}
-		resolveUploadDependency(t, ctx, admin, actions, taskProgress)
 		return storedObject{VersionID: item.CurrentVersionID, Snapshot: raw}, item.CurrentVersionID != "" && item.State == "stored" && item.Location.Filecoin, nil
 	}, e2e.WithPollInterval(5*time.Second))
 }
 
-func resolveUploadDependency(t *testing.T, ctx context.Context, admin *e2e.AdminClient, actions *calibrationWalletActions, progress *progressLog) {
+func failOnFundingWait(t *testing.T, ctx context.Context, admin *e2e.AdminClient, progress *progressLog, taskTypes ...string) {
 	t.Helper()
-	var tasks e2e.TaskListResponse
-	raw, err := admin.GetJSON(ctx, "/api/v1/tasks?type=upload_plan&limit=100", &tasks)
-	if err != nil {
-		t.Fatalf("GET upload tasks: %v; body=%s", err, e2e.Redact(raw))
-	}
-	if progress != nil {
-		progress.Changed(t, "upload tasks", uploadTaskSummary(tasks))
-	}
-	for _, task := range tasks.Tasks {
-		if task.Status != "pending" || task.WaitReason == nil || *task.WaitReason != "funding" {
+	for _, taskType := range taskTypes {
+		var tasks e2e.TaskListResponse
+		path := "/api/v1/tasks?scope=work&type=" + url.QueryEscape(taskType) + "&limit=100"
+		if _, err := admin.GetJSON(ctx, path, &tasks); err != nil {
+			progress.Changed(t, taskType, "could not read tasks: "+shortLogValue(err.Error()))
 			continue
 		}
-		message := nullableString(task.StatusMessage)
-		logStep(t, "upload dependency task id=%d message=%s", task.ID, message)
-		if strings.Contains(message, "approve FWSS spending") {
-			if actions.ApproveAttempted {
-				t.Fatalf("upload still needs FWSS approval after approve action: %s", e2e.DiagnosticValue(task))
+		progress.Changed(t, taskType, taskSummary(tasks))
+		for _, task := range tasks.Tasks {
+			if task.Status == "pending" && nullableString(task.WaitReason) == "funding" {
+				t.Fatalf("Calibration stopped: %s task %d is waiting for funding after startup", task.Type, task.ID)
 			}
-			logStep(t, "upload dependency requires FWSS approval")
-			operation := createWalletOperation(t, ctx, admin, "approve", "")
-			waitForWalletOperation(t, ctx, admin, operation)
-			actions.ApproveAttempted = true
-			return
-		}
-		if match := uploadDepositPattern.FindStringSubmatch(message); len(match) == 2 {
-			if actions.FundAttempted {
-				return
-			}
-			amount, err := e2e.BufferedFundingAmount(match[1], e2e.DepositCapUSDFCBaseUnits, e2e.FundingBufferBaseUnits)
-			if err != nil {
-				t.Fatalf("invalid upload funding dependency %q: %v", message, err)
-			}
-			logStep(t, "upload dependency requires payment funding amount=%s", amount)
-			fundWallet(t, ctx, admin, actions, amount)
-			return
 		}
 	}
 }
@@ -1019,7 +993,7 @@ func waitForCompletedUploadTasks(t *testing.T, admin *e2e.AdminClient) {
 			return lastSummary, false, err
 		}
 		tasks.Tasks = append(tasks.Tasks, history.Tasks...)
-		lastSummary = uploadTaskSummary(tasks)
+		lastSummary = taskSummary(tasks)
 		progress.Changed(t, "upload tasks", lastSummary)
 		seen, active, failed := 0, 0, 0
 		for _, task := range tasks.Tasks {
@@ -1291,7 +1265,7 @@ func provenanceSummary(provenance e2e.ProvenanceResponse) string {
 	return strings.Join(lines, "\n")
 }
 
-func uploadTaskSummary(tasks e2e.TaskListResponse) string {
+func taskSummary(tasks e2e.TaskListResponse) string {
 	lines := make([]string, 0, len(tasks.Tasks))
 	for _, task := range tasks.Tasks {
 		lines = append(lines, fmt.Sprintf(

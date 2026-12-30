@@ -31,6 +31,14 @@ func TestPlanReadinessAction(t *testing.T) {
 			want: ReadinessActionApprove,
 		},
 		{
+			name: "approval still blocked after approval attempt",
+			mutate: func(r *ReadinessResult) {
+				setCheck(r, "fwss_approval", ReadinessBlocked, "")
+			},
+			state:   ReadinessPlanState{ApproveAttempted: true},
+			wantErr: true,
+		},
+		{
 			name: "funding blocked",
 			mutate: func(r *ReadinessResult) {
 				setCheck(r, "payment_funding", ReadinessBlocked, "100")
@@ -38,6 +46,14 @@ func TestPlanReadinessAction(t *testing.T) {
 			state:      ReadinessPlanState{USDFCWallet: "200"},
 			want:       ReadinessActionFund,
 			wantAmount: "100",
+		},
+		{
+			name: "funding still blocked after deposit attempt",
+			mutate: func(r *ReadinessResult) {
+				setCheck(r, "payment_funding", ReadinessBlocked, "100")
+			},
+			state:   ReadinessPlanState{USDFCWallet: "200", DepositCap: "150", FundAttempted: true},
+			wantErr: true,
 		},
 		{
 			name: "funding buffer",
@@ -104,6 +120,9 @@ func TestPlanReadinessAction(t *testing.T) {
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("PlanReadinessAction succeeded: %#v", plan)
+				}
+				if plan.Action == ReadinessActionApprove || plan.Action == ReadinessActionFund {
+					t.Fatalf("PlanReadinessAction returned a wallet action on error: %#v, %v", plan, err)
 				}
 				return
 			}
