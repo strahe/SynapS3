@@ -13,6 +13,7 @@ import (
 	sdkcosts "github.com/strahe/synapse-go/costs"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 // StorageTarget abstracts the immutable identity shared by provider and data
@@ -55,6 +56,11 @@ type DataSetTarget interface {
 	// CheckWritable reads the data set's chain state and reports whether it
 	// still accepts new pieces. It contacts no provider.
 	CheckWritable(context.Context) error
+}
+
+// CommitNonceReader resolves an add-pieces nonce for the entire signed batch.
+type CommitNonceReader interface {
+	FindAddedPiecesByNonce(ctx context.Context, payer common.Address, nonce sdktypes.BigInt, pieceCount int) (*warmstorage.AddedPieces, error)
 }
 
 // CleanupContext abstracts the SDK operations needed to remove PDP pieces.

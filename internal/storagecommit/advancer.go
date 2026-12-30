@@ -12,13 +12,12 @@ import (
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
-	"golang.org/x/sync/errgroup"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 const (
 	DefaultRequestTimeout = 15 * time.Second
 	DefaultAttentionAfter = 15 * time.Minute
-	proofReadConcurrency  = 8
 )
 
 // Commit is one request as the advancer acts on it.
@@ -63,14 +62,12 @@ type Advancer struct {
 type ProofOutcome uint8
 
 const (
-	// ProofUnused means the nonce was not consumed: no send of the request has
-	// landed.
+	// ProofUnused means no record is visible for this nonce.
 	ProofUnused ProofOutcome = iota
-	// ProofLanded means the request's pieces are on chain, in order, at
-	// consecutive IDs of its data set.
+	// ProofLanded means the request was assigned consecutive IDs in its data set.
 	ProofLanded
-	// ProofConflict means the nonce was consumed somewhere other than the
-	// request's pieces in its data set, or the request cannot be read.
+	// ProofConflict means the authorization is unreadable, the target is
+	// unbound, or the nonce record conflicts with the request.
 	ProofConflict
 )
 
@@ -79,10 +76,8 @@ type Proof struct {
 	FirstPieceID sdktypes.BigInt
 }
 
-// Prove reads the request's FWSS nonce record. FWSS accepts a nonce once per
-// payer and records `(next piece ID << 128) | data set ID`, so a consumed nonce
-// names the piece IDs every send of the request could have produced. Every
-// position is checked against PDPVerifier; a read that fails proves nothing.
+// Prove resolves the assignment for the original signed batch. Every resend
+// uses the same nonce and the same ordered list of pieces.
 func (a *Advancer) Prove(ctx context.Context, c Commit) (Proof, error) {
 	if a.Nonces == nil {
 		return Proof{}, errors.New("storage confirmation chain reader is unavailable")
@@ -95,48 +90,29 @@ func (a *Advancer) Prove(ctx context.Context, c Commit) (Proof, error) {
 	if err != nil {
 		return Proof{Outcome: ProofConflict}, nil
 	}
-	nonceCtx, cancel := context.WithTimeout(ctx, a.requestTimeout())
-	state, err := a.Nonces.ClientNonce(nonceCtx, nonce)
-	cancel()
-	if err != nil {
-		return Proof{}, err
-	}
-	if !state.Consumed {
-		return Proof{Outcome: ProofUnused}, nil
+	if len(c.Pieces) == 0 || len(c.Pieces) != c.Request.PieceCount {
+		return Proof{}, errors.New("storage commit batch is incomplete")
 	}
 	ref, bound := c.Target.DataSetRef()
-	if !bound || !state.DataSetID.Equal(ref.DataSetID()) || len(c.Pieces) == 0 {
+	if !bound {
 		return Proof{Outcome: ProofConflict}, nil
 	}
-	pieceIDs, err := state.PieceIDs(len(c.Pieces))
-	if err != nil {
+	nonceCtx, cancel := context.WithTimeout(ctx, a.requestTimeout())
+	defer cancel()
+	added, err := a.Nonces.FindAddedPiecesByNonce(nonceCtx, c.Target.ContextIdentity().Payer, nonce, len(c.Pieces))
+	switch {
+	case errors.Is(err, warmstorage.ErrNotFound):
+		return Proof{Outcome: ProofUnused}, nil
+	case errors.Is(err, warmstorage.ErrDataSetCorrelationConflict):
+		return Proof{Outcome: ProofConflict}, nil
+	case err != nil:
+		return Proof{}, err
+	case added == nil || len(added.PieceIDs) != len(c.Pieces) || !contiguous(added.PieceIDs):
+		return Proof{}, errors.New("invalid piece IDs in storage commit record")
+	case !added.DataSetID.Equal(ref.DataSetID()):
 		return Proof{Outcome: ProofConflict}, nil
 	}
-	mismatch := make([]bool, len(pieceIDs))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(proofReadConcurrency)
-	for i := range pieceIDs {
-		group.Go(func() error {
-			readCtx, cancel := context.WithTimeout(groupCtx, a.requestTimeout())
-			defer cancel()
-			pieceCID, err := a.Nonces.PieceCIDAt(readCtx, state.DataSetID, pieceIDs[i])
-			if err != nil {
-				return err
-			}
-			mismatch[i] = !pieceCID.Equals(c.Pieces[i])
-			return nil
-		})
-	}
-	readErr := group.Wait()
-	for _, differs := range mismatch {
-		if differs {
-			return Proof{Outcome: ProofConflict}, nil
-		}
-	}
-	if readErr != nil {
-		return Proof{}, readErr
-	}
-	return Proof{Outcome: ProofLanded, FirstPieceID: pieceIDs[0]}, nil
+	return Proof{Outcome: ProofLanded, FirstPieceID: added.PieceIDs[0]}, nil
 }
 
 // PrepareOutcome is what a ready request may do next.
@@ -153,7 +129,7 @@ const (
 	// PrepareAbandon means the data set no longer accepts writes, so the request
 	// can never land.
 	PrepareAbandon
-	// PrepareRetry means the chain could not be read.
+	// PrepareRetry means the preflight checks could not be completed.
 	PrepareRetry
 )
 

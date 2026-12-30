@@ -17,7 +17,6 @@ import (
 	"github.com/strahe/synaps3/internal/synapse"
 	sdkcosts "github.com/strahe/synapse-go/costs"
 	"github.com/strahe/synapse-go/storage"
-	sdktypes "github.com/strahe/synapse-go/types"
 )
 
 func TestCommitFundingPricesTheMembersThatFitAndAllowsDeletion(t *testing.T) {
@@ -121,7 +120,7 @@ func TestReadyCommitRechecksFundingAfterNonceAndWritableChecks(t *testing.T) {
 				t.Fatalf("approval wait: %s, batch=%+v, quotes=%d, sends=%v", describeTask(row), waiting, quotes, sends)
 			}
 			if landed {
-				f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, sdktypes.NewBigInt(100), sends[0])
+				f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, 100, len(sends[0]))
 			} else {
 				parked.drop(sends[0][0].String())
 				wakeTask(t, f.runtime, taskID)

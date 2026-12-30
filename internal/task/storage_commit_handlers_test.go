@@ -93,7 +93,7 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		extra := testutil.CommitExtraData(nonce)
 		p.signed++
 		if p.spendFirstNonce && p.signed == 1 {
-			p.nonces.ConsumeRequest(extra, sdktypes.NewBigInt(9999), sdktypes.NewBigInt(1), pieceCIDsOf(pieces))
+			p.nonces.ConsumeRequest(extra, sdktypes.NewBigInt(9999), 1, len(pieces))
 		}
 		return extra, nil
 	}
@@ -113,10 +113,10 @@ func newRegistrationProvider(t *testing.T, providerID, dataSetID, clientID sdkty
 		case sendLost:
 			return nil, &pdp.HTTPError{StatusCode: 502, Body: "bad gateway"}
 		case sendSpentElsewhere:
-			p.nonces.ConsumeRequest(request.ExtraData, sdktypes.NewBigInt(9999), sdktypes.NewBigInt(1), pieces)
+			p.nonces.ConsumeRequest(request.ExtraData, sdktypes.NewBigInt(9999), 1, len(pieces))
 		case sendAcceptUnlanded:
 		default:
-			p.nonces.ConsumeRequest(request.ExtraData, p.dataSet, sdktypes.NewBigInt(p.nextID), pieces)
+			p.nonces.ConsumeRequest(request.ExtraData, p.dataSet, p.nextID, len(pieces))
 		}
 		tx := fmt.Sprintf("0x%064x", len(p.sends))
 		ids := make([]sdktypes.BigInt, len(pieces))
@@ -1050,17 +1050,55 @@ func TestCommitRequestRegistersEveryMemberInOneSubmission(t *testing.T) {
 	defer stopHandlerEngine(t, cancel, done)
 
 	awaitCommitTransition(t, f.runtime, taskID, func(task *model.Task) bool { return task.Status == model.TaskStatusCompleted })
-	if sends, _ := f.provider.sent(); len(sends) != 1 || len(sends[0]) != 3 {
-		t.Fatalf("submissions = %v, want one carrying all three pieces", sends)
+	f.requireCommittedBatch(t, requestID)
+}
+
+func TestFullCommitBatchPersistsMemberAssignments(t *testing.T) {
+	for _, count := range []int{32, 200} {
+		t.Run(fmt.Sprintf("%d pieces", count), func(t *testing.T) {
+			f := newRegistrationFixture(t, count, nil, 0, func(options *handlerRuntimeOptions) {
+				options.commitMaxPieces = count
+			})
+			requestID, taskID := f.collect(t)
+			row, err := f.runtime.repos.Tasks.GetByID(t.Context(), taskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row = runOneStorageTask(t, f.runtime, row, model.TaskStatusPending)
+			reads := f.provider.nonces.Reads()
+			wakeTask(t, f.runtime, taskID)
+			runOneStorageTask(t, f.runtime, row, model.TaskStatusCompleted)
+			if got := f.provider.nonces.Reads() - reads; got != 1 {
+				t.Fatalf("confirmation read the nonce %d times, want 1", got)
+			}
+			f.requireCommittedBatch(t, requestID)
+		})
+	}
+}
+
+func (f registrationFixture) requireCommittedBatch(t *testing.T, requestID string) {
+	t.Helper()
+	sends, _ := f.provider.sent()
+	if len(sends) != 1 {
+		t.Fatalf("submissions = %d, want 1", len(sends))
+	}
+	if len(sends[0]) != len(f.copies) {
+		t.Fatalf("submitted pieces = %d, want %d", len(sends[0]), len(f.copies))
 	}
 	for i, copyRow := range f.copies {
 		committed := loadCopy(t, f.runtime, copyRow.ID)
+		if committed.CommitPosition == nil || *committed.CommitPosition != i {
+			t.Fatalf("copy %d has wrong commit position, want %d", copyRow.ID, i)
+		}
 		if committed.Status != model.StorageCopyStatusCommitted || committed.PieceID == nil || committed.PieceID.String() != fmt.Sprint(100+i) {
 			t.Fatalf("member %d piece = %v, want %d", i, committed.PieceID, 100+i)
 		}
 		content, err := f.runtime.repos.Contents.GetByID(t.Context(), copyRow.ContentID)
-		if err != nil || content.AcceptedAt == nil {
+		if err != nil || content == nil || content.AcceptedAt == nil {
 			t.Fatalf("member %d content = %#v, %v, want accepted", i, content, err)
+		}
+		if content.PieceCID == nil || *content.PieceCID != sends[0][i].String() {
+			t.Fatalf("member %d CID does not match submitted piece %s", i, sends[0][i])
 		}
 	}
 	if request := f.request(t, requestID); request.Status != storagecommit.RequestStatusConfirmed || request.ConfirmedTxHash == nil {
@@ -1186,7 +1224,7 @@ func TestCommitBlockedMemberIsolationPreservesSubmissionEvidence(t *testing.T) {
 			sends, extras := f.provider.sent()
 			switch scenario {
 			case "conflict":
-				f.provider.nonces.ConsumeRequest(extras[0], sdktypes.NewBigInt(9999), sdktypes.NewBigInt(1), sends[0])
+				f.provider.nonces.ConsumeRequest(extras[0], sdktypes.NewBigInt(9999), 1, len(sends[0]))
 			case "status and proof unavailable":
 				if err := f.runtime.repos.Contents.RecordCommitSubmission(t.Context(), repository.CommitSubmissionInput{
 					CommitSendInput: repository.CommitSendInput{RequestID: requestID, TaskID: taskID, Sends: f.request(t, requestID).Sends},
@@ -1333,14 +1371,10 @@ func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 							return nil, errors.New("provider unavailable")
 						}
 					}
-					pieces, err := runtime.repos.Contents.ListCommitRequestPieces(ctx, original.RequestID)
-					if err != nil {
-						t.Fatal(err)
-					}
-					nonces.ConsumeRequest(extra, *target.DataSetIDValue, sdktypes.NewBigInt(42), []cid.Cid{cid.MustParse(pieces[0].PieceCID), cid.MustParse(pieces[1].PieceCID)})
+					nonces.ConsumeRequest(extra, *target.DataSetIDValue, 42, original.PieceCount)
 					wantPhase = storagecommit.RequestStatusConfirmed
 				case "conflict":
-					nonces.ConsumeExtraData(extra, sdktypes.NewBigInt(9999), sdktypes.NewBigInt(42), testPieceCID(t, "unrelated"))
+					nonces.ConsumeRequest(extra, sdktypes.NewBigInt(9999), 42, original.PieceCount)
 					wantStatus, wantPhase = model.TaskStatusFailed, phase
 					if phase == storagecommit.RequestStatusSubmitted {
 						wantReason = string(storagecommit.AttentionSubmissionMismatch)
@@ -1519,7 +1553,7 @@ func TestCommitUsesChainPieceIDsWhenReceiptDisagrees(t *testing.T) {
 
 	// The receipt names 100 and 101, but the nonce proves 50 and 51.
 	sends, extras := f.provider.sent()
-	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, sdktypes.NewBigInt(50), sends[0])
+	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, 50, len(sends[0]))
 	wakeTask(t, f.runtime, taskID)
 	runOneStorageTask(t, f.runtime, row, model.TaskStatusCompleted)
 	got := f.request(t, requestID)
@@ -1603,7 +1637,7 @@ func TestCommitRecoveryKeepsReceiptOnMalformedStatus(t *testing.T) {
 	f.provider.nonces.Err = nil
 	f.provider.target.GetCommitStatusFunc = status
 	sends, extras := f.provider.sent()
-	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, sdktypes.NewBigInt(100), sends[0])
+	f.provider.nonces.ConsumeRequest(extras[0], f.provider.dataSet, 100, len(sends[0]))
 	wakeTask(t, f.runtime, taskID)
 	runOneStorageTask(t, f.runtime, row, model.TaskStatusCompleted)
 	request := f.request(t, requestID)

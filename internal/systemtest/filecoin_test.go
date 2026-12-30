@@ -16,6 +16,7 @@ import (
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 func TestMemoryFilecoinLifecycleAndProviderIsolation(t *testing.T) {
@@ -146,8 +147,8 @@ func TestMemoryFilecoinLifecycleAndProviderIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		state, err := filecoin.ClientNonce(ctx, nonce)
-		if err != nil || state.Consumed {
+		state, err := filecoin.FindAddedPiecesByNonce(ctx, filecoin.ContextIdentity().Payer, nonce, 1)
+		if !errors.Is(err, warmstorage.ErrNotFound) {
 			t.Fatalf("Pull authorization after Commit = %#v, %v, want unconsumed", state, err)
 		}
 		// B does not revoke A or prevent another registration of the same CID.

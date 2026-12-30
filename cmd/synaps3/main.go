@@ -391,11 +391,6 @@ func runServe(ctx context.Context, src config.Source) (retErr error) {
 	if err := storageClient.ConfigureCleanupChain(walletReceiptClient); err != nil {
 		return fmt.Errorf("configuring storage cleanup: %w", err)
 	}
-	commitNonces, err := synapse.NewCommitNonceReader(walletReceiptClient,
-		client.WarmStorage().ViewAddress(), client.WarmStorage().PDPVerifierAddress(), storageIdentity.Payer)
-	if err != nil {
-		return fmt.Errorf("configuring storage confirmation checks: %w", err)
-	}
 	epochs := synapse.NewChainEpochReader(walletReceiptClient)
 	removalChain := synapse.NewRemovalChainReader(client.WarmStorage(), client.Payments(), storageIdentity, epochs)
 
@@ -419,7 +414,7 @@ func runServe(ctx context.Context, src config.Source) (retErr error) {
 			// The epoch comes from the same node that reports wallet receipts,
 			// so replacement adds no new RPC connection.
 			Epochs:       epochs,
-			CommitNonces: commitNonces,
+			CommitNonces: client.WarmStorage(),
 			RemovalChain: removalChain,
 			ObjectCrypt:  objectCrypt,
 		},
