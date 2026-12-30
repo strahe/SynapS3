@@ -1250,11 +1250,16 @@ func TestCommitBlockedMemberIsolationPreservesSubmissionEvidence(t *testing.T) {
 
 func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 	for _, phase := range []storagecommit.RequestStatus{storagecommit.RequestStatusReady, storagecommit.RequestStatusSubmitted} {
-		for _, outcome := range []string{"abandoned", "confirmed", "writable", "conflict"} {
+		for _, outcome := range []string{"abandoned", "confirmed", "writable", "conflict", "completed pull"} {
 			t.Run(string(phase)+"/"+outcome, func(t *testing.T) {
 				ctx := t.Context()
 				nonces := &testutil.MockCommitNonces{}
-				runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{commitNonces: nonces, policy: cache.EvictionPolicyNone})
+				runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{
+					commitNonces: nonces, policy: cache.EvictionPolicyNone,
+					parkedPieces: parkedPieceCheckerFunc(func(context.Context, string, cid.Cid) (synapse.ParkedPieceState, error) {
+						return synapse.ParkedPieceProcessing, nil
+					}),
+				})
 				member, target, original := seedSealedReplacementBatch(t, runtime, 2, phase)
 				runtime.storage.OpenDataSetTargetFunc = func(context.Context, sdktypes.BigInt, storage.NewDataSetContextOptions) (synapse.DataSetTarget, error) {
 					return target, nil
@@ -1266,14 +1271,22 @@ func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 					return nil, blocked
 				}
 				pull := bindCopyTask(t, runtime, member, model.TaskTypeStoragePull)
-				if outcome == "confirmed" {
+				if outcome == "confirmed" || outcome == "completed pull" {
 					target.SubmitPullFunc = func(_ context.Context, request storage.PullRequest) (*storage.PullResult, error) {
+						if outcome == "completed pull" {
+							return pullStatusResult(request, storage.PullStatusComplete), nil
+						}
 						return pullStatusResult(request, storage.PullStatusPending), nil
 					}
 					pull = runOneStorageTask(t, runtime, pull, model.TaskStatusPending)
 					wakeTask(t, runtime, pull.ID)
 				}
-				target.SubmitPullFunc = func(context.Context, storage.PullRequest) (*storage.PullResult, error) { return nil, blocked }
+				target.SubmitPullFunc = func(context.Context, storage.PullRequest) (*storage.PullResult, error) {
+					if outcome == "completed pull" {
+						t.Error("resubmitted completed pull after payment termination")
+					}
+					return nil, blocked
+				}
 				failed := runOneStorageTask(t, runtime, pull, model.TaskStatusFailed)
 				if failed.FailureReason == nil || *failed.FailureReason != storagepull.FailurePaymentTerminated {
 					t.Fatalf("pull failure = %s", describeTask(failed))

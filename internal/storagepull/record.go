@@ -1,6 +1,5 @@
 // Package storagepull owns the ledger of provider-side copy attempts. A pull
-// asks a target provider to fetch one piece from a source provider. The target
-// request is idempotent through its authorization extra data; AttemptID names
+// asks a target provider to fetch one piece from a source provider. AttemptID names
 // the internal ledger row across recovery.
 package storagepull
 
@@ -12,8 +11,8 @@ import (
 	"github.com/uptrace/bun"
 )
 
-// AttemptStatus distinguishes replayable requests from abandoned ones.
-// ResolvedAt records completion: a resolved attempted row succeeded, while a
+// AttemptStatus distinguishes attempted requests from abandoned ones.
+// ResolvedAt records local settlement: a resolved attempted row succeeded, while a
 // resolved abandoned row will no longer be observed or replayed.
 type AttemptStatus string
 
@@ -30,7 +29,7 @@ const (
 )
 
 // Attempt records the source and authorization before a request reaches the
-// target provider. Recovery replays this request without changing its identity.
+// target provider. Once ProviderCompletedAt is set, recovery never resubmits the pull.
 type Attempt struct {
 	bun.BaseModel `bun:"table:storage_pull_attempts,alias:storage_pull_attempt"`
 
@@ -44,14 +43,15 @@ type Attempt struct {
 	SourceDataSetID  types.OnChainID `bun:"type:text,notnull"`
 	SourcePieceID    types.OnChainID `bun:"type:text,notnull"`
 	// SourcePieceCID names the piece itself, distinct from the content's own CID.
-	SourcePieceCID     string     `bun:"type:text,notnull"`
-	SourceRetrievalURL string     `bun:"type:text,notnull"`
-	ExtraDataHex       string     `bun:"type:text,notnull"`
-	LastError          *string    `bun:"type:text,nullzero"`
-	AttemptedAt        time.Time  `bun:",nullzero,notnull"`
-	ResolvedAt         *time.Time `bun:",nullzero"`
-	CreatedAt          time.Time  `bun:",nullzero,notnull"`
-	UpdatedAt          time.Time  `bun:",nullzero,notnull"`
+	SourcePieceCID      string     `bun:"type:text,notnull"`
+	SourceRetrievalURL  string     `bun:"type:text,notnull"`
+	ExtraDataHex        string     `bun:"type:text,notnull"`
+	LastError           *string    `bun:"type:text,nullzero"`
+	AttemptedAt         time.Time  `bun:",nullzero,notnull"`
+	ProviderCompletedAt *time.Time `bun:",nullzero"`
+	ResolvedAt          *time.Time `bun:",nullzero"`
+	CreatedAt           time.Time  `bun:",nullzero,notnull"`
+	UpdatedAt           time.Time  `bun:",nullzero,notnull"`
 }
 
 var _ bun.BeforeAppendModelHook = (*Attempt)(nil)

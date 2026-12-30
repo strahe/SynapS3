@@ -230,6 +230,21 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 		}
 		checkpoint = pullCheckpoint{AttemptID: attemptID, ExecutionIdentity: identity}
 	}
+	if attempt.ProviderCompletedAt != nil {
+		checkCtx, cancel := context.WithTimeout(ctx, pullSubmitTimeout)
+		err := target.CheckWritable(checkCtx)
+		cancel()
+		if err != nil {
+			if synapse.IsDataSetWriteBlocked(err) {
+				return h.failPullTask(execution, input, copyRow, attempt.AttemptID, err, storagepull.FailurePaymentTerminated)
+			}
+			if synapse.IsDataSetServiceEnded(err) {
+				return failPullOutcome(err)
+			}
+			return retryTask(err, "pull_writability_check_failed")
+		}
+		return h.observePullPiece(ctx, execution, input, copyRow, target, attempt, pieceCID, true)
+	}
 	if !mayPull && !checkpoint.Accepted {
 		return h.observePullPiece(ctx, execution, input, copyRow, target, attempt, pieceCID, false)
 	}
@@ -324,7 +339,14 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 	if err != nil {
 		return retryTask(err, "pull_status_invalid")
 	}
-	if !checkpoint.Accepted {
+	if submitted.Status == storage.PullStatusComplete && status == storage.PullStatusComplete {
+		checkpoint.Accepted = true
+		if err := execution.RecordEffectEvidence(ctx, checkpoint, func(ctx context.Context, repos *repository.Repositories) error {
+			return repos.Contents.RecordPullCompletion(ctx, pullReservation(input, execution.ID(), attempt))
+		}); err != nil {
+			return retryTask(err, "pull_completion_record_failed")
+		}
+	} else if !checkpoint.Accepted {
 		checkpoint.Accepted = true
 		if err := execution.WriteCheckpoint(ctx, checkpoint); err != nil {
 			return retryTask(err, "pull_acceptance_record_failed")
