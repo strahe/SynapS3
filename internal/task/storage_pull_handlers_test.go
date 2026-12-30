@@ -47,6 +47,8 @@ func TestPullSubmissionOutcomes(t *testing.T) {
 		nilResult   bool
 		omitPiece   bool
 		wrongPiece  bool
+		duplicate   bool
+		completed   bool
 		statusError bool
 		wantStatus  model.TaskStatus
 		wantFailure string
@@ -54,14 +56,18 @@ func TestPullSubmissionOutcomes(t *testing.T) {
 		{name: "pending", status: storage.PullStatusPending, wantStatus: model.TaskStatusPending},
 		{name: "in progress", status: storage.PullStatusInProgress, wantStatus: model.TaskStatusPending},
 		{name: "retrying", status: storage.PullStatusRetrying, wantStatus: model.TaskStatusPending},
-		{name: "complete but processing", status: storage.PullStatusComplete, state: synapse.ParkedPieceProcessing, wantStatus: model.TaskStatusPending},
+		{name: "complete but processing", completed: true, status: storage.PullStatusComplete, state: synapse.ParkedPieceProcessing, wantStatus: model.TaskStatusPending},
 		{name: "complete after piece GC", status: storage.PullStatusComplete, state: synapse.ParkedPieceMissing, wantStatus: model.TaskStatusFailed, wantFailure: "pull_failed"},
 		{name: "overall complete with requested piece failed", status: storage.PullStatusFailed, overall: storage.PullStatusComplete, wantStatus: model.TaskStatusFailed, wantFailure: "pull_failed"},
 		{name: "nil result", nilResult: true, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
 		{name: "terminal without requested piece", status: storage.PullStatusComplete, omitPiece: true, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
+		{name: "duplicate piece", status: storage.PullStatusComplete, duplicate: true, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
+		{name: "overall pending with ready piece", status: storage.PullStatusComplete, overall: storage.PullStatusPending, state: synapse.ParkedPieceReady, wantStatus: model.TaskStatusCompleted},
+		{name: "overall pending with completed piece", status: storage.PullStatusComplete, overall: storage.PullStatusPending, state: synapse.ParkedPieceProcessing, wantStatus: model.TaskStatusPending},
+		{name: "overall in progress with missing completed piece", status: storage.PullStatusComplete, overall: storage.PullStatusInProgress, state: synapse.ParkedPieceMissing, wantStatus: model.TaskStatusFailed, wantFailure: "pull_failed"},
 		{name: "wrong piece", status: storage.PullStatusComplete, wrongPiece: true, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
 		{name: "conflicting terminal statuses", status: storage.PullStatusComplete, overall: storage.PullStatusFailed, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
-		{name: "piece query failed", status: storage.PullStatusComplete, statusError: true, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
+		{name: "piece query failed", completed: true, status: storage.PullStatusComplete, statusError: true, wantStatus: model.TaskStatusFailed, wantFailure: "attempts_exhausted"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			limit := 0
@@ -83,6 +89,9 @@ func TestPullSubmissionOutcomes(t *testing.T) {
 				if tt.omitPiece {
 					result.Pieces = nil
 				}
+				if tt.duplicate {
+					result.Pieces = append(result.Pieces, result.Pieces[0])
+				}
 				if tt.wrongPiece {
 					result.Pieces[0].PieceCID = otherCID
 				}
@@ -97,6 +106,9 @@ func TestPullSubmissionOutcomes(t *testing.T) {
 				}
 				return tt.state, nil
 			}), &limit)
+			if tt.state == synapse.ParkedPieceReady {
+				addPullVersion(t, runtime, pipeline)
+			}
 			result := runOneStorageTask(t, runtime, row, tt.wantStatus)
 			if tt.wantFailure != "" && (result.FailureReason == nil || *result.FailureReason != tt.wantFailure) {
 				t.Fatalf("failure = %#v, want %s", result, tt.wantFailure)
@@ -108,10 +120,16 @@ func TestPullSubmissionOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tt.wantStatus == model.TaskStatusCompleted {
+				if copyRow.Status != model.StorageCopyStatusPieceReady || copyRow.CommitRequestID == nil || queries.Load() != 1 {
+					t.Fatalf("ready piece was not handed to commit: %+v", copyRow)
+				}
+				return
+			}
 			protected := tt.wantStatus == model.TaskStatusPending || tt.wantFailure == "attempts_exhausted"
 			attempt, err := runtime.repos.Contents.GetUnresolvedPullAttempt(t.Context(), pipeline.target.ContentID, pipeline.target.StorageDataSetID)
 			if protected {
-				if err != nil || attempt.ResolvedAt != nil || copyRow.Status != model.StorageCopyStatusPending || copyRow.ActiveTaskID == nil || *copyRow.ActiveTaskID != row.ID {
+				if err != nil || (attempt.ProviderCompletedAt != nil) != tt.completed || attempt.ResolvedAt != nil || copyRow.Status != model.StorageCopyStatusPending || copyRow.ActiveTaskID == nil || *copyRow.ActiveTaskID != row.ID {
 					t.Fatalf("protected outcome = %#v, %#v, %v", copyRow, attempt, err)
 				}
 			} else if !errors.Is(err, repository.ErrNotFound) || copyRow.Status != model.StorageCopyStatusFailed || copyRow.ActiveTaskID != nil {
@@ -1077,5 +1095,121 @@ func TestPullLateCompletionResolvesAttemptAfterCommitConfirmed(t *testing.T) {
 	copyRow, err := runtime.repos.Contents.GetUploadCopyByID(t.Context(), pipeline.target.ID)
 	if err != nil || copyRow.Status != model.StorageCopyStatusCommitted || copyRow.PieceID == nil || !copyRow.PieceID.Equal(pieceID) || copyRow.ActiveTaskID != nil || calls.Load() != 0 {
 		t.Fatalf("late copy = %#v, calls=%d, %v", copyRow, calls.Load(), err)
+	}
+}
+
+func TestCompletedPullStopsWhenDataSetServiceEnds(t *testing.T) {
+	var calls, queries atomic.Int32
+	runtime, pipeline, row := newPullTask(t, func(_ context.Context, r storage.PullRequest) (*storage.PullResult, error) {
+		calls.Add(1)
+		return pullStatusResult(r, storage.PullStatusComplete), nil
+	}, parkedPieceCheckerFunc(func(context.Context, string, cid.Cid) (synapse.ParkedPieceState, error) {
+		queries.Add(1)
+		return synapse.ParkedPieceProcessing, nil
+	}), nil)
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	target, err := runtime.storage.OpenDataSetTarget(t.Context(), pipeline.targetSet.DataSetID.SDK(), storage.NewDataSetContextOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.(*testutil.MockStorageTarget).CheckWritableFunc = func(context.Context) error {
+		return &synapse.DataSetServiceEndedError{Cause: storage.ErrDataSetUnavailable}
+	}
+	wakeTask(t, runtime, row.ID)
+	failed := assertProtectedPullFailure(t, runtime, pipeline, row, storagepull.FailureOutcomeUnknown)
+	if failed.RetryCount != row.RetryCount || calls.Load() != 1 || queries.Load() != 1 {
+		t.Fatalf("service ended: retries=%d calls=%d queries=%d", failed.RetryCount, calls.Load(), queries.Load())
+	}
+}
+
+func TestCompletedPullMissingWithoutCheckpoint(t *testing.T) {
+	for _, terminated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("terminated=%t", terminated), func(t *testing.T) {
+			ctx := t.Context()
+			var calls, queries atomic.Int32
+			runtime, pipeline, row := newPullTask(t, func(_ context.Context, r storage.PullRequest) (*storage.PullResult, error) {
+				calls.Add(1)
+				return pullStatusResult(r, storage.PullStatusComplete), nil
+			}, parkedPieceCheckerFunc(func(context.Context, string, cid.Cid) (synapse.ParkedPieceState, error) {
+				if queries.Add(1) == 1 {
+					return synapse.ParkedPieceProcessing, nil
+				}
+				return synapse.ParkedPieceMissing, nil
+			}), nil)
+			runtime.cache.(*testutil.MockCache).ExistsFunc = func(context.Context, string, string) bool { return true }
+			version := addPullVersion(t, runtime, pipeline)
+			if err := runtime.repos.Objects.SetVersionCachePresence(ctx, version.VersionID, true); err != nil {
+				t.Fatal(err)
+			}
+			row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+			if _, err := runtime.db.NewUpdate().Model((*model.Task)(nil)).Set("checkpoint_json = NULL").Where("id = ?", row.ID).Exec(ctx); err != nil {
+				t.Fatal(err)
+			}
+			target, err := runtime.storage.OpenDataSetTarget(ctx, pipeline.targetSet.DataSetID.SDK(), storage.NewDataSetContextOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var checks atomic.Int32
+			target.(*testutil.MockStorageTarget).CheckWritableFunc = func(context.Context) error {
+				if checks.Add(1) == 1 {
+					return io.ErrUnexpectedEOF
+				}
+				if terminated {
+					return &storage.DataSetPDPPaymentTerminatedError{DataSetID: pipeline.targetSet.DataSetID.SDK(), PDPEndEpoch: 123}
+				}
+				return nil
+			}
+			wakeTask(t, runtime, row.ID)
+			row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+			attempt, err := runtime.repos.Contents.GetUnresolvedPullAttempt(ctx, pipeline.target.ContentID, pipeline.target.StorageDataSetID)
+			if err != nil || attempt.ProviderCompletedAt == nil || checks.Load() != 1 || queries.Load() != 1 {
+				t.Fatalf("chain read failure: attempt=%v err=%v checks=%d queries=%d", attempt, err, checks.Load(), queries.Load())
+			}
+			wakeTask(t, runtime, row.ID)
+			want := model.TaskStatusCompleted
+			if terminated {
+				want = model.TaskStatusFailed
+			}
+			row = runOneStorageTask(t, runtime, row, want)
+			copyRow := loadCopy(t, runtime, pipeline.target.ID)
+			if terminated {
+				if row.FailureReason == nil || *row.FailureReason != storagepull.FailurePaymentTerminated || copyRow.ActiveTaskID != nil || queries.Load() != 1 {
+					t.Fatalf("termination: %s, copy=%+v", describeTask(row), copyRow)
+				}
+			} else if copyRow.TransferMethod != model.StorageCopyTransferMethodCacheRestore || copyRow.ActiveTaskID == nil || queries.Load() != 2 {
+				t.Fatalf("missing piece did not fall back to cache: %+v", copyRow)
+			}
+			if calls.Load() != 1 || checks.Load() != 2 {
+				t.Fatalf("calls=%d checks=%d", calls.Load(), checks.Load())
+			}
+		})
+	}
+}
+
+func TestPullCompletionCheckpointRollback(t *testing.T) {
+	ctx := t.Context()
+	var calls, queries atomic.Int32
+	runtime, pipeline, row := newPullTask(t, func(_ context.Context, r storage.PullRequest) (*storage.PullResult, error) {
+		calls.Add(1)
+		return pullStatusResult(r, storage.PullStatusComplete), nil
+	}, parkedPieceCheckerFunc(func(context.Context, string, cid.Cid) (synapse.ParkedPieceState, error) {
+		queries.Add(1)
+		return synapse.ParkedPieceMissing, nil
+	}), nil)
+	if _, err := runtime.db.ExecContext(ctx, `ALTER TABLE tasks ADD CONSTRAINT reject_acceptance CHECK (checkpoint_json->>'accepted' IS DISTINCT FROM 'true')`); err != nil {
+		t.Fatal(err)
+	}
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	attempt, err := runtime.repos.Contents.GetUnresolvedPullAttempt(ctx, pipeline.target.ContentID, pipeline.target.StorageDataSetID)
+	if err != nil || attempt.ProviderCompletedAt != nil || queries.Load() != 0 || calls.Load() != 1 || row.ResumeMode != model.TaskResumeModeRecover {
+		t.Fatalf("rollback: attempt=%v err=%v queries=%d calls=%d task=%s", attempt, err, queries.Load(), calls.Load(), describeTask(row))
+	}
+	if _, err := runtime.db.ExecContext(ctx, "ALTER TABLE tasks DROP CONSTRAINT reject_acceptance"); err != nil {
+		t.Fatal(err)
+	}
+	wakeTask(t, runtime, row.ID)
+	row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	if row.ResumeMode != model.TaskResumeModeExecute || queries.Load() != 1 || calls.Load() != 1 {
+		t.Fatalf("expected unknown outcome recovery: %s", describeTask(row))
 	}
 }

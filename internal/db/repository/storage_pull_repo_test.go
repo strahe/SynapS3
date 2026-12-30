@@ -205,10 +205,24 @@ func testPullAuthorizationLedger(t *testing.T, f commitFixture) {
 		t.Run(change.name, func(t *testing.T) {
 			changed := input
 			change.apply(&changed)
+			if err := f.repos.Contents.RecordPullCompletion(ctx, changed); !errors.Is(err, repository.ErrConflict) {
+				t.Fatalf("conflicting completion = %v", err)
+			}
 			if err := f.repos.Contents.ReservePullRequest(ctx, changed); !errors.Is(err, repository.ErrConflict) {
 				t.Fatalf("conflicting reservation = %v", err)
 			}
 		})
+	}
+	var completedAt *time.Time
+	for range 2 {
+		if err := f.repos.Contents.RecordPullCompletion(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+		attempt, err := f.repos.Contents.GetUnresolvedPullAttempt(ctx, copyRow.ContentID, copyRow.StorageDataSetID)
+		if err != nil || attempt.ProviderCompletedAt == nil || (completedAt != nil && !attempt.ProviderCompletedAt.Equal(*completedAt)) {
+			t.Fatalf("provider completion = %#v, %v", attempt, err)
+		}
+		completedAt = attempt.ProviderCompletedAt
 	}
 	if _, err := f.repos.Contents.GetPullAttempt(ctx, input.AttemptID, copyRow.ContentID+1, copyRow.StorageDataSetID); !errors.Is(err, repository.ErrNotFound) {
 		t.Fatalf("foreign content lookup = %v", err)

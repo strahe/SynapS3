@@ -566,6 +566,7 @@ type StorageContentRepository interface {
 	TransferCopyTaskOwner(ctx context.Context, copyID, generation, oldTaskID, newTaskID int64) error
 	AuthorizeCopyTask(ctx context.Context, copyID, generation, taskID, claimGeneration int64) (*model.StorageCopy, error)
 	ReservePullRequest(ctx context.Context, input ReservePullRequestInput) error
+	RecordPullCompletion(ctx context.Context, input ReservePullRequestInput) error
 	GetPullAttempt(ctx context.Context, attemptID string, contentID, storageDataSetID int64) (*storagepull.Attempt, error)
 	GetUnresolvedPullAttempt(ctx context.Context, contentID, storageDataSetID int64) (*storagepull.Attempt, error)
 	CopyRetryStates(ctx context.Context, copyIDs []int64) (map[int64]CopyRetryState, error)

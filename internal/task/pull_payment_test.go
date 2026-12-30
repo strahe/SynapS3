@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ipfs/go-cid"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagepull"
@@ -254,5 +255,73 @@ func TestPullPaymentTerminationAfterLostResponseKeepsAttempt(t *testing.T) {
 	assertProtectedPullFailure(t, runtime, pipeline, pending, storagepull.FailurePaymentTerminated)
 	if calls.Load() != 2 {
 		t.Fatalf("pull calls = %d, want 2", calls.Load())
+	}
+}
+
+func addPullVersion(t *testing.T, runtime handlerTestRuntime, pipeline seededCopyPipeline) *model.ObjectVersion {
+	t.Helper()
+	version := &model.ObjectVersion{
+		VersionID: model.NewVersionID(), BucketID: pipeline.upload.BucketID, Key: "complete.bin",
+		ContentID: &pipeline.upload.ID, Size: pipeline.upload.ContentSize, ETag: "complete", ContentType: "application/octet-stream",
+	}
+	if _, err := runtime.repos.Objects.CreateVersionAndSetCurrent(t.Context(), version); err != nil {
+		t.Fatal(err)
+	}
+	return version
+}
+
+type writablePullTarget struct {
+	synapse.DataSetTarget
+}
+
+func (writablePullTarget) CheckWritable(context.Context) error { return nil }
+
+func TestCompletedPullResumesWithoutPost(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			var posts, queries atomic.Int32
+			runtime, pipeline, row := newPullTask(t, nil, parkedPieceCheckerFunc(func(context.Context, string, cid.Cid) (synapse.ParkedPieceState, error) {
+				if queries.Add(1) == 1 {
+					if pending {
+						return "", io.ErrUnexpectedEOF
+					}
+					return synapse.ParkedPieceProcessing, nil
+				}
+				return synapse.ParkedPieceReady, nil
+			}), nil)
+			addPullVersion(t, runtime, pipeline)
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /pdp/piece/pull", func(w http.ResponseWriter, _ *http.Request) {
+				if posts.Add(1) == 1 && pending {
+					_, _ = fmt.Fprint(w, `{"status":"pending","pieces":[]}`)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"status":"complete","pieces":[{"pieceCid":%q,"status":"complete"}]}`, pipeline.pieceCID.String())
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			bindPullPaymentTarget(t, runtime, pipeline, server, 0)
+			open := runtime.storage.OpenDataSetTargetFunc
+			runtime.storage.OpenDataSetTargetFunc = func(ctx context.Context, id sdktypes.BigInt, opts storage.NewDataSetContextOptions) (synapse.DataSetTarget, error) {
+				target, err := open(ctx, id, opts)
+				return writablePullTarget{target}, err
+			}
+			want := int32(1)
+			if pending {
+				want++
+				row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+				wakeTask(t, runtime, row.ID)
+			}
+			row = runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+			if posts.Load() != want || queries.Load() != 1 {
+				t.Fatalf("before recovery: posts=%d queries=%d", posts.Load(), queries.Load())
+			}
+			wakeTask(t, runtime, row.ID)
+			runOneStorageTask(t, runtime, row, model.TaskStatusCompleted)
+			copyRow := loadCopy(t, runtime, pipeline.target.ID)
+			if posts.Load() != want || queries.Load() != 2 || copyRow.Status != model.StorageCopyStatusPieceReady || copyRow.CommitRequestID == nil {
+				t.Fatalf("after recovery: posts=%d queries=%d status=%s commit=%v", posts.Load(), queries.Load(), copyRow.Status, copyRow.CommitRequestID)
+			}
+		})
 	}
 }

@@ -92,6 +92,14 @@ func (r *BunStorageContentRepo) AuthorizeCopyTask(ctx context.Context, copyID, g
 // sending it leaves a fully identified operation recovery can observe instead
 // of nullable columns that may be half written.
 func (r *BunStorageContentRepo) ReservePullRequest(ctx context.Context, input ReservePullRequestInput) error {
+	return r.savePullRequest(ctx, input, false)
+}
+
+func (r *BunStorageContentRepo) RecordPullCompletion(ctx context.Context, input ReservePullRequestInput) error {
+	return r.savePullRequest(ctx, input, true)
+}
+
+func (r *BunStorageContentRepo) savePullRequest(ctx context.Context, input ReservePullRequestInput, completed bool) error {
 	if input.CopyID < 1 || input.Generation < 1 || input.TaskID < 1 ||
 		input.AttemptID == "" || input.SourcePieceCID == "" ||
 		input.SourceProviderID == nil || input.SourceDataSetID == nil || input.SourcePieceID == nil ||
@@ -103,9 +111,9 @@ func (r *BunStorageContentRepo) ReservePullRequest(ctx context.Context, input Re
 		var contentID int64
 		if err := db.NewSelect().Model((*model.StorageCopy)(nil)).Column("content_id").Where("id = ?", input.CopyID).Scan(ctx, &contentID); err != nil {
 			if err == sql.ErrNoRows {
-				return fmt.Errorf("reserving storage pull request: %w", ErrConflict)
+				return fmt.Errorf("checking storage pull ownership: %w", ErrConflict)
 			}
-			return fmt.Errorf("reserving storage pull request: %w", err)
+			return fmt.Errorf("checking storage pull ownership: %w", err)
 		}
 		// A replacement hands a copy over under its content lock, so the owner
 		// checked below holds until this attempt commits.
@@ -119,9 +127,9 @@ func (r *BunStorageContentRepo) ReservePullRequest(ctx context.Context, input Re
 			Where("id = ? AND work_generation = ? AND active_task_id = ?", input.CopyID, input.Generation, input.TaskID).
 			Scan(ctx); err != nil {
 			if err == sql.ErrNoRows {
-				return fmt.Errorf("reserving storage pull request: %w", ErrConflict)
+				return fmt.Errorf("checking storage pull ownership: %w", ErrConflict)
 			}
-			return fmt.Errorf("reserving storage pull request: %w", err)
+			return fmt.Errorf("checking storage pull ownership: %w", err)
 		}
 		existing := new(storagepull.Attempt)
 		err := db.NewSelect().
@@ -135,11 +143,20 @@ func (r *BunStorageContentRepo) ReservePullRequest(ctx context.Context, input Re
 				!existing.SourceProviderID.Equal(*input.SourceProviderID) || !existing.SourceDataSetID.Equal(*input.SourceDataSetID) ||
 				!existing.SourcePieceID.Equal(*input.SourcePieceID) || existing.SourcePieceCID != input.SourcePieceCID ||
 				existing.SourceRetrievalURL != input.SourceRetrievalURL || existing.ExtraDataHex != input.ExtraDataHex {
-				return fmt.Errorf("reserving storage pull request: %w", ErrConflict)
+				return fmt.Errorf("validating storage pull request: %w", ErrConflict)
 			}
-			return nil
+			if !completed || existing.ProviderCompletedAt != nil {
+				return nil
+			}
+			result, err := db.NewUpdate().Model(existing).
+				Set("provider_completed_at = ?", now).
+				Set("updated_at = ?", now).
+				WherePK().Where("resolved_at IS NULL").Exec(ctx)
+			return requireTaskFenceRows(result, err, "recording provider pull completion")
 		case err != sql.ErrNoRows:
 			return fmt.Errorf("loading unresolved storage pull attempt: %w", err)
+		case completed:
+			return ErrConflict
 		}
 
 		attempt := &storagepull.Attempt{
