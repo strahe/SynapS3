@@ -24,7 +24,7 @@ This policy covers SynapS3, its deployment, and its release workflows. The [thre
 - Keep cache paths under the configured root. Verify the database's [cache binding](docs/en/configuration/runtime-data.md#cache-identity) before serving objects.
 - Block private provider destinations, including after DNS resolution or redirects, unless `filecoin.allow_private_networks` is enabled.
 - Verify the entire piece against its recorded PieceCID before completing remote reads, including ranges. Never cache partial or invalid downloads.
-- Confirm replica commits only when on-chain evidence matches the nonce, target data set, and ordered PieceCIDs.
+- Sign the ordered list of PieceCIDs. Confirm replica commits only when the payer's on-chain nonce record maps the full signed batch to consecutive piece IDs in the target data set.
 - Evict live content only when it meets the [durability threshold](docs/en/concepts/filecoin-storage-flow.md#target-and-minimum-replicas) and no pending work needs the bytes. Preserve shared content when deleting versions.
 
 ### Spending and recovery

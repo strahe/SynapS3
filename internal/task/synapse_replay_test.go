@@ -198,11 +198,11 @@ type replayCommitNonces struct {
 	want *big.Int
 }
 
-func (n *replayCommitNonces) ClientNonce(ctx context.Context, nonce sdktypes.BigInt) (synapse.ClientNonceState, error) {
+func (n *replayCommitNonces) FindAddedPiecesByNonce(ctx context.Context, payer common.Address, nonce sdktypes.BigInt, pieceCount int) (*warmstorage.AddedPieces, error) {
 	if nonce.Big().Cmp(n.want) != 0 {
 		n.t.Errorf("queried nonce %s, want %s", nonce, n.want)
 	}
-	return n.MockCommitNonces.ClientNonce(ctx, nonce)
+	return n.MockCommitNonces.FindAddedPiecesByNonce(ctx, payer, nonce, pieceCount)
 }
 
 type commitReplay struct {
@@ -211,7 +211,6 @@ type commitReplay struct {
 	chain                   *replayCommitNonces
 	task                    *model.Task
 	extra                   []byte
-	piece                   cid.Cid
 	savedPolls, replayPolls atomic.Int32
 }
 
@@ -229,7 +228,7 @@ func newCommitReplay(t *testing.T, age time.Duration) *commitReplay {
 	pipeline := seedCopyPipelineAt(t, runtime, model.StorageCopyStatusPieceReady, 1)
 	f := &commitReplay{
 		registrationFixture: registrationFixture{runtime: runtime, dataSet: pipeline.targetSet},
-		chain:               chain, extra: extra, piece: pipeline.pieceCID,
+		chain:               chain, extra: extra,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+commitStatusPrefix+savedCommitHash, func(w http.ResponseWriter, _ *http.Request) {
@@ -250,7 +249,7 @@ func newCommitReplay(t *testing.T, age time.Duration) *commitReplay {
 	repo := runtime.repos.Contents
 	if _, err := repo.SealCommitRequest(ctx, repository.SealCommitRequestInput{
 		RequestID: id, TaskID: taskID, Now: sentAt, ExtraDataHex: extraHex,
-		Members: []repository.SealMember{{CopyID: pipeline.target.ID, ContentID: pipeline.target.ContentID, PieceCID: f.piece.String()}},
+		Members: []repository.SealMember{{CopyID: pipeline.target.ID, ContentID: pipeline.target.ContentID, PieceCID: pipeline.pieceCID.String()}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -276,8 +275,8 @@ func newCommitReplay(t *testing.T, age time.Duration) *commitReplay {
 	return f
 }
 
-func (f *commitReplay) land(piece cid.Cid) {
-	f.chain.ConsumeRequest(f.extra, f.dataSet.DataSetID.SDK(), sdktypes.NewBigInt(50), []cid.Cid{piece})
+func (f *commitReplay) land() {
+	f.chain.ConsumeRequest(f.extra, f.dataSet.DataSetID.SDK(), 50, 1)
 }
 
 func (f *commitReplay) step(t *testing.T, status model.TaskStatus, batch storagecommit.RequestStatus, posts int32) *storagecommit.Request {
@@ -310,15 +309,15 @@ func (f *commitReplay) step(t *testing.T, status model.TaskStatus, batch storage
 func TestReplaySynapseV080Commit(t *testing.T) {
 	t.Run("confirmed by nonce", func(t *testing.T) {
 		f := newCommitReplay(t, 6*time.Minute)
-		f.land(f.piece)
+		f.land()
 		got := f.step(t, model.TaskStatusCompleted, storagecommit.RequestStatusConfirmed, 0)
 		if got.FirstPieceID == nil || got.FirstPieceID.String() != "50" || got.ConfirmedTxHash != nil {
 			t.Fatalf("unexpected nonce confirmation: %+v", got)
 		}
 	})
-	t.Run("conflicting piece", func(t *testing.T) {
+	t.Run("conflicting data set", func(t *testing.T) {
 		f := newCommitReplay(t, 6*time.Minute)
-		f.land(testPieceCID(t, "other"))
+		f.chain.ConsumeRequest(f.extra, sdktypes.NewBigInt(9999), 50, 1)
 		got := f.step(t, model.TaskStatusFailed, storagecommit.RequestStatusSubmitted, 0)
 		if got.AttentionCode == nil || *got.AttentionCode != string(storagecommit.AttentionSubmissionMismatch) ||
 			f.task.FailureReason == nil || *f.task.FailureReason != *got.AttentionCode {
@@ -381,7 +380,7 @@ func TestReplaySynapseV080Commit(t *testing.T) {
 	}
 	t.Run("landed before execute", func(t *testing.T) {
 		f := readyToResend(t)
-		f.land(f.piece)
+		f.land()
 		f.step(t, model.TaskStatusCompleted, storagecommit.RequestStatusConfirmed, 0)
 	})
 	t.Run("resend", func(t *testing.T) {
@@ -394,7 +393,7 @@ func TestReplaySynapseV080Commit(t *testing.T) {
 		if f.task.ResumeMode != model.TaskResumeModeRecover || !f.task.AvailableAt.Equal(sent.LastSentAt.Add(10*time.Minute)) {
 			t.Fatalf("lost resend deadline: %s", describeTask(f.task))
 		}
-		f.land(f.piece)
+		f.land()
 		got := f.step(t, model.TaskStatusCompleted, storagecommit.RequestStatusConfirmed, 1)
 		if got.ConfirmedTxHash == nil || *got.ConfirmedTxHash != replayHash {
 			t.Fatalf("expected confirmation of the new transaction: %+v", got)

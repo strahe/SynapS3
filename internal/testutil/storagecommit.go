@@ -10,13 +10,14 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
-	"github.com/ipfs/go-cid"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagecommit"
 	"github.com/strahe/synaps3/internal/synapse"
 	idtypes "github.com/strahe/synaps3/internal/types"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 	"github.com/uptrace/bun"
 )
 
@@ -151,95 +152,52 @@ func CommitExtraDataHex(nonce uint64) string {
 	return hex.EncodeToString(CommitExtraData(nonce))
 }
 
-// MockCommitNonces is chain nonce state a test sets directly.
+// MockCommitNonces records assignments for signed test batches.
 type MockCommitNonces struct {
 	mu     sync.Mutex
-	nonces map[string]synapse.ClientNonceState
-	pieces map[string]cid.Cid
-	// Err fails every read while set.
-	Err   error
-	reads int
+	nonces map[string]warmstorage.AddedPieces
+	Err    error
+	reads  int
 }
 
 var _ synapse.CommitNonceReader = (*MockCommitNonces)(nil)
 
-// Consume records that the request signed with nonce added pieceCID to the data
-// set as pieceID.
-func (m *MockCommitNonces) Consume(nonce uint64, dataSetID, pieceID sdktypes.BigInt, pieceCID cid.Cid) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.nonces == nil {
-		m.nonces = make(map[string]synapse.ClientNonceState)
-		m.pieces = make(map[string]cid.Cid)
-	}
-	next, err := sdktypes.BigIntFromBig(new(big.Int).Add(pieceID.Big(), big.NewInt(1)))
-	if err != nil {
-		panic(err)
-	}
-	m.nonces[new(big.Int).SetUint64(nonce).String()] = synapse.ClientNonceState{Consumed: true, DataSetID: dataSetID.Copy(), NextPieceID: next}
-	m.pieces[dataSetID.String()+"/"+pieceID.String()] = pieceCID
-}
-
-// ConsumeRequest records that the request signed into extraData added
-// pieceCIDs, in order, to the data set starting at firstPieceID.
-func (m *MockCommitNonces) ConsumeRequest(extraData []byte, dataSetID, firstPieceID sdktypes.BigInt, pieceCIDs []cid.Cid) {
+func (m *MockCommitNonces) ConsumeRequest(extraData []byte, dataSetID sdktypes.BigInt, firstPieceID uint64, pieceCount int) {
 	nonce, err := storagecommit.ExtraDataNonce(extraData)
 	if err != nil {
 		panic(err)
 	}
+	ids := make([]sdktypes.BigInt, pieceCount)
+	for i := range ids {
+		ids[i] = sdktypes.NewBigInt(firstPieceID + uint64(i))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.nonces == nil {
-		m.nonces = make(map[string]synapse.ClientNonceState)
-		m.pieces = make(map[string]cid.Cid)
+		m.nonces = make(map[string]warmstorage.AddedPieces)
 	}
-	first := firstPieceID.Big()
-	for i, pieceCID := range pieceCIDs {
-		id := new(big.Int).Add(first, big.NewInt(int64(i)))
-		m.pieces[dataSetID.String()+"/"+id.String()] = pieceCID
-	}
-	next, err := sdktypes.BigIntFromBig(new(big.Int).Add(first, big.NewInt(int64(len(pieceCIDs)))))
-	if err != nil {
-		panic(err)
-	}
-	m.nonces[nonce.String()] = synapse.ClientNonceState{Consumed: true, DataSetID: dataSetID.Copy(), NextPieceID: next}
+	m.nonces[nonce.String()] = warmstorage.AddedPieces{DataSetID: dataSetID, PieceIDs: ids}
 }
 
-// ConsumeExtraData is Consume for the nonce signed into extraData.
-func (m *MockCommitNonces) ConsumeExtraData(extraData []byte, dataSetID, pieceID sdktypes.BigInt, pieceCID cid.Cid) {
-	nonce, err := storagecommit.ExtraDataNonce(extraData)
-	if err != nil {
-		panic(err)
-	}
-	m.Consume(nonce.Big().Uint64(), dataSetID, pieceID, pieceCID)
-}
-
-// Reads counts the nonce reads made so far.
 func (m *MockCommitNonces) Reads() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.reads
 }
 
-func (m *MockCommitNonces) ClientNonce(_ context.Context, nonce sdktypes.BigInt) (synapse.ClientNonceState, error) {
+func (m *MockCommitNonces) FindAddedPiecesByNonce(ctx context.Context, payer common.Address, nonce sdktypes.BigInt, pieceCount int) (*warmstorage.AddedPieces, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads++
 	if m.Err != nil {
-		return synapse.ClientNonceState{}, m.Err
+		return nil, m.Err
 	}
-	return m.nonces[nonce.String()], nil
-}
-
-func (m *MockCommitNonces) PieceCIDAt(_ context.Context, dataSetID, pieceID sdktypes.BigInt) (cid.Cid, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.Err != nil {
-		return cid.Undef, m.Err
+	record, ok := m.nonces[nonce.String()]
+	if !ok || payer != DefaultContextIdentity.Payer {
+		return nil, warmstorage.ErrNotFound
 	}
-	pieceCID, ok := m.pieces[dataSetID.String()+"/"+pieceID.String()]
-	if !ok {
-		return cid.Undef, nil
+	if len(record.PieceIDs) != pieceCount {
+		return nil, fmt.Errorf("queried %d pieces for a batch of %d", pieceCount, len(record.PieceIDs))
 	}
-	return pieceCID, nil
+	return &record, nil
 }

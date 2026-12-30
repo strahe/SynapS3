@@ -19,7 +19,6 @@ import (
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/strahe/synapse-go/piece"
-	sdktypes "github.com/strahe/synapse-go/types"
 )
 
 func TestPullUsesSavedRetrievalURL(t *testing.T) {
@@ -236,7 +235,7 @@ func (target *retrievalTarget) confirm(t *testing.T, runtime handlerTestRuntime,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	target.nonces.ConsumeRequest(testutil.CommitExtraData(7), pipeline.targetSet.DataSetID.SDK(), sdktypes.NewBigInt(42), []cid.Cid{*parked})
+	target.nonces.ConsumeRequest(testutil.CommitExtraData(7), pipeline.targetSet.DataSetID.SDK(), 42, 1)
 	commit, err := runtime.repos.Tasks.GetByID(ctx, *saved.CommitTaskID)
 	if err != nil {
 		t.Fatal(err)

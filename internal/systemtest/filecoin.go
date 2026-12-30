@@ -36,6 +36,7 @@ import (
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 var errInvalidFilecoinSequence = errors.New("memory filecoin: invalid operation sequence")
@@ -97,17 +98,15 @@ type MemoryFilecoin struct {
 	commitPieceIDs         map[string][]sdktypes.BigInt
 	authorizations         map[string]memoryAuthorization
 	commitsByAuthorization map[string]storage.CommitSubmission
-	// clientNonces records, by add-pieces nonce, what FWSS would: the data set
-	// the pieces joined and the piece ID it assigns next.
-	clientNonces     map[string]synapse.ClientNonceState
-	pieces           map[string]*memoryPiece
-	storeSessions    map[string]*memoryStoreSession
-	nextStoreSession uint64
-	nextDataSet      map[string]uint64
-	nextPiece        uint64
-	nextRemoval      uint64
-	removalFees      uint64
-	removalReceipts  map[common.Hash]*ethtypes.Receipt
+	clientNonces           map[string]warmstorage.AddedPieces
+	pieces                 map[string]*memoryPiece
+	storeSessions          map[string]*memoryStoreSession
+	nextStoreSession       uint64
+	nextDataSet            map[string]uint64
+	nextPiece              uint64
+	nextRemoval            uint64
+	removalFees            uint64
+	removalReceipts        map[common.Hash]*ethtypes.Receipt
 	// terminated records the epoch at which each data set's service ends, and
 	// epoch is the observed chain head. Tests advance the head to prove that
 	// retirement waits for the chain rather than for the call returning.
@@ -141,7 +140,7 @@ func NewMemoryFilecoin() *MemoryFilecoin {
 		commitPieceIDs:         make(map[string][]sdktypes.BigInt),
 		authorizations:         make(map[string]memoryAuthorization),
 		commitsByAuthorization: make(map[string]storage.CommitSubmission),
-		clientNonces:           make(map[string]synapse.ClientNonceState),
+		clientNonces:           make(map[string]warmstorage.AddedPieces),
 		pieces:                 make(map[string]*memoryPiece),
 		storeSessions:          make(map[string]*memoryStoreSession),
 		nextStoreSession:       1,
@@ -761,7 +760,7 @@ func (c *memoryDataSetTarget) SubmitPull(ctx context.Context, request storage.Pu
 	if err == nil {
 		nonce, parseErr := storagecommit.ExtraDataNonce(request.ExtraData)
 		err = parseErr
-		if err == nil && c.filecoin.clientNonces[nonce.String()].Consumed {
+		if _, consumed := c.filecoin.clientNonces[nonce.String()]; err == nil && consumed {
 			err = fmt.Errorf("%w: pull authorization nonce was consumed", errInvalidFilecoinSequence)
 		}
 	}
@@ -815,7 +814,7 @@ func (c *memoryDataSetTarget) SubmitCommit(ctx context.Context, request storage.
 		}
 		return &previous, nil
 	}
-	if c.filecoin.clientNonces[nonce.String()].Consumed {
+	if _, consumed := c.filecoin.clientNonces[nonce.String()]; consumed {
 		c.filecoin.mu.Unlock()
 		return nil, fmt.Errorf("%w: authorization nonce was consumed", errInvalidFilecoinSequence)
 	}
@@ -844,16 +843,7 @@ func (c *memoryDataSetTarget) SubmitCommit(ctx context.Context, request storage.
 		pieceIDs = append(pieceIDs, pieceID.Copy())
 		piece.committedDataSets[dataSetID.String()] = struct{}{}
 	}
-	if _, consumed := c.filecoin.clientNonces[nonce.String()]; !consumed {
-		next, err := sdktypes.BigIntFromBig(new(big.Int).Add(pieceIDs[len(pieceIDs)-1].Big(), big.NewInt(1)))
-		if err != nil {
-			c.filecoin.mu.Unlock()
-			return nil, err
-		}
-		c.filecoin.clientNonces[nonce.String()] = synapse.ClientNonceState{
-			Consumed: true, DataSetID: dataSetID.Copy(), NextPieceID: next,
-		}
-	}
+	c.filecoin.clientNonces[nonce.String()] = warmstorage.AddedPieces{DataSetID: dataSetID.Copy(), PieceIDs: pieceIDs}
 	txID := fmt.Sprintf("commit-%s-%s", dataSetID.String(), pieceIDs[0].String())
 	submission := storage.CommitSubmission{
 		Kind: storage.CommitKindAddPieces, TransactionID: txID,
@@ -917,31 +907,21 @@ func (c *memoryDataSetTarget) CheckWritable(ctx context.Context) error {
 	return nil
 }
 
-// ClientNonce reports the add-pieces nonces SubmitCommit consumed.
-func (m *MemoryFilecoin) ClientNonce(ctx context.Context, nonce sdktypes.BigInt) (synapse.ClientNonceState, error) {
+func (m *MemoryFilecoin) FindAddedPiecesByNonce(ctx context.Context, payer common.Address, nonce sdktypes.BigInt, pieceCount int) (*warmstorage.AddedPieces, error) {
 	if err := ctx.Err(); err != nil {
-		return synapse.ClientNonceState{}, err
+		return nil, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	state := m.clientNonces[nonce.String()]
-	return synapse.ClientNonceState{
-		Consumed: state.Consumed, DataSetID: state.DataSetID.Copy(), NextPieceID: state.NextPieceID.Copy(),
-	}, nil
-}
-
-// PieceCIDAt returns the piece a data set holds at a piece ID.
-func (m *MemoryFilecoin) PieceCIDAt(ctx context.Context, dataSetID, pieceID sdktypes.BigInt) (cid.Cid, error) {
-	if err := ctx.Err(); err != nil {
-		return cid.Undef, err
+	record, ok := m.clientNonces[nonce.String()]
+	if !ok || payer != m.ContextIdentity().Payer {
+		return nil, warmstorage.ErrNotFound
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	dataSet := m.dataSets[dataSetID.String()]
-	if dataSet == nil {
-		return cid.Undef, nil
+	if len(record.PieceIDs) != pieceCount {
+		return nil, fmt.Errorf("%w: queried %d pieces for a batch of %d", errInvalidFilecoinSequence, pieceCount, len(record.PieceIDs))
 	}
-	return dataSet.pieces[pieceID.String()], nil
+	record.PieceIDs = slices.Clone(record.PieceIDs)
+	return &record, nil
 }
 
 func pieceCIDs(pieces []storage.PieceInput) []cid.Cid {

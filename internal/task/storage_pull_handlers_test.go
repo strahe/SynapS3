@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ipfs/go-cid"
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -28,6 +29,7 @@ import (
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 func pullStatusResult(request storage.PullRequest, status storage.PullStatus) *storage.PullResult {
@@ -561,13 +563,14 @@ func TestPullCopiesJoinOneBatchWithIndependentAuthorizations(t *testing.T) {
 	if len(sends) != 1 || len(sends[0]) != 2 {
 		t.Fatalf("submissions = %v, want one two-piece batch", sends)
 	}
+	payer := provider.target.ContextIdentity().Payer
 	for _, extra := range pulls {
 		nonce, err := storagecommit.ExtraDataNonce(extra)
 		if err != nil {
 			t.Fatal(err)
 		}
-		state, err := nonces.ClientNonce(t.Context(), nonce)
-		if err != nil || state.Consumed {
+		state, err := nonces.FindAddedPiecesByNonce(t.Context(), payer, nonce, 1)
+		if !errors.Is(err, warmstorage.ErrNotFound) {
 			t.Fatalf("Pull nonce = %#v, %v, want unconsumed", state, err)
 		}
 	}
@@ -575,8 +578,8 @@ func TestPullCopiesJoinOneBatchWithIndependentAuthorizations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := nonces.ClientNonce(t.Context(), nonce)
-	if err != nil || !state.Consumed {
+	state, err := nonces.FindAddedPiecesByNonce(t.Context(), payer, nonce, len(sends[0]))
+	if err != nil || state == nil || !state.DataSetID.Equal(provider.dataSet) {
 		t.Fatalf("Commit nonce = %#v, %v, want consumed", state, err)
 	}
 }
@@ -935,12 +938,12 @@ type gatedCommitNonces struct {
 	gate <-chan struct{}
 }
 
-func (n gatedCommitNonces) ClientNonce(ctx context.Context, nonce sdktypes.BigInt) (synapse.ClientNonceState, error) {
+func (n gatedCommitNonces) FindAddedPiecesByNonce(ctx context.Context, payer common.Address, nonce sdktypes.BigInt, pieceCount int) (*warmstorage.AddedPieces, error) {
 	select {
 	case <-ctx.Done():
-		return synapse.ClientNonceState{}, ctx.Err()
+		return nil, ctx.Err()
 	case <-n.gate:
-		return n.MockCommitNonces.ClientNonce(ctx, nonce)
+		return n.MockCommitNonces.FindAddedPiecesByNonce(ctx, payer, nonce, pieceCount)
 	}
 }
 

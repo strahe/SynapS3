@@ -73,6 +73,30 @@ func TestCommitSubmissionTimeoutIsNotARefusal(t *testing.T) {
 	}
 }
 
+func TestClassifyCommitRejection(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want CommitRejection
+	}{
+		{name: "piece dropped", err: &pdp.HTTPError{StatusCode: http.StatusBadRequest}, want: CommitRejectedByProvider},
+		{name: "rate limited", err: &ProviderUnavailableError{Cause: &pdp.HTTPError{StatusCode: http.StatusTooManyRequests}}, want: CommitRejectedByProvider},
+		{name: "data set unknown", err: &pdp.HTTPError{StatusCode: http.StatusNotFound}, want: CommitRejectedDataSetUnavailable},
+		{name: "data set terminated", err: &pdp.HTTPError{StatusCode: http.StatusConflict}, want: CommitRejectedDataSetUnavailable},
+		{name: "server error", err: &pdp.HTTPError{StatusCode: http.StatusInternalServerError}, want: CommitNotRejected},
+		{name: "timeout", err: context.DeadlineExceeded, want: CommitNotRejected},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ClassifyCommitRejection(tt.err); got != tt.want {
+				t.Fatalf("ClassifyCommitRejection(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPullMissingPieceIsNotAConfirmedFailure(t *testing.T) {
 	t.Parallel()
 	info, err := piece.CalculateFromBytes(make([]byte, 127))

@@ -643,3 +643,43 @@ func (f *recordingPaymentsFunder) FundSync(context.Context, *big.Int, ...payment
 	f.calls++
 	return nil, errors.New("unexpected funding")
 }
+
+type dataSetWriteStub struct {
+	info        *warmstorage.DataSetInfo
+	readErr     error
+	validateErr error
+}
+
+func (s dataSetWriteStub) GetDataSet(context.Context, sdktypes.BigInt) (*warmstorage.DataSetInfo, error) {
+	return s.info, s.readErr
+}
+
+func (s dataSetWriteStub) ValidateDataSet(context.Context, sdktypes.BigInt) error {
+	return s.validateErr
+}
+
+// The write check refuses a data set that has ended the way SubmitCommit
+// would, and reports any other failure as an error to retry.
+func TestCheckDataSetWritable(t *testing.T) {
+	rpcErr := errors.New("chain RPC unavailable")
+	for _, tt := range []struct {
+		name    string
+		reader  dataSetWriteStub
+		refused bool
+		wantErr error
+	}{
+		{name: "writable", reader: dataSetWriteStub{info: &warmstorage.DataSetInfo{}}},
+		{name: "payment ended", reader: dataSetWriteStub{info: &warmstorage.DataSetInfo{PDPEndEpoch: 42}}, refused: true},
+		{name: "service gone", reader: dataSetWriteStub{readErr: warmstorage.ErrNotFound}, refused: true},
+		{name: "chain unreadable", reader: dataSetWriteStub{readErr: rpcErr}, wantErr: rpcErr},
+		{name: "validation failed", reader: dataSetWriteStub{info: &warmstorage.DataSetInfo{}, validateErr: rpcErr}, wantErr: rpcErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkDataSetWritable(t.Context(), tt.reader, sdktypes.NewBigInt(1001))
+			refused := IsDataSetWriteBlocked(err) || IsDataSetServiceEnded(err) || errors.Is(err, storage.ErrDataSetUnavailable)
+			if refused != tt.refused || (tt.wantErr != nil && !errors.Is(err, tt.wantErr)) || (!tt.refused && tt.wantErr == nil && err != nil) {
+				t.Fatalf("checkDataSetWritable = %v, want refused=%v err=%v", err, tt.refused, tt.wantErr)
+			}
+		})
+	}
+}

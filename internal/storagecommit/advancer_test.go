@@ -3,9 +3,11 @@ package storagecommit_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
 	"github.com/strahe/synaps3/internal/storagecommit"
@@ -14,6 +16,7 @@ import (
 	"github.com/strahe/synapse-go/pdp"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
+	"github.com/strahe/synapse-go/warmstorage"
 )
 
 const testNonce = 7
@@ -60,8 +63,8 @@ func (c *commitCase) advancer() *storagecommit.Advancer {
 }
 
 // land records the request's nonce as having added pieces at firstPieceID.
-func (c *commitCase) land(firstPieceID uint64, pieces []cid.Cid) {
-	c.nonces.ConsumeRequest(testutil.CommitExtraData(testNonce), sdktypes.NewBigInt(801), sdktypes.NewBigInt(firstPieceID), pieces)
+func (c *commitCase) land(firstPieceID uint64) {
+	c.nonces.ConsumeRequest(testutil.CommitExtraData(testNonce), sdktypes.NewBigInt(801), firstPieceID, len(c.pieces))
 }
 
 func (c *commitCase) receipt(state storage.CommitState, pieceIDs ...uint64) {
@@ -90,26 +93,55 @@ func testPieceCID(t *testing.T, seed byte) cid.Cid {
 	return cid.NewCidV1(cid.Raw, digest)
 }
 
-func TestProveRequiresEveryPositionToHoldItsPiece(t *testing.T) {
+func TestProveReadsOneAssignmentForTheWholeBatch(t *testing.T) {
+	for _, count := range []int{1, 32, 200} {
+		t.Run(fmt.Sprintf("%d pieces", count), func(t *testing.T) {
+			c := newCommitCase(t, count)
+			c.land(40)
+			proof, err := c.advancer().Prove(t.Context(), c.commit())
+			if err != nil || proof.Outcome != storagecommit.ProofLanded || proof.FirstPieceID.String() != "40" || c.nonces.Reads() != 1 {
+				t.Fatalf("proof = %#v, err = %v, nonce reads = %d", proof, err, c.nonces.Reads())
+			}
+		})
+	}
+}
+
+func TestProveRejectsInvalidBatchBeforeLookup(t *testing.T) {
 	c := newCommitCase(t, 2)
-	ctx := t.Context()
-	proof, err := c.advancer().Prove(ctx, c.commit())
-	if err != nil || proof.Outcome != storagecommit.ProofUnused {
-		t.Fatalf("unused nonce = %#v, %v", proof, err)
+	batch := c.commit()
+	batch.Pieces = batch.Pieces[:1]
+	if _, err := c.advancer().Prove(t.Context(), batch); err == nil {
+		t.Fatal("accepted a partial signed batch")
 	}
-	c.land(40, c.pieces)
-	proof, err = c.advancer().Prove(ctx, c.commit())
-	if err != nil || proof.Outcome != storagecommit.ProofLanded || proof.FirstPieceID.String() != "40" {
-		t.Fatalf("landed request = %#v, %v", proof, err)
+	c.request.ExtraDataHex = new("abcd")
+	if got, err := c.advancer().Prove(t.Context(), c.commit()); err != nil || got.Outcome != storagecommit.ProofConflict {
+		t.Fatalf("malformed authorization = %#v, %v", got, err)
 	}
-	// The count and the IDs agree, but one position holds another piece.
-	c.land(40, []cid.Cid{c.pieces[0], testPieceCID(t, 9)})
-	if proof, err := c.advancer().Prove(ctx, c.commit()); err != nil || proof.Outcome != storagecommit.ProofConflict {
-		t.Fatalf("wrong piece at one position = %#v, %v, want conflict", proof, err)
+	if c.nonces.Reads() != 0 {
+		t.Fatal("queried a nonce for an invalid batch")
 	}
-	c.nonces.Err = errors.New("rpc unavailable")
-	if _, err := c.advancer().Prove(ctx, c.commit()); err == nil {
-		t.Fatal("an unreadable chain proved something")
+}
+
+type nonceResponse struct {
+	added *warmstorage.AddedPieces
+}
+
+func (r nonceResponse) FindAddedPiecesByNonce(context.Context, common.Address, sdktypes.BigInt, int) (*warmstorage.AddedPieces, error) {
+	return r.added, nil
+}
+
+func TestProveTreatsIncompleteAssignmentsAsReadErrors(t *testing.T) {
+	c := newCommitCase(t, 2)
+	for _, added := range []*warmstorage.AddedPieces{
+		nil,
+		{DataSetID: sdktypes.NewBigInt(801), PieceIDs: []sdktypes.BigInt{sdktypes.NewBigInt(40)}},
+		{DataSetID: sdktypes.NewBigInt(801), PieceIDs: []sdktypes.BigInt{sdktypes.NewBigInt(40), sdktypes.NewBigInt(42)}},
+	} {
+		a := c.advancer()
+		a.Nonces = nonceResponse{added: added}
+		if got := a.Prepare(t.Context(), c.commit()); got.Outcome != storagecommit.PrepareRetry || got.Cause == nil {
+			t.Errorf("assignment %+v: got %+v, want a retry", added, got)
+		}
 	}
 }
 
@@ -128,7 +160,7 @@ func TestObserveConfirmsOnlyWhatTheChainProves(t *testing.T) {
 		t.Fatalf("unverified receipt = %#v, %v, want pending with evidence", observation, err)
 	}
 	c.nonces.Err = nil
-	c.land(40, c.pieces)
+	c.land(40)
 	observation, err = c.advancer().Observe(ctx, c.commit())
 	if err != nil || observation.Kind != storagecommit.ObserveConfirmed ||
 		observation.Confirmation.FirstPieceID.String() != "40" || observation.Confirmation.ConfirmedTxHash != "0xconfirmed" {
@@ -147,10 +179,10 @@ func TestObserveConfirmsOnlyWhatTheChainProves(t *testing.T) {
 
 	c = newCommitCase(t, 2)
 	c.receipt(storage.CommitStateConfirmed, 40, 41)
-	c.land(40, []cid.Cid{c.pieces[1], c.pieces[0]})
+	c.nonces.Err = fmt.Errorf("reading assignment: %w", warmstorage.ErrDataSetCorrelationConflict)
 	if observation, err := c.advancer().Observe(ctx, c.commit()); err != nil ||
 		observation.Kind != storagecommit.ObserveStop || observation.Attention != storagecommit.AttentionSubmissionMismatch {
-		t.Fatalf("receipt for other pieces = %#v, %v, want a stop", observation, err)
+		t.Fatalf("conflicting assignment = %#v, %v, want a stop", observation, err)
 	}
 
 	// Piece IDs that are not consecutive describe no single add-pieces call.
@@ -167,7 +199,7 @@ func TestObserveIgnoresConfirmedHashForDifferentPieceIDs(t *testing.T) {
 	for _, ids := range [][]uint64{{40}, {40, 41}} {
 		c := newCommitCase(t, len(ids))
 		c.receipt(storage.CommitStateConfirmed, ids...)
-		c.land(50, c.pieces)
+		c.land(50)
 
 		got, err := c.advancer().Observe(t.Context(), c.commit())
 		if err != nil || got.Kind != storagecommit.ObserveConfirmed || got.Confirmation == nil ||
@@ -240,7 +272,7 @@ func TestObserveResendsOnceAnUnreadableProviderNeedsAttention(t *testing.T) {
 		t.Fatalf("unreadable chain = %#v, %v, want no resend", observation, err)
 	}
 	c.nonces.Err = nil
-	c.land(40, c.pieces)
+	c.land(40)
 	if observation, err := c.advancer().Observe(ctx, c.commit()); err != nil || observation.Kind != storagecommit.ObserveConfirmed || observation.Diagnostic != nil {
 		t.Fatalf("landed request = %#v, %v, want confirmed", observation, err)
 	}
@@ -261,7 +293,7 @@ func TestPrepareReadsTheChainBeforeSending(t *testing.T) {
 	if prepared := c.advancer().Prepare(ctx, c.commit()); prepared.Outcome != storagecommit.PrepareAbandon {
 		t.Fatalf("ended data set = %#v, want abandon", prepared)
 	}
-	c.land(40, c.pieces)
+	c.land(40)
 	if prepared := c.advancer().Prepare(ctx, c.commit()); prepared.Outcome != storagecommit.PrepareConfirmed {
 		t.Fatalf("already landed request = %#v, want confirmed", prepared)
 	}
