@@ -18,10 +18,9 @@ func (r *BunStorageReplacementRepo) HasUnsignedSourceWrites(ctx context.Context,
 }
 
 // HandOverSourceWritesBatch moves unsigned writes still bound to an activated
-// remote source to its target. A sealed registration member or a copy with an
-// unresolved pull attempt carries a signed authorization and stays until its
-// outcome is known. The caller fences this transaction with the live engine
-// claim.
+// remote source to its target. Sealed registration members and copies with
+// locally unresolved Pull attempts stay on the source. The caller fences
+// this transaction with the live engine claim.
 func (r *BunStorageReplacementRepo) HandOverSourceWritesBatch(ctx context.Context, replacementID, generation, taskID int64, limit int) ([]model.StorageCopy, bool, error) {
 	if limit <= 0 || limit > 128 {
 		return nil, false, ErrInvalidInput

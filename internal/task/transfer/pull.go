@@ -3,7 +3,6 @@ package transfer
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -183,8 +182,7 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 		}
 		return h.copyContextFailure(execution, input, copyRow, err, true)
 	}
-	freshAttempt := attempt == nil
-	if freshAttempt {
+	if attempt == nil {
 		if !copyRow.CommitSealed() {
 			backlogged, err := commitBacklogFull(ctx, h.CopyCoordinator.deps.Repositories, h.deps.CommitMaxBacklog, copyRow)
 			if err != nil {
@@ -230,7 +228,9 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 		}
 		checkpoint = pullCheckpoint{AttemptID: attemptID, ExecutionIdentity: identity}
 	}
-	if attempt.ProviderCompletedAt != nil {
+	reportedComplete := attempt.ProviderCompletedAt != nil
+	observePiece := reportedComplete || (!mayPull && !checkpoint.Accepted)
+	if observePiece || checkpoint.NextRequestAt.After(time.Now()) {
 		checkCtx, cancel := context.WithTimeout(ctx, pullSubmitTimeout)
 		err := target.CheckWritable(checkCtx)
 		cancel()
@@ -243,67 +243,34 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 			}
 			return retryTask(err, "pull_writability_check_failed")
 		}
-		return h.observePullPiece(ctx, execution, input, copyRow, target, attempt, pieceCID, true)
-	}
-	if !mayPull && !checkpoint.Accepted {
-		return h.observePullPiece(ctx, execution, input, copyRow, target, attempt, pieceCID, false)
-	}
-	if checkpoint.NextRequestAt.After(time.Now()) {
+		if observePiece {
+			return h.observePullPiece(ctx, execution, input, copyRow, target, attempt, pieceCID, reportedComplete)
+		}
 		return taskengine.WaitUntil(model.TaskResumeModeRecover, checkpoint.NextRequestAt, storagepull.WaitQueueFull, "Waiting for the provider to accept storage transfers", nil)
 	}
-	submit := func(ctx context.Context) (*storage.PullResult, error) {
+	var submitted *storage.PullResult
+	submit := func(ctx context.Context) error {
 		submitCtx, cancel := context.WithTimeout(ctx, pullSubmitTimeout)
 		defer cancel()
-		return target.SubmitPull(submitCtx, storage.PullRequest{
+		var sendErr error
+		submitted, sendErr = target.SubmitPull(submitCtx, storage.PullRequest{
 			Pieces: []cid.Cid{pieceCID}, ExtraData: extra,
 			From: func(cid.Cid) string { return attempt.SourceRetrievalURL },
 		})
+		return sendErr
 	}
-	var submitted *storage.PullResult
-	var blocked error
-	replayer, _ := target.(pullReplayer)
 	key := "pull:" + attempt.AttemptID
 	if checkpoint.Accepted {
-		submitted, err = submit(ctx)
-		if synapse.IsDataSetWriteBlocked(err) {
-			if replayer == nil {
-				return taskengine.Fail(err, storagepull.FailurePaymentTerminated, nil)
-			}
-			if !mayPull {
-				return preparePullReplay(execution, key)
-			}
-			blocked = err
-		}
-	}
-	if !checkpoint.Accepted || blocked != nil {
-		// Consume the manual retry with the admission, even if the response is lost.
-		manual := checkpoint.ReplayOnBlock
-		checkpoint.ReplayOnBlock = false
-		var status storage.PullStatus
-		attempted, sendErr := execution.WithCheckpointedEffect(ctx, key, checkpoint,
+		err = submit(ctx)
+	} else {
+		var attempted bool
+		attempted, err = execution.WithCheckpointedEffect(ctx, key, checkpoint,
 			func(ctx context.Context, repos *repository.Repositories) error {
 				return repos.Contents.ReservePullRequest(ctx, pullReservation(input, execution.ID(), attempt))
-			}, func(ctx context.Context) error {
-				if !checkpoint.Accepted {
-					submitted, err = submit(ctx)
-					if !manual || replayer == nil || !synapse.IsDataSetWriteBlocked(err) {
-						return err
-					}
-					// The SDK stopped before POST, so this is still the same admission.
-					blocked = err
-				}
-				ctx, cancel := context.WithTimeout(ctx, pullSubmitTimeout)
-				defer cancel()
-				status, err = replayer.ReplayPull(ctx, pieceCID, attempt.SourceRetrievalURL, extra)
-				return err
-			})
+			}, submit)
 		if !attempted {
-			return retryTask(sendErr, "pull_checkpoint_failed")
+			return retryTask(err, "pull_checkpoint_failed")
 		}
-		if blocked != nil {
-			return h.finishPullReplay(ctx, execution, input, copyRow, checkpoint, blocked, status, sendErr)
-		}
-		err = sendErr
 	}
 	if errors.Is(err, pdp.ErrPullQueueFull) {
 		checkpoint.NextRequestAt = pullRetryAt(err)
@@ -324,10 +291,7 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 		return taskengine.WaitForObservation(model.TaskResumeModeRecover, storagepull.WaitQueueFull, "Waiting for the provider to accept storage transfers", nil)
 	}
 	if synapse.IsDataSetWriteBlocked(err) {
-		if freshAttempt {
-			return h.failPullTask(execution, input, copyRow, attempt.AttemptID, err, storagepull.FailurePaymentTerminated)
-		}
-		return taskengine.Fail(err, storagepull.FailurePaymentTerminated, nil)
+		return h.failPullTask(execution, input, copyRow, attempt.AttemptID, err, storagepull.FailurePaymentTerminated)
 	}
 	if err != nil {
 		if synapse.ClassifyPullError(err) == synapse.PullErrorTerminal {
@@ -364,66 +328,11 @@ func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Executio
 	}
 }
 
-type pullReplayer interface {
-	ReplayPull(context.Context, cid.Cid, string, []byte) (storage.PullStatus, error)
-}
-
 func pullRetryAt(err error) time.Time {
 	if httpErr, ok := errors.AsType[*pdp.HTTPError](err); ok && httpErr.RetryAfter > 0 {
 		return time.Now().UTC().Add(httpErr.RetryAfter)
 	}
 	return time.Time{}
-}
-
-func preparePullReplay(execution taskengine.Execution, key string) taskengine.Result {
-	// Retire the acknowledged admission before fencing the status POST.
-	return taskengine.Wait(model.TaskResumeModeExecute, "provider_confirmation", "Checking storage transfer",
-		func(ctx context.Context, repos *repository.Repositories) error {
-			if _, err := repos.Tasks.ObserveOperation(ctx, execution.ID(), execution.ClaimGeneration(), key); err != nil {
-				return err
-			}
-			return repos.Tasks.ResolveOperation(ctx, execution.ID(), execution.ClaimGeneration(), key)
-		})
-}
-
-func (h *PullHandler) finishPullReplay(
-	ctx context.Context,
-	execution taskengine.Execution,
-	input storagepipeline.CopyGenerationInput,
-	copyRow *model.StorageCopy,
-	checkpoint pullCheckpoint,
-	blocked error,
-	status storage.PullStatus,
-	err error,
-) taskengine.Result {
-	if err != nil {
-		var saveDelay taskengine.Settlement
-		if deadline := pullRetryAt(err); !deadline.IsZero() {
-			checkpoint.NextRequestAt = deadline
-			saveDelay = func(ctx context.Context, repos *repository.Repositories) error {
-				raw, err := json.Marshal(checkpoint)
-				if err != nil {
-					return err
-				}
-				return repos.Tasks.WriteCheckpoint(ctx, execution.ID(), execution.ClaimGeneration(), raw)
-			}
-		}
-		return taskengine.Fail(errors.Join(blocked, err), storagepull.FailurePaymentTerminated, saveDelay)
-	}
-	switch status {
-	case storage.PullStatusPending, storage.PullStatusInProgress, storage.PullStatusRetrying:
-		if !checkpoint.Accepted {
-			checkpoint.Accepted = true
-			if err := execution.RecordEffectEvidence(ctx, checkpoint, nil); err != nil {
-				return retryTask(err, "pull_acceptance_record_failed")
-			}
-		}
-		return taskengine.WaitForObservation(model.TaskResumeModeRecover, "provider_confirmation", "Checking storage transfer", nil)
-	case storage.PullStatusFailed, storage.PullStatusComplete:
-		return h.failPullTask(execution, input, copyRow, checkpoint.AttemptID, blocked, storagepull.FailurePaymentTerminated)
-	default:
-		return taskengine.Fail(blocked, storagepull.FailurePaymentTerminated, nil)
-	}
 }
 
 func (h *PullHandler) observePullPiece(

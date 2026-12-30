@@ -36,7 +36,7 @@ func (h *CopyCoordinator) inspectCopyRetry(ctx context.Context, repos *repositor
 	if row == nil || row.WorkGeneration != input.Generation {
 		return repository.ErrConflict
 	}
-	_, session, err := copyRetryCheckpoint(ctx, repos, source, row, false)
+	_, session, err := copyRetryCheckpoint(ctx, repos, source, row)
 	if err != nil {
 		return err
 	}
@@ -81,12 +81,12 @@ func (h *CopyCoordinator) inspectCopyRetry(ctx context.Context, repos *repositor
 }
 
 // copyRetryCheckpoint returns ErrConflict for unusable evidence and preserves repository failures.
-func copyRetryCheckpoint(ctx context.Context, repos *repository.Repositories, source *model.Task, row *model.StorageCopy, manual bool) (json.RawMessage, bool, error) {
+func copyRetryCheckpoint(ctx context.Context, repos *repository.Repositories, source *model.Task, row *model.StorageCopy) (json.RawMessage, bool, error) {
 	if len(source.Checkpoint) == 0 {
 		return source.Checkpoint, false, nil
 	}
 	if source.Type == model.TaskTypeStoragePull {
-		checkpoint, err := pullRetryCheckpoint(ctx, repos, source, row, manual)
+		checkpoint, err := pullRetryCheckpoint(ctx, repos, source, row)
 		return checkpoint, false, err
 	}
 	if source.Type != model.TaskTypeStorageStore {
@@ -114,7 +114,7 @@ func copyRetryCheckpoint(ctx context.Context, repos *repository.Repositories, so
 	return encoded, checkpoint.SessionID != "", nil
 }
 
-func pullRetryCheckpoint(ctx context.Context, repos *repository.Repositories, source *model.Task, row *model.StorageCopy, manual bool) (json.RawMessage, error) {
+func pullRetryCheckpoint(ctx context.Context, repos *repository.Repositories, source *model.Task, row *model.StorageCopy) (json.RawMessage, error) {
 	if row.ActiveTaskID == nil || *row.ActiveTaskID != source.ID {
 		return source.Checkpoint, nil
 	}
@@ -133,11 +133,6 @@ func pullRetryCheckpoint(ctx context.Context, repos *repository.Repositories, so
 		return nil, err
 	}
 	if attempt.Status == storagepull.AttemptStatusAttempted {
-		replay := manual && !checkpoint.Accepted && source.FailureReason != nil && *source.FailureReason == storagepull.FailurePaymentTerminated
-		if checkpoint.ReplayOnBlock != replay {
-			checkpoint.ReplayOnBlock = replay
-			return json.Marshal(checkpoint)
-		}
 		return source.Checkpoint, nil
 	}
 	if attempt.Status != storagepull.AttemptStatusAbandoned || attempt.ResolvedAt == nil ||
@@ -166,7 +161,7 @@ func loadCopyRetryCheckpoint(ctx context.Context, repos *repository.Repositories
 	if row == nil {
 		return nil, repository.ErrNotFound
 	}
-	checkpoint, _, err := copyRetryCheckpoint(ctx, repos, source, row, false)
+	checkpoint, _, err := copyRetryCheckpoint(ctx, repos, source, row)
 	return checkpoint, err
 }
 
@@ -182,7 +177,7 @@ func (h *CopyCoordinator) prepareCopyRetry(ctx context.Context, repos *repositor
 	if row == nil {
 		return taskengine.RetryPreparation{}, repository.ErrNotFound
 	}
-	checkpoint, _, err := copyRetryCheckpoint(ctx, repos, source, row, true)
+	checkpoint, _, err := copyRetryCheckpoint(ctx, repos, source, row)
 	if err != nil {
 		return taskengine.RetryPreparation{}, err
 	}
@@ -228,7 +223,7 @@ func (h *CopyCoordinator) prepareCopyRecovery(ctx context.Context, repos *reposi
 		return taskengine.RetryPreparation{}, repository.ErrConflict
 	}
 	input := storagepipeline.CopyGenerationInput{CopyID: row.ID, Generation: previous.Generation + 1}
-	checkpoint, session, err := copyRetryCheckpoint(ctx, repos, source, row, false)
+	checkpoint, session, err := copyRetryCheckpoint(ctx, repos, source, row)
 	if err != nil {
 		return taskengine.RetryPreparation{}, err
 	}
