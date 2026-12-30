@@ -1265,7 +1265,6 @@ func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 					return target, nil
 				}
 				blocked := &storage.DataSetPDPPaymentTerminatedError{DataSetID: *target.DataSetIDValue, PDPEndEpoch: 123}
-				target.CheckWritableFunc = func(context.Context) error { return blocked }
 				target.SubmitCommitFunc = func(context.Context, storage.CommitRequest) (*storage.CommitSubmission, error) {
 					t.Error("submitted a batch with a blocked transfer")
 					return nil, blocked
@@ -1281,6 +1280,7 @@ func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 					pull = runOneStorageTask(t, runtime, pull, model.TaskStatusPending)
 					wakeTask(t, runtime, pull.ID)
 				}
+				target.CheckWritableFunc = func(context.Context) error { return blocked }
 				target.SubmitPullFunc = func(context.Context, storage.PullRequest) (*storage.PullResult, error) {
 					if outcome == "completed pull" {
 						t.Error("resubmitted completed pull after payment termination")
@@ -1292,8 +1292,13 @@ func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 					t.Fatalf("pull failure = %s", describeTask(failed))
 				}
 				stalled := loadCopy(t, runtime, member.ID)
-				if !stalled.CommitPinned() || (stalled.ActiveTaskID != nil) != (outcome == "confirmed") {
+				if stalled.ActiveTaskID != nil || !stalled.CommitPinned() || stalled.CommitRequestID == nil ||
+					*stalled.CommitRequestID != original.RequestID || *stalled.CommitPosition != *member.CommitPosition {
 					t.Fatalf("unexpected transfer ownership: %#v", stalled)
+				}
+				attempt, err := runtime.repos.Contents.GetLastAbandonedPullAttempt(ctx, member.ContentID, member.StorageDataSetID)
+				if err != nil || attempt == nil {
+					t.Fatalf("missing abandoned pull: %v", err)
 				}
 				commit, err := runtime.repos.Tasks.GetByID(ctx, *original.TaskID)
 				if err != nil {
@@ -1352,6 +1357,12 @@ func TestSignedCommitAfterPullPaymentTermination(t *testing.T) {
 				current, err := runtime.repos.Contents.GetCommitRequest(ctx, original.RequestID)
 				if err != nil || current.Status != wantPhase || current.Sends != original.Sends || *current.ExtraDataHex != *original.ExtraDataHex {
 					t.Fatalf("batch after payment termination = %#v, %v", current, err)
+				}
+				if outcome == "confirmed" {
+					confirmed := loadCopy(t, runtime, member.ID)
+					if confirmed.Status != model.StorageCopyStatusCommitted || confirmed.PieceID == nil || confirmed.PieceID.String() != "42" || confirmed.ActiveTaskID != nil {
+						t.Fatalf("late confirmation did not settle the released member: %#v", confirmed)
+					}
 				}
 				if next, err := runtime.repos.Tasks.GetDirectSuccessor(ctx, pull.ID); err != nil || next != nil {
 					t.Fatalf("automatic pull recovery = %#v, %v", next, err)

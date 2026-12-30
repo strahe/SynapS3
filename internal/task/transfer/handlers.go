@@ -170,7 +170,6 @@ type pullCheckpoint struct {
 	storagepipeline.ExecutionIdentity
 	AttemptID     string    `json:"attempt_id"`
 	Accepted      bool      `json:"accepted,omitempty"`
-	ReplayOnBlock bool      `json:"replay_on_block,omitempty"`
 	NextRequestAt time.Time `json:"next_request_at,omitzero"`
 }
 
