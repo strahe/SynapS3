@@ -506,8 +506,8 @@ func TestOpenCacheMissMarksCacheLocationAbsent(t *testing.T) {
 		_ = got.Body.Close()
 		t.Fatal("Open succeeded, want missing cache error")
 	}
-	if !errors.Is(err, ErrNoSuchKey) {
-		t.Fatalf("Open error = %v, want ErrNoSuchKey", err)
+	if !errors.Is(err, ErrContentUnavailable) || !errors.Is(err, ErrCacheMiss) {
+		t.Fatalf("Open error = %v, want unavailable content after cache miss", err)
 	}
 
 	dbVersion, err := repos.Objects.GetVersionByID(ctx, version.VersionID)
@@ -578,8 +578,8 @@ func TestOpenCacheMissDoesNotOverwriteConcurrentCommitPresence(t *testing.T) {
 	if commitErr != nil {
 		t.Fatalf("commit cache presence: %v", commitErr)
 	}
-	if err := <-openDone; !errors.Is(err, ErrNoSuchKey) {
-		t.Fatalf("Open error = %v, want ErrNoSuchKey after provider fallback", err)
+	if err := <-openDone; !errors.Is(err, ErrContentUnavailable) {
+		t.Fatalf("Open error = %v, want ErrContentUnavailable after provider fallback", err)
 	}
 	if getCalls.Load() != 2 {
 		t.Fatalf("cache get calls = %d, want initial miss plus guarded recheck", getCalls.Load())
@@ -737,7 +737,7 @@ func TestOpenWithholdsProviderBytesUntilPieceVerification(t *testing.T) {
 	}
 }
 
-func TestOpenTreatsCurrentVersionChangeAfterProviderDownloadAsMissing(t *testing.T) {
+func TestOpenReportsUnavailableReplacementAfterProviderDownload(t *testing.T) {
 	mc := &testutil.MockCache{
 		GetFunc: func(_ context.Context, _, _ string) (io.ReadCloser, *cache.ObjectInfo, error) {
 			return nil, nil, os.ErrNotExist
@@ -795,10 +795,10 @@ func TestOpenTreatsCurrentVersionChangeAfterProviderDownloadAsMissing(t *testing
 	got, err := reader.Open(ctx, bucket.Name, "changed.txt", S3Visibility)
 	if err == nil {
 		_ = got.Body.Close()
-		t.Fatal("Open returned deleted object, want not found")
+		t.Fatal("Open returned the superseded object")
 	}
-	if !errors.Is(err, ErrNoSuchKey) {
-		t.Fatalf("Open error = %v, want ErrNoSuchKey", err)
+	if !errors.Is(err, ErrContentUnavailable) {
+		t.Fatalf("Open error = %v, want ErrContentUnavailable", err)
 	}
 }
 

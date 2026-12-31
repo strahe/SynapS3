@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/ipfs/go-cid"
 	multihash "github.com/multiformats/go-multihash"
+	"github.com/strahe/synaps3/internal/admin"
 	"github.com/strahe/synaps3/internal/backend"
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -24,6 +25,7 @@ import (
 	"github.com/strahe/synaps3/internal/testwait"
 	"github.com/strahe/synapse-go/storage"
 	"github.com/uptrace/bun"
+	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 )
 
@@ -1224,12 +1226,17 @@ func TestIntegration_GetObject_CacheMiss_NoPieceCID(t *testing.T) {
 		t.Fatal("expected cache file to be gone")
 	}
 
-	// GetObject should fail — object is in DB but no cache and no PieceCID for SP download
-	_, err = ib.backend.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: new("bucket"),
-		Key:    new("evicted-key"),
-	})
-	if err == nil {
-		t.Fatal("expected GetObject to fail on cache miss with no PieceCID")
+	failures := admin.ObjectOperationsTotal.WithLabelValues("get", "failure")
+	for _, id := range []*string{nil, &obj.VersionID} {
+		missesBefore, failuresBefore := counterValue(t, admin.CacheMissesTotal), counterValue(t, failures)
+		_, err := ib.backend.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket.Name, Key: &obj.Key, VersionId: id})
+		assertS3ErrorCode(t, err, s3err.ErrInternalError)
+		if counterValue(t, admin.CacheMissesTotal) != missesBefore+1 || counterValue(t, failures) != failuresBefore+1 {
+			t.Fatal("expected one cache miss and one failed GET")
+		}
+		head, err := ib.backend.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket.Name, Key: &obj.Key, VersionId: id})
+		if err != nil || aws.ToString(head.VersionId) != obj.VersionID || aws.ToInt64(head.ContentLength) != obj.Size {
+			t.Fatalf("HeadObject = %+v, %v; want original version metadata", head, err)
+		}
 	}
 }

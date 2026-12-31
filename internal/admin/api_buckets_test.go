@@ -5597,6 +5597,23 @@ func TestAPIBucketObjectDownload_PreservesRedactedFailure(t *testing.T) {
 	}
 }
 
+func TestAPIBucketObjectDownload_Unavailable(t *testing.T) {
+	srv, repos := newBucketAPITestServer(t)
+	bucket := testutil.SeedBucket(t, srv.db, "unavailable-download")
+	_, versionID := seedAdminObjectVersion(t, srv.db, repos, bucket, "lost", 4, "etag", "", "text/plain", model.ObjectStateCached)
+	for _, query := range []string{"", "&version_id=" + versionID} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/buckets/unavailable-download/objects/download?key=lost"+query, nil)
+		req.SetPathValue("name", bucket.Name)
+		rr := httptest.NewRecorder()
+		srv.handleAPIDownloadObject(rr, req)
+		var body map[string]string
+		decodeJSON(t, rr, &body)
+		if rr.Code != http.StatusInternalServerError || body["error"] != "Object data is unavailable." {
+			t.Fatalf("unavailable download = %d %v", rr.Code, body)
+		}
+	}
+}
+
 func TestAPIBucketObjectDownload_NotFound(t *testing.T) {
 	srv, repos := newBucketAPITestServer(t)
 	ctx := context.Background()

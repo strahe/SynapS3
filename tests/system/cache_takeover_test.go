@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,7 +16,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/systemtest"
 	"github.com/strahe/synaps3/internal/testwait"
@@ -148,9 +150,12 @@ func testSystemCacheTakeover(t *testing.T, keepIdentityFile, encrypted bool) {
 	e2e.AssertS3Object(t, ctx, s3Client, bucket, emptyKey, nil, sha256.Sum256(nil))
 	assertUnavailable := func(key string) {
 		t.Helper()
-		var noSuchKey *types.NoSuchKey
-		if _, err := s3Client.GetObject(ctx, &awss3.GetObjectInput{Bucket: &bucket, Key: &key}); !errors.As(err, &noSuchKey) {
-			t.Fatalf("GetObject %s after takeover: %v, want NoSuchKey", key, err)
+		_, err := readS3Object(ctx, s3Client, bucket, key, nil)
+		var responseErr *smithyhttp.ResponseError
+		var apiErr smithy.APIError
+		if !errors.As(err, &responseErr) || responseErr.HTTPStatusCode() != http.StatusInternalServerError ||
+			!errors.As(err, &apiErr) || apiErr.ErrorCode() != "InternalError" {
+			t.Fatalf("GetObject %s after takeover: %v, want 500 InternalError", key, err)
 		}
 		item := waitForObject(t, admin, bucket, key, func(e2e.ObjectListItem) bool { return true })
 		if item.CurrentVersionID != versions[key] || item.Status != "unavailable" {

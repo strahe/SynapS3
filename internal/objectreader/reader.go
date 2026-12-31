@@ -23,14 +23,15 @@ import (
 )
 
 var (
-	ErrInvalidArgument  = errors.New("object reader: invalid argument")
-	ErrNoSuchBucket     = errors.New("object reader: bucket not found")
-	ErrNoSuchKey        = errors.New("object reader: object not found")
-	ErrNoSuchVersion    = errors.New("object reader: object version not found")
-	ErrMethodNotAllowed = errors.New("object reader: method not allowed")
-	ErrCacheRead        = errors.New("object reader: cache read failed")
-	ErrCacheMiss        = errors.New("object reader: cache miss")
-	ErrProviderDownload = errors.New("object reader: provider download failed")
+	ErrInvalidArgument    = errors.New("object reader: invalid argument")
+	ErrNoSuchBucket       = errors.New("object reader: bucket not found")
+	ErrNoSuchKey          = errors.New("object reader: object not found")
+	ErrNoSuchVersion      = errors.New("object reader: object version not found")
+	ErrMethodNotAllowed   = errors.New("object reader: method not allowed")
+	ErrCacheRead          = errors.New("object reader: cache read failed")
+	ErrCacheMiss          = errors.New("object reader: cache miss")
+	ErrContentUnavailable = errors.New("object reader: content unavailable")
+	ErrProviderDownload   = errors.New("object reader: provider download failed")
 )
 
 type Source string
@@ -152,7 +153,7 @@ func (r *Reader) storedBytesOf(ctx context.Context, bucket *model.Bucket, versio
 }
 
 func (r *Reader) Open(ctx context.Context, bucketName, key string, visible BucketVisibility, check ...func(*model.ObjectVersion) error) (*Result, error) {
-	return r.open(ctx, bucketName, key, visible, true, false, check...)
+	return r.open(ctx, bucketName, key, visible, true, check...)
 }
 
 func (r *Reader) OpenVersion(ctx context.Context, bucketName, key, versionID string, visible BucketVisibility, check ...func(*model.ObjectVersion) error) (*Result, error) {
@@ -209,14 +210,14 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 		if raw {
 			return nil, ErrInvalidArgument
 		}
-		return resultFromVersion(version, http.NoBody, SourceEmpty, false), nil
+		return resultFromVersion(version, http.NoBody, SourceEmpty), nil
 	}
 	stored, err := r.storedBytesOf(ctx, bucket, version, raw)
 	if err != nil {
 		return nil, err
 	}
 	result := func(body io.ReadCloser, source Source) *Result {
-		out := resultFromVersion(version, body, source, source == SourceProvider)
+		out := resultFromVersion(version, body, source)
 		if raw {
 			out.Size = stored.size
 		}
@@ -234,7 +235,14 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 
 	rc, err := r.downloadVersionFromProvider(ctx, key, version)
 	if errors.Is(err, ErrCacheMiss) {
-		return nil, cacheMissError(ErrNoSuchVersion)
+		remaining, err := r.repos.Objects.GetVersionByBucketKeyAndID(ctx, bucket.ID, key, versionID)
+		if err != nil {
+			return nil, cacheMissError(fmt.Errorf("%w: rechecking version: %w", ErrContentUnavailable, err))
+		}
+		if remaining == nil {
+			return nil, cacheMissError(ErrNoSuchVersion)
+		}
+		return nil, cacheMissError(ErrContentUnavailable)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w: %w", ErrCacheMiss, ErrProviderDownload, err)
@@ -258,7 +266,7 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 	return result(body, SourceProvider), nil
 }
 
-func (r *Reader) open(ctx context.Context, bucketName, key string, visible BucketVisibility, allowRestart bool, cacheMiss bool, check ...func(*model.ObjectVersion) error) (*Result, error) {
+func (r *Reader) open(ctx context.Context, bucketName, key string, visible BucketVisibility, allowRestart bool, check ...func(*model.ObjectVersion) error) (*Result, error) {
 	if r == nil || r.repos == nil || r.cache == nil || bucketName == "" || visible == nil {
 		return nil, ErrInvalidArgument
 	}
@@ -290,12 +298,12 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 		}
 	}
 	if version.IsEmpty() {
-		return resultFromVersion(version, http.NoBody, SourceEmpty, cacheMiss), nil
+		return resultFromVersion(version, http.NoBody, SourceEmpty), nil
 	}
 	stored, err := r.storedBytesOf(ctx, bucket, version, false)
 	if errors.Is(err, ErrNoSuchVersion) {
 		if allowRestart {
-			return r.open(ctx, bucketName, key, visible, false, cacheMiss, check...)
+			return r.open(ctx, bucketName, key, visible, false, check...)
 		}
 		return nil, ErrNoSuchKey
 	}
@@ -305,17 +313,35 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 
 	body, cacheErr := r.openCached(ctx, bucketName, version, stored)
 	if cacheErr == nil {
-		return resultFromVersion(version, body, SourceCache, cacheMiss), nil
+		return resultFromVersion(version, body, SourceCache), nil
 	}
 	if !os.IsNotExist(cacheErr) {
 		return nil, fmt.Errorf("%w: %w", ErrCacheRead, cacheErr)
 	}
-	cacheMiss = true
 	r.reconcileCacheMiss(ctx, bucketName, version)
+
+	retryAfterMiss := func(current *model.ObjectVersion) (*Result, error) {
+		if current == nil || current.IsDeleteMarker {
+			return nil, cacheMissError(ErrNoSuchKey)
+		}
+		if !allowRestart || current.VersionID == version.VersionID {
+			return nil, cacheMissError(ErrContentUnavailable)
+		}
+		result, err := r.open(ctx, bucketName, key, visible, false, check...)
+		if err != nil {
+			return nil, cacheMissError(err)
+		}
+		result.CacheMiss = true
+		return result, nil
+	}
 
 	rc, err := r.downloadVersionFromProvider(ctx, key, version)
 	if errors.Is(err, ErrCacheMiss) {
-		return nil, cacheMissError(ErrNoSuchKey)
+		current, err := r.repos.Objects.GetCurrentVersionByBucketAndKey(ctx, bucket.ID, key)
+		if err != nil {
+			return nil, cacheMissError(fmt.Errorf("%w: rechecking object: %w", ErrContentUnavailable, err))
+		}
+		return retryAfterMiss(current)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w: %w", ErrCacheMiss, ErrProviderDownload, err)
@@ -327,10 +353,7 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 	}
 	if dbErr == nil && (cur == nil || cur.VersionID != version.VersionID) {
 		_ = rc.Close()
-		if allowRestart && cur != nil {
-			return r.open(ctx, bucketName, key, visible, false, true, check...)
-		}
-		return nil, cacheMissError(ErrNoSuchKey)
+		return retryAfterMiss(cur)
 	}
 
 	body = rc
@@ -348,7 +371,7 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 	if err != nil {
 		return nil, cacheMissError(err)
 	}
-	return resultFromVersion(version, body, SourceProvider, cacheMiss), nil
+	return resultFromVersion(version, body, SourceProvider), nil
 }
 
 // providerObject turns a provider stream of stored bytes into the bytes a read
@@ -367,7 +390,7 @@ func (r *Reader) providerObject(body io.ReadCloser, version *model.ObjectVersion
 	return newRangeReadCloser(object, 0, version.Size, true), nil
 }
 
-func resultFromVersion(version *model.ObjectVersion, body io.ReadCloser, source Source, cacheMiss bool) *Result {
+func resultFromVersion(version *model.ObjectVersion, body io.ReadCloser, source Source) *Result {
 	return &Result{
 		Body:           body,
 		Size:           version.Size,
@@ -379,7 +402,7 @@ func resultFromVersion(version *model.ObjectVersion, body io.ReadCloser, source 
 		Metadata:       maps.Clone(version.Metadata),
 		SystemMetadata: version.SystemMetadata,
 		Source:         source,
-		CacheMiss:      cacheMiss,
+		CacheMiss:      source == SourceProvider,
 	}
 }
 
@@ -417,6 +440,9 @@ func (r *Reader) downloadVersionFromProvider(ctx context.Context, key string, ve
 }
 
 func cacheMissError(err error) error {
+	if errors.Is(err, ErrCacheMiss) {
+		return err
+	}
 	return fmt.Errorf("%w: %w", ErrCacheMiss, err)
 }
 

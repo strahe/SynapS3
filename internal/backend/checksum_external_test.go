@@ -4,11 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -39,7 +42,7 @@ func TestPutObjectBadChecksumPreservesCurrentVersionAndCapacity(t *testing.T) {
 	}
 }
 
-func TestUploadPartBadChecksumLeavesNoPartOrCapacityReservation(t *testing.T) {
+func TestUploadPartReadFailureLeavesNoPartOrCapacityReservation(t *testing.T) {
 	tb := newTestBackend(t)
 	ctx := t.Context()
 	bucket := seedActiveBucket(t, tb, "bad-part-checksum")
@@ -52,24 +55,32 @@ func TestUploadPartBadChecksumLeavesNoPartOrCapacityReservation(t *testing.T) {
 	baseline := tb.cache.CapacitySnapshot()
 	wrong := make([]byte, 4)
 	binary.BigEndian.PutUint32(wrong, crc32.ChecksumIEEE([]byte("different bytes")))
-	_, err = tb.backend.UploadPart(ctx, &s3.UploadPartInput{
-		Bucket: &bucket.Name, Key: aws.String("object"), UploadId: &upload.UploadId,
-		PartNumber: aws.Int32(1), ContentLength: aws.Int64(4), Body: strings.NewReader("part"),
-		ChecksumCRC32: aws.String(base64.StdEncoding.EncodeToString(wrong)),
-	})
-	requireAPIErrorCode(t, err, s3err.GetAPIError(s3err.ErrBadDigest))
+	input := &s3.UploadPartInput{
+		Bucket: &bucket.Name, Key: aws.String("object"), UploadId: &upload.UploadId, PartNumber: aws.Int32(1),
+		ContentLength: aws.Int64(0), Body: iotest.ErrReader(io.ErrUnexpectedEOF),
+	}
+	if _, err := tb.backend.UploadPart(ctx, input); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("UploadPart error = %v, want unexpected EOF", err)
+	}
+	input.ChecksumCRC32 = aws.String(base64.StdEncoding.EncodeToString(wrong))
+	for _, body := range []string{"", "part"} {
+		input.ContentLength = aws.Int64(int64(len(body)))
+		input.Body = strings.NewReader(body)
+		_, err = tb.backend.UploadPart(ctx, input)
+		requireAPIErrorCode(t, err, s3err.GetAPIError(s3err.ErrBadDigest))
+	}
 	parts, err := tb.repos.Multiparts.GetParts(ctx, upload.UploadId, 0, 10)
 	if err != nil || len(parts) != 0 {
-		t.Fatalf("parts after BadDigest = %#v, %v; want none", parts, err)
+		t.Fatalf("parts after read failure = %#v, %v; want none", parts, err)
 	}
 	if got := tb.cache.CapacitySnapshot(); got != baseline {
-		t.Fatalf("capacity after BadDigest = %#v, want %#v", got, baseline)
+		t.Fatalf("capacity after read failure = %#v, want %#v", got, baseline)
 	}
 	entries, err := os.ReadDir(filepath.Join(tb.cache.(*cache.Filesystem).RootDir(), ".multipart", upload.UploadId))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if len(entries) != 0 {
-		t.Fatalf("BadDigest left %d multipart files", len(entries))
+		t.Fatalf("read failure left %d multipart files", len(entries))
 	}
 }
