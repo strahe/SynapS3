@@ -303,6 +303,8 @@ docker compose up -d --wait postgres &&
 
 ## 升级
 
+如果使用外部 PostgreSQL，升级前请检查 `SYNAPS3_DATABASE_DSN` 的[查询参数编码](../configuration/model.md#必需设置)。只把表示空格的 `+` 改为 `%20`，以免连接失败。
+
 先完成备份，再检出新的发布版本：
 
 ```bash

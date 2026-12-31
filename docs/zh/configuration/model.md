@@ -27,6 +27,8 @@ synaps3 admin settings get
 | `filecoin.private_key` | 钱包私钥。未设置时 SynapS3 以设置模式启动。在配置文件或 `SYNAPS3_FILECOIN_PRIVATE_KEY` 中设置；仪表盘不能设置。 |
 | `admin.auth.password_hash`、`admin.auth.session_secret` | `admin.auth.enabled = true` 时必需。`synaps3 init` 会生成这两项。`synaps3 admin-auth reset-password --config <path>` 设置新密码并轮换会话密钥，所有浏览器会话随之退出登录。 |
 
+在 `database.dsn` 或 `SYNAPS3_DATABASE_DSN` 的 URL 查询参数中，空格用 `%20` 表示。例如，`options=-c%20statement_timeout%3D10000` 将单条 SQL 语句的超时设为 10 秒。加号本身可以写成 `+` 或 `%2B`。
+
 数据库与第一次使用它的钱包地址和 Filecoin 网络绑定。换用其他钱包或网络启动会失败，报错 `database belongs to another Filecoin wallet or network`。`filecoin.rpc_url` 可以换成同一网络的其他端点。
 
 配置文件、`.env` 和其他凭据文件的权限保持 `0600`；私钥不要进入提交、镜像或 shell 历史。

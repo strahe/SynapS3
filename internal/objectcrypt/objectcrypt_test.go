@@ -2,6 +2,7 @@ package objectcrypt_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -39,8 +40,9 @@ func referenceSigner(t *testing.T, keyHex string) keysmith.Signer {
 		t.Fatal(err)
 	}
 	key := secp256k1.PrivKeyFromBytes(raw)
-	return keysmith.SignerFunc(func(hash []byte) ([]byte, error) {
-		return ecdsa.SignCompact(key, hash, false)[1:], nil
+	return keysmith.SignerFunc(func(_ context.Context, req keysmith.SignRequest) ([]byte, error) {
+		digest := req.Digest()
+		return ecdsa.SignCompact(key, digest[:], false)[1:], nil
 	})
 }
 
@@ -220,7 +222,7 @@ func TestStoredBytesDecryptWithWalletKeyAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group, err := keysmith.DeriveGroupKey(referenceSigner(t, walletKey), keysmith.GroupKeyRef{Owner: owner, GroupKeyID: id}, keysmith.WithCommitment(commitment))
+	group, err := keysmith.DeriveGroupKey(t.Context(), referenceSigner(t, walletKey), keysmith.GroupKeyRef{Owner: owner, GroupKeyID: id}, keysmith.WithCommitment(commitment))
 	if err != nil {
 		t.Fatalf("DeriveGroupKey() error = %v", err)
 	}
@@ -264,7 +266,7 @@ func TestOpenReplaysLongEnvelopeFromShortReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group, err := keysmith.DeriveGroupKey(referenceSigner(t, walletKey), keysmith.GroupKeyRef{
+	group, err := keysmith.DeriveGroupKey(t.Context(), referenceSigner(t, walletKey), keysmith.GroupKeyRef{
 		Owner: keysmith.Address(service.Owner()), GroupKeyID: id,
 	})
 	if err != nil {
