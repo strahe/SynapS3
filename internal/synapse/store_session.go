@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,7 +40,7 @@ func (c *dataSetTargetAdapter) CreateStoreSession(ctx context.Context) (string, 
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.storeSessionRequest(req, http.StatusCreated, nil)
+	resp, err := c.storeSessionRequest(req, nil, http.StatusCreated)
 	if err != nil {
 		return "", NormalizeProviderOperationError(ctx, err)
 	}
@@ -69,7 +70,7 @@ func (c *dataSetTargetAdapter) UploadStoreSession(ctx context.Context, serviceUR
 	}
 	req.ContentLength = int64(info.RawSize)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	_, err = c.storeSessionRequest(req, http.StatusNoContent, ErrStoreSessionClaimed)
+	_, err = c.storeSessionRequest(req, ErrStoreSessionClaimed, http.StatusNoContent)
 	uploaded, panicValue, panicked := counted.finish()
 	if panicked {
 		panic(panicValue)
@@ -110,7 +111,7 @@ func (c *dataSetTargetAdapter) FinalizeStoreSession(ctx context.Context, service
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	_, err = c.storeSessionRequest(req, http.StatusOK, ErrStoreSessionIncomplete)
+	_, err = c.storeSessionRequest(req, ErrStoreSessionIncomplete, http.StatusOK, http.StatusNoContent)
 	return NormalizeProviderOperationError(ctx, err)
 }
 
@@ -131,7 +132,7 @@ func storeSessionURL(serviceURL, sessionID string) (*url.URL, error) {
 	return base.ResolveReference(&url.URL{Path: "pdp/piece/uploads/" + checked}), nil
 }
 
-func (c *dataSetTargetAdapter) storeSessionRequest(req *http.Request, success int, conflict error) (*http.Response, error) {
+func (c *dataSetTargetAdapter) storeSessionRequest(req *http.Request, conflict error, successCodes ...int) (*http.Response, error) {
 	client := c.providerHTTP
 	if client == nil {
 		client = NewProviderHTTPClient(0, false)
@@ -144,7 +145,7 @@ func (c *dataSetTargetAdapter) storeSessionRequest(req *http.Request, success in
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == success {
+	if slices.Contains(successCodes, resp.StatusCode) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, providerErrorResponseLimit))
 		return resp, nil
 	}
