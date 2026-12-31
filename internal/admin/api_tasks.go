@@ -13,6 +13,7 @@ import (
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/providerselect"
 	"github.com/strahe/synaps3/internal/storagecommit"
+	"github.com/strahe/synaps3/internal/storagepull"
 	"github.com/strahe/synaps3/internal/storagereplacement"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 )
@@ -217,6 +218,19 @@ func taskLastError(taskType model.TaskType, failureReason, diagnostic *string) *
 		return new("Could not check the funds available for storage.")
 	}
 	switch taskType {
+	case model.TaskTypeStoragePull:
+		switch reason {
+		case storagepull.FailureOutcomeUnknown:
+			return new("Could not confirm whether the data was replicated.")
+		case storagepull.FailurePaymentTerminated:
+			return new("Could not replicate data. Data set payments ended.")
+		case "pull_failed":
+			return new("Could not replicate data between storage providers.")
+		case "attempts_exhausted":
+			return new("Could not complete replication after repeated attempts.")
+		default:
+			return new("Could not confirm the transfer status.")
+		}
 	case model.TaskTypeStorageDataSetRetire:
 		switch reason {
 		case "termination_blocked":
