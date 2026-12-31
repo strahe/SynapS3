@@ -225,16 +225,14 @@ func putValidTestObject(t *testing.T, tb *testBackend, bucket, key, body string)
 	return putValidTestObjectOutput(t, tb, bucket, key, body).ETag
 }
 
-// putValidTestObjectOutput uses the production PutObject path with FOC-valid content.
 func putValidTestObjectOutput(t *testing.T, tb *testBackend, bucket, key, body string) s3response.PutObjectOutput {
 	t.Helper()
 	ctx := context.Background()
 	ct := "text/plain"
-	validBody := validTestObjectBody(body)
 	out, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket:      &bucket,
 		Key:         &key,
-		Body:        strings.NewReader(validBody),
+		Body:        strings.NewReader(body),
 		ContentType: &ct,
 	})
 	if err != nil {
@@ -500,7 +498,7 @@ func TestPutObject_HappyPath(t *testing.T) {
 	ctx := context.Background()
 	seedActiveBucket(t, tb, "put-bucket")
 
-	body := validTestObjectBody("hello world")
+	body := "hello world"
 	ct := "text/plain"
 	out, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket:      aws.String("put-bucket"),
@@ -575,11 +573,11 @@ func TestPutObjectRejectsInvalidBodySize(t *testing.T) {
 			wantCode:      s3err.ErrEntityTooLarge,
 		},
 		{
-			name:          "body longer than declared length",
-			body:          validTestObjectBody("body") + "x",
-			contentLength: ptrInt64(objectlimits.MinFOCUploadSize),
+			name:          "empty body declared as one byte",
+			body:          "",
+			contentLength: ptrInt64(1),
 			wantCode:      s3err.ErrContentLengthMismatch,
-			wantBytes:     objectlimits.MinFOCUploadSize + 1,
+			wantBytes:     0,
 		},
 	}
 
@@ -628,7 +626,7 @@ func TestObjectKeyValidationRejectsCreatingNewKeys(t *testing.T) {
 	_, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: aws.String("key-validation-bucket"),
 		Key:    aws.String(tooLongKey),
-		Body:   strings.NewReader(validTestObjectBody("body")),
+		Body:   strings.NewReader("body"),
 	})
 	requireObjectKeyInvalidArgument(t, err)
 
@@ -654,7 +652,7 @@ func TestObjectKeyValidationRejectsCreatingNewKeys(t *testing.T) {
 	_, err = tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: aws.String("key-validation-bucket"),
 		Key:    aws.String("folder/\x00/file.txt"),
-		Body:   strings.NewReader(validTestObjectBody("body")),
+		Body:   strings.NewReader("body"),
 	})
 	requireObjectKeyInvalidArgument(t, err)
 
@@ -727,7 +725,7 @@ func TestPutObjectEnqueuesRegisteredUploadPlan(t *testing.T) {
 	_, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: aws.String("put-retries-bucket"),
 		Key:    aws.String("file.txt"),
-		Body:   strings.NewReader(validTestObjectBody("data")),
+		Body:   strings.NewReader("data"),
 	})
 	if err != nil {
 		t.Fatalf("PutObject: %v", err)
@@ -754,16 +752,13 @@ func (b unreadObjectBody) Read([]byte) (int, error) {
 }
 
 func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
-	// Two versions and one part fill 381 bytes of a 400-byte cache, so no
-	// further 127-byte write fits.
-	fsCache := newTestCache(t, 400)
+	fsCache := newTestCache(t, 10)
 	tb := newTestBackendWithCache(t, fsCache)
 	ctx := context.Background()
 	const bucket = "full-bucket"
 	seedActiveBucket(t, tb, bucket)
-	put := func(key, seed string) string {
+	put := func(key, body string) string {
 		t.Helper()
-		body := validTestObjectBody(seed)
 		out, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 			Bucket:        aws.String(bucket),
 			Key:           aws.String(key),
@@ -784,7 +779,7 @@ func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload: %v", err)
 	}
-	partBody := validTestObjectBody("part")
+	partBody := "part"
 	firstPart := int32(1)
 	partOut, err := tb.backend.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket:        aws.String(bucket),
@@ -798,6 +793,10 @@ func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
 		t.Fatalf("UploadPart: %v", err)
 	}
 	usedBefore := fsCache.UsedBytes()
+	if usedBefore != 10 {
+		t.Fatalf("used %d bytes, want a full cache", usedBefore)
+	}
+	putObjectBytes(t, tb, bucket, "empty", nil)
 	secondPart := int32(2)
 
 	tests := []struct {
@@ -809,7 +808,7 @@ func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
 				Bucket:        aws.String(bucket),
 				Key:           aws.String("new.txt"),
 				Body:          unreadObjectBody{t},
-				ContentLength: ptrInt64(objectlimits.MinFOCUploadSize),
+				ContentLength: ptrInt64(1),
 			})
 			return err
 		}},
@@ -828,7 +827,7 @@ func TestWritesReportFullCacheAsSlowDown(t *testing.T) {
 				UploadId:      aws.String(upload.UploadId),
 				PartNumber:    &secondPart,
 				Body:          unreadObjectBody{t},
-				ContentLength: ptrInt64(objectlimits.MinFOCUploadSize),
+				ContentLength: ptrInt64(1),
 			})
 			return err
 		}},
@@ -1091,7 +1090,7 @@ func TestPutObjectRejectsCompletedUploadPlanForCachedContent(t *testing.T) {
 		t.Fatalf("complete inconsistent upload plan: %v", err)
 	}
 	contentType := "text/plain"
-	validBody := validTestObjectBody("completed cached content")
+	validBody := "completed cached content"
 	_, err = tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: &bucket.Name, Key: new("second.bin"), Body: strings.NewReader(validBody), ContentType: &contentType,
 	})
@@ -1258,7 +1257,7 @@ func TestPutObjectDuringContentCleanupAsksClientToRetry(t *testing.T) {
 
 	contentType := "text/plain"
 	_, err = tb.backend.PutObject(ctx, s3response.PutObjectInput{
-		Bucket: &bucket.Name, Key: new("again.txt"), Body: strings.NewReader(validTestObjectBody("cleanup data")), ContentType: &contentType,
+		Bucket: &bucket.Name, Key: new("again.txt"), Body: strings.NewReader("cleanup data"), ContentType: &contentType,
 	})
 	requireAPIErrorCode(t, err, s3err.GetAPIError(s3err.ErrSlowDown))
 	if current, err := tb.repos.Objects.GetCurrentVersionByBucketAndKey(ctx, bucket.ID, "again.txt"); current != nil || (err != nil && !errors.Is(err, repository.ErrNotFound)) {
@@ -1348,7 +1347,7 @@ func TestGetObjectRangeAndVersionMetadata(t *testing.T) {
 	tb := newTestBackendWithOptions(t, backend.WithTransferCounters(counters))
 	ctx := t.Context()
 	seedActiveBucket(t, tb, "range-bucket")
-	body := validTestObjectBody("range-body")
+	body := "range-body"
 	put, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: aws.String("range-bucket"), Key: aws.String("file.txt"), Body: strings.NewReader(body),
 		Metadata:           map[string]string{"custom": "first", "_system": "user value", "cache_control": "user cache rule"},
@@ -1943,7 +1942,7 @@ func TestGetObjectAttributes_ObjectParts(t *testing.T) {
 	seedActiveBucket(t, tb, "attrs-parts-bucket")
 
 	current := completeMultipartTestObject(t, tb, "attrs-parts-bucket", "current.bin", []string{
-		validTestObjectBody("part-one"),
+		"part-one",
 		"part-two",
 		"part-three",
 	})
@@ -2042,7 +2041,7 @@ func TestGetObjectAttributes_ObjectParts(t *testing.T) {
 	}
 
 	versioned := completeMultipartTestObject(t, tb, "attrs-parts-bucket", "versioned.bin", []string{
-		validTestObjectBody("old-version-part"),
+		"old-version-part",
 	})
 	putTestObject(t, tb, "attrs-parts-bucket", "versioned.bin", "new-current")
 	versionOut, err := tb.backend.GetObjectAttributes(ctx, &s3.GetObjectAttributesInput{
@@ -2069,7 +2068,7 @@ func TestGetObjectAttributes_ObjectPartsRejectsInvalidPartNumberMarker(t *testin
 	seedActiveBucket(t, tb, "attrs-invalid-marker-bucket")
 
 	completeMultipartTestObject(t, tb, "attrs-invalid-marker-bucket", "current.bin", []string{
-		validTestObjectBody("part-one"),
+		"part-one",
 	})
 
 	for _, tc := range []struct {
@@ -3230,7 +3229,7 @@ func TestCopyObject_MetadataDirectives(t *testing.T) {
 		ContentEncoding: "identity", ContentLanguage: "en", Expires: "Mon, 21 Oct 2030 07:28:00 GMT",
 	}
 	source, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
-		Bucket: aws.String("mr-src"), Key: aws.String("file.txt"), Body: strings.NewReader(validTestObjectBody("data")),
+		Bucket: aws.String("mr-src"), Key: aws.String("file.txt"), Body: strings.NewReader("data"),
 		ContentType: aws.String("text/plain"), Metadata: map[string]string{"custom": "original"},
 		CacheControl: &wantSourceMetadata.CacheControl, ContentDisposition: &wantSourceMetadata.ContentDisposition,
 		ContentEncoding: &wantSourceMetadata.ContentEncoding, ContentLanguage: &wantSourceMetadata.ContentLanguage,
@@ -3335,7 +3334,7 @@ func TestCopyObject_CopySourceVersionIDCopiesSpecifiedVersion(t *testing.T) {
 	}
 	defer func() { _ = got.Body.Close() }()
 	data, _ := io.ReadAll(got.Body)
-	if want := validTestObjectBody("old"); string(data) != want {
+	if want := "old"; string(data) != want {
 		t.Fatalf("copied body = %q, want %q", string(data), want)
 	}
 }
@@ -3359,7 +3358,7 @@ func TestRestoreObjectVersionCreatesNewCurrentAndPreservesHistory(t *testing.T) 
 				return setupResult{
 					sourceVersionID:          source.VersionID,
 					expectedCurrentVersionID: current.VersionID,
-					wantBody:                 validTestObjectBody("old"),
+					wantBody:                 "old",
 					historyVersionIDs:        []string{source.VersionID, current.VersionID},
 				}
 			},
@@ -3368,7 +3367,7 @@ func TestRestoreObjectVersionCreatesNewCurrentAndPreservesHistory(t *testing.T) 
 			name: "same data with different metadata",
 			setup: func(t *testing.T, tb *testBackend, bucketName string) setupResult {
 				put := func(metadata map[string]string) s3response.PutObjectOutput {
-					body := validTestObjectBody("same-data")
+					body := "same-data"
 					contentType := "text/plain"
 					out, err := tb.backend.PutObject(context.Background(), s3response.PutObjectInput{
 						Bucket:      aws.String(bucketName),
@@ -3387,7 +3386,7 @@ func TestRestoreObjectVersionCreatesNewCurrentAndPreservesHistory(t *testing.T) 
 				return setupResult{
 					sourceVersionID:          source.VersionID,
 					expectedCurrentVersionID: current.VersionID,
-					wantBody:                 validTestObjectBody("same-data"),
+					wantBody:                 "same-data",
 					historyVersionIDs:        []string{source.VersionID, current.VersionID},
 				}
 			},
@@ -3397,7 +3396,7 @@ func TestRestoreObjectVersionCreatesNewCurrentAndPreservesHistory(t *testing.T) 
 			setup: func(t *testing.T, tb *testBackend, bucketName string) setupResult {
 				put := func(cacheControl string) s3response.PutObjectOutput {
 					out, err := tb.backend.PutObject(t.Context(), s3response.PutObjectInput{
-						Bucket: &bucketName, Key: aws.String("file.txt"), Body: strings.NewReader(validTestObjectBody("same-data")),
+						Bucket: &bucketName, Key: aws.String("file.txt"), Body: strings.NewReader("same-data"),
 						CacheControl:       &cacheControl,
 						ContentDisposition: aws.String(`attachment; filename="restored\u0000.txt"`),
 					})
@@ -3410,7 +3409,7 @@ func TestRestoreObjectVersionCreatesNewCurrentAndPreservesHistory(t *testing.T) 
 				current := put("private")
 				return setupResult{
 					sourceVersionID: source.VersionID, expectedCurrentVersionID: current.VersionID,
-					wantBody: validTestObjectBody("same-data"), historyVersionIDs: []string{source.VersionID, current.VersionID},
+					wantBody: "same-data", historyVersionIDs: []string{source.VersionID, current.VersionID},
 				}
 			},
 		},
@@ -3431,7 +3430,7 @@ func TestRestoreObjectVersionCreatesNewCurrentAndPreservesHistory(t *testing.T) 
 				return setupResult{
 					sourceVersionID:          source.VersionID,
 					expectedCurrentVersionID: *deleted.VersionId,
-					wantBody:                 validTestObjectBody("hidden"),
+					wantBody:                 "hidden",
 					historyVersionIDs:        []string{source.VersionID, *deleted.VersionId},
 				}
 			},
@@ -3554,7 +3553,7 @@ func TestRestoreObjectVersionRejectsAlreadyCurrent(t *testing.T) {
 			name: "multipart source matching restored current",
 			setup: func(t *testing.T, tb *testBackend, bucketName string) (string, string) {
 				source := completeMultipartTestObject(t, tb, bucketName, "file.txt", []string{
-					validTestObjectBody("multipart-source"),
+					"multipart-source",
 				})
 				current := putValidTestObjectOutput(t, tb, bucketName, "file.txt", "different")
 				restoredID, err := tb.backend.RestoreObjectVersion(
@@ -3643,7 +3642,7 @@ func TestRestoreObjectVersionRejectsUnavailableSources(t *testing.T) {
 		ctx := context.Background()
 		bucket := seedActiveBucket(t, tb, "restore-unreadable-source")
 		versionID := "01J0000000000000000000BR00"
-		unreadableSize := int64(len(validTestObjectBody("unreadable")))
+		unreadableSize := int64(len("unreadable"))
 		unreadableContent, err := tb.repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 			BucketID:        bucket.ID,
 			ContentSize:     unreadableSize,
@@ -3682,8 +3681,7 @@ func TestRestoreObjectVersionRejectsUnavailableSources(t *testing.T) {
 		tb := newTestBackend(t)
 		ctx := context.Background()
 		bucket := seedActiveBucket(t, tb, "restore-permanently-deleted")
-		seed := func(versionID, body string) {
-			payload := validTestObjectBody(body)
+		seed := func(versionID, payload string) {
 			sum := sha256.Sum256([]byte(payload))
 			content, err := tb.repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 				BucketID:        bucket.ID,
@@ -3837,7 +3835,7 @@ func TestRestoreObjectVersionCASConflictCleansCommittedCache(t *testing.T) {
 	var usedAfterConcurrentWrite int64
 	changingCache.onGet = func() {
 		versionID := model.NewVersionID()
-		payload := validTestObjectBody("concurrent")
+		payload := "concurrent"
 		sum := sha256.Sum256([]byte(payload))
 		content, err := tb.repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 			BucketID:        bucket.ID,
@@ -3953,7 +3951,7 @@ func TestCopyObjectBindsImplicitCurrentReadToResolvedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read copied body: %v", err)
 	}
-	if want := validTestObjectBody("old"); string(data) != want {
+	if want := "old"; string(data) != want {
 		t.Fatalf("copied body = %q, want resolved source version body", string(data))
 	}
 }

@@ -32,6 +32,7 @@ import {
   type DeletedObjectItem,
   type ObjectFolderItem,
   type ObjectItem,
+  type ObjectLocation,
   type ObjectProvenance,
   type ObjectProvenanceCopy,
   type ObjectState,
@@ -189,13 +190,7 @@ import {
   storageConfirmationRetryNote,
   storageConfirmationTasksSearch,
 } from '@/lib/storage-confirmation-attention'
-import {
-  databaseObjectNote,
-  databaseUploadNote,
-  objectStateLabel,
-  replicaLabel,
-  transferMethodLabel,
-} from '@/lib/storage-status-labels'
+import { objectStateLabel, replicaLabel, transferMethodLabel } from '@/lib/storage-status-labels'
 import { bucketStorageDataSetTopologyLinkModel, observabilityStatusLabel } from '@/lib/storage-topology'
 import { formatBytes, formatNumber, formatTokenAmount, timeAgo } from '@/lib/utils'
 
@@ -600,7 +595,7 @@ function ObjectProvenanceDialog({
         ) : data ? (
           <div className="flex max-h-[70vh] flex-col gap-4 overflow-y-auto pr-1">
             <ProvenanceSummary data={data} />
-            {data.state !== 'database' && <ProvenanceCopies copies={data.copies} />}
+            {data.state !== 'empty' && <ProvenanceCopies copies={data.copies} />}
           </div>
         ) : null}
       </DialogContent>
@@ -610,7 +605,7 @@ function ObjectProvenanceDialog({
 
 function ProvenanceSummary({ data }: { data: ObjectProvenance }) {
   const progressPercent = uploadProgressPercent(data.progress)
-  const hasReplicas = data.state !== 'database'
+  const hasReplicas = data.state !== 'empty'
 
   return (
     <div className="rounded-lg border border-border p-3">
@@ -633,7 +628,6 @@ function ProvenanceSummary({ data }: { data: ObjectProvenance }) {
           </DetailField>
         )}
       </DetailGrid>
-      {!hasReplicas && <p className="mt-3 text-sm text-muted-foreground">{databaseObjectNote()}</p>}
     </div>
   )
 }
@@ -754,8 +748,8 @@ function ProvenanceCopies({ copies }: { copies: ObjectProvenanceCopy[] }) {
   )
 }
 
-function LocationBadges({ location }: { location: { cache: boolean; filecoin: boolean; database: boolean } }) {
-  if (!location.cache && !location.filecoin && !location.database) {
+function LocationBadges({ location }: { location: ObjectLocation }) {
+  if (!location.cache && !location.filecoin) {
     return <StatusBadge tone="neutral">None</StatusBadge>
   }
 
@@ -763,7 +757,6 @@ function LocationBadges({ location }: { location: { cache: boolean; filecoin: bo
     <div className="flex min-w-0 flex-wrap gap-1">
       {location.cache && <StatusBadge tone="info">Cache</StatusBadge>}
       {location.filecoin && <StatusBadge tone="success">Filecoin</StatusBadge>}
-      {location.database && <StatusBadge tone="success">Database</StatusBadge>}
     </div>
   )
 }
@@ -1415,7 +1408,6 @@ function UploadObjectsDialog({
               <span className="text-sm text-muted-foreground">{formatCountLabel(items.length, 'selected file')}</span>
             </div>
             {maxObjectSize != null && <FieldDescription>Maximum size: {formatBytes(maxObjectSize)}</FieldDescription>}
-            <FieldDescription>{databaseUploadNote()}</FieldDescription>
           </Field>
         </FieldGroup>
 

@@ -11,8 +11,8 @@ export function ObjectFeeEstimate({ copies }: { copies: number | null | undefine
   const fees = `${formatTokenAmount(range.min, 18)} to ${formatTokenAmount(range.max, 18, 'USDFC')}`
   return (
     <p className="text-sm text-muted-foreground">
-      Each object with new content costs {fees} in one-time fees with {copies} {copies === 1 ? 'replica' : 'replicas'},
-      on top of storage. Objects under 127 bytes are kept in the database and cost nothing.
+      Each nonempty object with new content costs {fees} in one-time fees with {copies}{' '}
+      {copies === 1 ? 'replica' : 'replicas'}, on top of storage.
     </p>
   )
 }

@@ -76,7 +76,7 @@ func TestCacheTakeoverReportsLossAndRebinds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := repos.Objects.CreateVersionAndSetCurrent(ctx, newDatabaseVersion(bucket.ID, "inline.txt", []byte("abc"))); err != nil {
+	if _, err := repos.Objects.CreateVersionAndSetCurrent(ctx, newEmptyVersion(bucket.ID, "empty.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repos.Objects.CreateDeleteMarkerAndSetCurrent(ctx, bucket.ID, "deleted.bin", model.NewVersionID()); err != nil {

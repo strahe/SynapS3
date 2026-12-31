@@ -99,7 +99,7 @@ func TestPutObjectHoldsContentGateThroughVersionTransaction(t *testing.T) {
 	tb := newTestBackend(t)
 	bucketName := "put-cache-gate"
 	seedActiveBucket(t, tb, bucketName)
-	body := validTestObjectBody("put cache gate")
+	body := "put cache gate"
 	contentID := seedExpectedWriteContent(t, tb, bucketName, body)
 	assertWriteHoldsContentGateThroughVersionInsert(t, tb, contentID, func() error {
 		_, err := tb.backend.PutObject(t.Context(), s3response.PutObjectInput{
@@ -138,7 +138,7 @@ func TestCompleteMultipartHoldsContentGateThroughVersionTransaction(t *testing.T
 	if err != nil {
 		t.Fatalf("create multipart upload: %v", err)
 	}
-	body := validTestObjectBody("multipart cache gate")
+	body := "multipart cache gate"
 	partNumber := int32(1)
 	part, err := tb.backend.UploadPart(t.Context(), &s3.UploadPartInput{
 		Bucket: &bucketName, Key: &key, UploadId: &created.UploadId,

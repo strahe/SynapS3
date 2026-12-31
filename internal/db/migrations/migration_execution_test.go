@@ -141,14 +141,22 @@ func migrateBefore(t *testing.T, db *bun.DB, name string) {
 	}
 }
 
-func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
-	const name = "2026120801"
+func TestEmptyObjectsUpgradeFromV012(t *testing.T) {
 	db := newPostgresMigrationDB(t)
 	ctx := t.Context()
-	migrateBefore(t, db, name)
+	migrateBefore(t, db, "2026121301")
+	if err := ValidateTarget(ctx, db); err != nil {
+		t.Fatalf("validate v0.1.2 database: %v", err)
+	}
 
-	bucketID := insertSchemaTestBucket(t, db, "inline-data-migration")
-	contentID := insertSchemaTestContent(t, db, bucketID, "existing-version")
+	bucketID := insertSchemaTestBucket(t, db, "empty-object-migration")
+	var contentID int64
+	if err := db.QueryRowContext(ctx, `INSERT INTO storage_contents
+		(bucket_id, content_size, checksum, requested_copies, created_at, updated_at)
+		VALUES (?, 127, repeat('a', 64), 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		RETURNING id`, bucketID).Scan(&contentID); err != nil {
+		t.Fatalf("insert existing content: %v", err)
+	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO objects (id, bucket_id, key, created_at, updated_at)
 		VALUES (1, ?, 'existing.txt', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
 		t.Fatalf("insert object: %v", err)
@@ -156,23 +164,27 @@ func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO object_versions
 		(version_id, object_id, bucket_id, key, content_id, size, e_tag, content_type, is_delete_marker, created_at, updated_at)
 		VALUES
-		('v-data', 1, ?, 'existing.txt', ?, 1, 'etag', 'text/plain', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+		('v-data', 1, ?, 'existing.txt', ?, 127, 'etag', 'text/plain', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
 		('v-marker', 1, ?, 'existing.txt', NULL, 0, '', '', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		bucketID, contentID, bucketID); err != nil {
 		t.Fatalf("insert existing versions: %v", err)
 	}
 
 	if _, err := NewMigrator(db).Migrate(ctx); err != nil {
-		t.Fatalf("apply inline data migration: %v", err)
+		t.Fatalf("upgrade from v0.1.2: %v", err)
 	}
 
+	for _, column := range appliedTableColumns(t, db, "object_versions") {
+		if column.Name == "inline_data" {
+			t.Fatal("object_versions contains an inline_data column")
+		}
+	}
 	var versions []struct {
 		VersionID string `bun:"version_id"`
 		ContentID *int64 `bun:"content_id"`
 		Size      int64  `bun:"size"`
-		HasInline bool   `bun:"has_inline"`
 	}
-	if err := db.NewRaw(`SELECT version_id, content_id, size, inline_data IS NOT NULL AS has_inline
+	if err := db.NewRaw(`SELECT version_id, content_id, size
 		FROM object_versions ORDER BY version_id`).Scan(ctx, &versions); err != nil {
 		t.Fatalf("read versions after migration: %v", err)
 	}
@@ -180,11 +192,16 @@ func TestInlineDataMigrationKeepsExistingVersions(t *testing.T) {
 		t.Fatalf("versions after migration = %d, want 2", len(versions))
 	}
 	data, marker := versions[0], versions[1]
-	if data.VersionID != "v-data" || data.ContentID == nil || *data.ContentID != contentID || data.Size != 1 || data.HasInline {
+	if data.VersionID != "v-data" || data.ContentID == nil || *data.ContentID != contentID || data.Size != 127 {
 		t.Fatalf("data version after migration = %+v", data)
 	}
-	if marker.VersionID != "v-marker" || marker.ContentID != nil || marker.Size != 0 || marker.HasInline {
+	if marker.VersionID != "v-marker" || marker.ContentID != nil || marker.Size != 0 {
 		t.Fatalf("delete marker after migration = %+v", marker)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO object_versions
+		(version_id, object_id, bucket_id, key, size, e_tag, created_at, updated_at)
+		VALUES ('v-empty', 1, ?, 'existing.txt', 0, 'empty', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
+		t.Fatalf("insert empty version after upgrade: %v", err)
 	}
 }
 

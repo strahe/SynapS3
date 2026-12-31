@@ -36,7 +36,7 @@ The secret key is shown only once. Store it in a client configuration file with 
 This MinIO Client example reads the credentials at a prompt so the secret key stays out of shell history:
 
 ```bash
-printf '%*s\n' 128 'hello synaps3' > hello.txt
+printf 'hello synaps3\n' > hello.txt
 printf 'S3 access key: '
 read -r S3_ACCESS_KEY
 printf 'S3 secret key: '
@@ -50,7 +50,7 @@ mc cp hello.txt synaps3/demo/hello.txt
 mc cat synaps3/demo/hello.txt
 ```
 
-`mc cat` prints the uploaded content. The sample file is padded to 128 characters so that it is stored on Filecoin; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
+`mc cat` prints `hello synaps3`.
 
 Uploads to a new bucket return `503 SlowDown` until SynapS3 finishes preparing its storage. Retry when the bucket is ready; see [S3 Requests Return SlowDown](../operations/troubleshooting.md#s3-requests-return-slowdown).
 

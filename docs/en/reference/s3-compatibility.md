@@ -14,7 +14,7 @@ description: Look up which S3 operations SynapS3 supports, its object limits, an
 ## Stable Limits
 
 - Object size: at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an [encrypted bucket](../concepts/data-visibility.md#encrypted-buckets). Larger objects are rejected with `EntityTooLarge`.
-- Objects smaller than 127 bytes are stored in the SynapS3 database, not on Filecoin. They have no replicas, so their durability is that of your database backups, and they are not encrypted in an encrypted bucket.
+- Empty objects, including directory markers, have only version metadata in PostgreSQL. All nonempty objects use the cache and Filecoin.
 - Object keys: valid UTF-8, no NUL character, at most 1,024 bytes.
 - Multipart uploads: at most 10,000 parts. The completed object must also be within the object size limit.
 
@@ -43,7 +43,7 @@ description: Look up which S3 operations SynapS3 supports, its object limits, an
 | Object | `HeadObject` | Supported | Returns custom metadata of the requested version. |
 | Object | `DeleteObject` | Supported | See [Versioning and Deletion](#versioning-and-deletion). |
 | Object | `DeleteObjects` | Supported | 1 to 1,000 keys. Reports failures per key; `Quiet=true` omits successful keys. |
-| Object | `CopyObject` | Supported | A source of at least 127 bytes must be in the cache or have a committed replica. |
+| Object | `CopyObject` | Supported | A nonempty source must be in the cache or have a committed replica. |
 | Object | `ListObjects` | Supported | Marker pagination. |
 | Object | `ListObjectsV2` | Supported | Continuation-token pagination. |
 | Object | `ListObjectVersions` | Supported | Lists versions and delete markers. |

@@ -5,7 +5,7 @@ description: Find where SynapS3 keeps its data, and how to back it up and restor
 
 # Runtime Data
 
-SynapS3 keeps its configuration and cached objects on local disk, and its metadata and objects smaller than 127 bytes in PostgreSQL. The cache can hold objects that are not on Filecoin yet, and the database records where every object is stored. Put both on durable storage, and back them up as described in [Back Up](#back-up). The cache directory and the directory that holds `config.toml` must be on a filesystem that supports `fsync` on directories, such as a local disk; otherwise SynapS3 cannot start or save its configuration.
+SynapS3 keeps its configuration and cached objects on local disk and its metadata in PostgreSQL. The cache can hold objects that are not on Filecoin yet, and the database records where every object is stored. Put both on durable storage, and back them up as described in [Back Up](#back-up). The cache directory and the directory that holds `config.toml` must be on a filesystem that supports `fsync` on directories, such as a local disk; otherwise SynapS3 cannot start or save its configuration.
 
 ## Layout
 
@@ -14,7 +14,7 @@ SynapS3 keeps its configuration and cached objects on local disk, and its metada
 | `config.toml` | `~/.synaps3/` | Settings and Admin credentials; often the database DSN and wallet private key. |
 | `admin-initial-password` | `~/.synaps3/` | Admin password written by a non-interactive `synaps3 init` or by `synaps3 admin-auth reset-password`. |
 | `cache/` | `~/.synaps3/cache/`, or `cache.dir` | Cached object data, including objects not yet stored on Filecoin, and the hidden identity file `.synaps3-cache-id`. Objects of encrypted buckets are encrypted here; parts of multipart uploads are not. |
-| PostgreSQL database | `database.dsn` | Buckets, objects, versions, replicas, tasks, wallet operations, S3 users, and the data of objects smaller than 127 bytes. S3 secret keys are stored in plaintext. |
+| PostgreSQL database | `database.dsn` | Buckets, objects, versions, replicas, tasks, wallet operations, and S3 users. S3 secret keys are stored in plaintext. |
 | Environment secrets | `.env` or host environment | Private key, DSN, and other overrides. The private key also decrypts [encrypted buckets](../concepts/data-visibility.md#encrypted-buckets). |
 
 In the Docker deployment, the files are in `/var/lib/synaps3/` on the `synaps3-data` volume, and the managed database is on the `synaps3-postgres-data` volume.
@@ -44,7 +44,7 @@ Back up the database as soon as the file exists, and after every cache takeover.
 
 ## Back Up
 
-The database can be backed up while SynapS3 runs. It holds the object index and the only copy of objects smaller than 127 bytes, so losing it loses everything written since its last backup. For production, use a PostgreSQL service that supports point-in-time recovery, and keep backups off-site. PostgreSQL describes the procedure in [Continuous Archiving and Point-in-Time Recovery](https://www.postgresql.org/docs/18/continuous-archiving.html). To restore after losing only the database, see [If the Database Is Lost](../operations/backup-recovery.md#if-the-database-is-lost).
+The database can be backed up while SynapS3 runs. It holds the object index. Restoring a backup loses everything written after that backup. For production, use a PostgreSQL service that supports point-in-time recovery, and keep backups off-site. PostgreSQL describes the procedure in [Continuous Archiving and Point-in-Time Recovery](https://www.postgresql.org/docs/18/continuous-archiving.html). To restore after losing only the database, see [If the Database Is Lost](../operations/backup-recovery.md#if-the-database-is-lost).
 
 The simple complete backup is the database and the cache from the same recovery point, taken while SynapS3 is stopped. Docker deployments can use the commands in [Back Up Docker Data](../getting-started/docker.md#back-up-docker-data).
 

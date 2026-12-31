@@ -39,7 +39,7 @@ Data moves through a node like this:
 3. Reads use the local cache, or a committed replica when the cache does not hold the object.
 4. Once the bucket's minimum durable replicas are committed, the cache eviction policy can remove the local copy.
 
-Objects smaller than 127 bytes skip the cache and Filecoin and are stored in PostgreSQL; see [Stable Limits](../reference/s3-compatibility.md#stable-limits).
+Empty objects need only version metadata in PostgreSQL. See [Stable Limits](../reference/s3-compatibility.md#stable-limits).
 
 Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. See [Data Visibility](../concepts/data-visibility.md).
 

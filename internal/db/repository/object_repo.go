@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -16,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/strahe/synaps3/internal/cacheeviction"
 	"github.com/strahe/synaps3/internal/model"
-	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/storagepull"
 	"github.com/uptrace/bun"
 )
@@ -968,17 +966,11 @@ func (r *BunObjectRepo) runMaybeTx(ctx context.Context, fn func(bun.IDB) error) 
 	return fn(r.db)
 }
 
-// withObjectVersionStorageColumns projects everything an object version does
-// not store. Content identity lives on storage_contents, cache residency on
-// object_cache, and pipeline position is a function of the copy rows; a version
-// held in the database has no content, so its checksum is computed from its own
-// bytes. Every read that returns a model.ObjectVersion must go through here, or
-// those fields come back as zero values rather than facts.
 func withObjectVersionStorageColumns(q *bun.SelectQuery, alias string) *bun.SelectQuery {
 	return q.
 		ColumnExpr(alias + ".*").
 		ColumnExpr("CASE WHEN current_object.current_version_id = " + alias + ".version_id THEN TRUE ELSE FALSE END AS is_current").
-		ColumnExpr("COALESCE(storage_content.plaintext_checksum, storage_content.checksum, encode(sha256(" + alias + ".inline_data), 'hex'), '') AS checksum").
+		ColumnExpr("CASE WHEN " + alias + ".is_delete_marker THEN '' ELSE COALESCE(storage_content.plaintext_checksum, storage_content.checksum, encode(sha256(''::bytea), 'hex')) END AS checksum").
 		ColumnExpr("storage_content.piece_cid AS piece_cid").
 		ColumnExpr("COALESCE(object_cache_entry.in_cache, FALSE) AS in_cache").
 		ColumnExpr("COALESCE(object_cache_entry.lost_on_takeover, FALSE) AS lost_on_takeover").
@@ -998,13 +990,9 @@ func currentVersionPredicateSQL(alias string) string {
 		".object_id AND current_pointer.current_version_id = " + alias + ".version_id)"
 }
 
-// objectVersionStateSQL derives where a version's bytes are. A version held in
-// the database reports that; one with content reports how far the content has
-// travelled, derived from its copies so the two cannot disagree. A delete
-// marker has neither and no pipeline to report.
 func objectVersionStateSQL(alias string) string {
-	return fmt.Sprintf("CASE WHEN %[1]s.inline_data IS NOT NULL THEN '%[2]s' WHEN %[1]s.content_id IS NULL THEN '%[3]s' ELSE (%[4]s) END",
-		alias, model.ObjectStateDatabase, model.ObjectStateCached, contentPipelineStateSQL())
+	return fmt.Sprintf("CASE WHEN NOT %[1]s.is_delete_marker AND %[1]s.size = 0 THEN '%[2]s' WHEN %[1]s.content_id IS NULL THEN '%[3]s' ELSE (%[4]s) END",
+		alias, model.ObjectStateEmpty, model.ObjectStateCached, contentPipelineStateSQL())
 }
 
 // contentPipelineStateSQL expects a storage_content alias in scope.
@@ -1044,7 +1032,7 @@ func objectVersionPermanentDeleteStateError(state model.ObjectState) error {
 		model.ObjectStateReplicating,
 		model.ObjectStateStored,
 		model.ObjectStateFailed,
-		model.ObjectStateDatabase:
+		model.ObjectStateEmpty:
 		return nil
 	default:
 		return ErrConflict
@@ -1742,9 +1730,6 @@ func restoreCurrentDeleteMarkerStack(ctx context.Context, db bun.IDB, bucketID i
 }
 
 func insertObjectVersion(ctx context.Context, db bun.IDB, version *model.ObjectVersion) error {
-	if size := int64(len(version.InlineData)); size >= objectlimits.MinFOCUploadSize {
-		return fmt.Errorf("object version holds %d bytes in the database, limit is %d: %w", size, objectlimits.MinFOCUploadSize-1, ErrInvalidInput)
-	}
 	metadata, err := json.Marshal(version.SystemMetadata)
 	if err != nil {
 		return fmt.Errorf("encoding object system metadata: %w", err)
@@ -1761,15 +1746,9 @@ func normalizeObjectVersion(version *model.ObjectVersion) {
 	if version.IsDeleteMarker {
 		version.SystemMetadata = model.ObjectSystemMetadata{}
 		version.ContentID = nil
-		version.InlineData = nil
 		version.Size = 0
 		version.ETag = ""
 		version.ContentType = ""
-	}
-	// A nil slice is written as NULL, which the shape constraint rejects for a
-	// version held in the database.
-	if version.InDatabase() && version.InlineData == nil {
-		version.InlineData = []byte{}
 	}
 }
 
@@ -1949,7 +1928,7 @@ func restoreSourceAlreadyCurrent(source, current *model.ObjectVersion) bool {
 	if source.VersionID == current.VersionID {
 		return true
 	}
-	if current.State == model.ObjectStateFailed || current.IsDeleteMarker || (!current.InCache && !current.InFilecoin && !current.InDatabase()) {
+	if current.State == model.ObjectStateFailed || current.IsDeleteMarker || (!current.InCache && !current.InFilecoin && !current.IsEmpty()) {
 		return false
 	}
 	return objectVersionsShareBytes(source, current) &&
@@ -1958,12 +1937,9 @@ func restoreSourceAlreadyCurrent(source, current *model.ObjectVersion) bool {
 		maps.Equal(current.Metadata, source.Metadata)
 }
 
-// objectVersionsShareBytes compares stored identity rather than a projection.
-// Identical bytes are one content row, or equal inline data for two versions
-// held in the database.
 func objectVersionsShareBytes(a, b *model.ObjectVersion) bool {
-	if a.InDatabase() || b.InDatabase() {
-		return a.InDatabase() && b.InDatabase() && bytes.Equal(a.InlineData, b.InlineData)
+	if a.IsEmpty() && b.IsEmpty() {
+		return true
 	}
 	return a.ContentID != nil && b.ContentID != nil && *a.ContentID == *b.ContentID
 }

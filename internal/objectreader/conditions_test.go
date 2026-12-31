@@ -111,8 +111,8 @@ func (r *metadataCheckReadCloser) Close() error {
 
 func TestMetadataCheckRunsAgainAfterCurrentVersionChanges(t *testing.T) {
 	contentID := int64(1)
-	old := &model.ObjectVersion{VersionID: "old", ObjectID: 1, ContentID: &contentID, ETag: "old-etag"}
-	replacement := &model.ObjectVersion{VersionID: "replacement", ObjectID: 1, ContentID: &contentID, ETag: "new-etag"}
+	old := &model.ObjectVersion{VersionID: "old", ObjectID: 1, ContentID: &contentID, Size: 6, ETag: "old-etag"}
+	replacement := &model.ObjectVersion{VersionID: "replacement", ObjectID: 1, ContentID: &contentID, Size: 6, ETag: "new-etag"}
 	repos := &repository.Repositories{
 		Buckets:  metadataCheckBucketRepository{},
 		Objects:  &metadataCheckObjectRepository{version: old, replacement: replacement},

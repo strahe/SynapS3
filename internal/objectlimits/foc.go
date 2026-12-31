@@ -10,7 +10,7 @@ import (
 
 const (
 	// MinFOCUploadSize is the smallest object SynapS3 sends to Filecoin.
-	MinFOCUploadSize = 127
+	MinFOCUploadSize = chain.MinUploadSize
 	// MaxFOCUploadSize is the raw payload of a 1 GiB padded piece. It is the
 	// stable object size limit, independent of the larger SDK upload maximum.
 	MaxFOCUploadSize = int64(chain.GiB * 127 / 128)

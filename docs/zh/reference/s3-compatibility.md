@@ -14,7 +14,7 @@ description: 查询 SynapS3 支持哪些 S3 操作、对象限制，以及版本
 ## 稳定限制
 
 - 对象大小：最大 1,065,353,216 字节，[加密存储桶](../concepts/data-visibility.md#加密存储桶)中最大 1,064,304,640 字节。超过的对象会被拒绝，返回 `EntityTooLarge`。
-- 小于 127 字节的对象保存在 SynapS3 的数据库里，不在 Filecoin 上。它们没有副本，持久性取决于数据库备份；在加密存储桶中也不加密。
+- 空对象（包括目录标记）只在 PostgreSQL 中保留版本元数据。所有非空对象都使用缓存和 Filecoin。
 - 对象键：合法 UTF-8，不含 NUL 字符，最长 1,024 字节。
 - 分段上传：最多 10,000 个分段。完成后的对象同样受对象大小限制。
 
@@ -43,7 +43,7 @@ description: 查询 SynapS3 支持哪些 S3 操作、对象限制，以及版本
 | Object | `HeadObject` | 支持 | 返回所请求版本的自定义元数据。 |
 | Object | `DeleteObject` | 支持 | 见[版本控制与删除](#版本控制与删除)。 |
 | Object | `DeleteObjects` | 支持 | 1 到 1,000 个键。按键报告失败；`Quiet=true` 时不列出成功的键。 |
-| Object | `CopyObject` | 支持 | 不小于 127 字节的源对象必须在缓存中，或有已提交的副本。 |
+| Object | `CopyObject` | 支持 | 非空源对象必须在缓存中，或有已提交的副本。 |
 | Object | `ListObjects` | 支持 | Marker 分页。 |
 | Object | `ListObjectsV2` | 支持 | Continuation token 分页。 |
 | Object | `ListObjectVersions` | 支持 | 列出版本和删除标记。 |

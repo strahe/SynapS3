@@ -247,7 +247,7 @@ func TestEncryptedBucketRejectsContentWithoutEncryptionMetadata(t *testing.T) {
 	tb := newTestBackend(t)
 	const bucket = "encrypted-missing-metadata"
 	seedEncryptedBucket(t, tb, bucket)
-	putTestObject(t, tb, bucket, "source.bin", validTestObjectBody("plain"))
+	putTestObject(t, tb, bucket, "source.bin", "plain")
 
 	if err := readObjectError(t, tb, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("source.bin")}); err == nil {
 		t.Fatal("GetObject served unencrypted content in an encrypted bucket")
@@ -520,16 +520,5 @@ func TestEncryptedBucketMultipartUpload(t *testing.T) {
 	data, _ = readObject(t, tb, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(copyKey)})
 	if !bytes.Equal(data, object) {
 		t.Fatal("the object assembled from a copied part does not hold the source object")
-	}
-
-	// Inline objects stay unencrypted even in an encrypted bucket.
-	small := completeMultipartTestObject(t, tb, bucket, "small.bin", []string{"tiny"})
-	version, err := tb.repos.Objects.GetVersionByID(t.Context(), small.VersionID)
-	if err != nil || version == nil || version.ContentID != nil {
-		t.Fatalf("small multipart version = %+v, err=%v; want one without content", version, err)
-	}
-	data, _ = readObject(t, tb, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("small.bin")})
-	if string(data) != "tiny" {
-		t.Fatalf("small multipart object = %q", data)
 	}
 }

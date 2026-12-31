@@ -373,10 +373,9 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 
 	versionID := model.NewVersionID()
 
-	// An object held in the database is not encrypted.
 	var seal *sealing
 	var form cache.StoredForm
-	if key := objectcrypt.KeyOf(bucket); key != nil && totalSize >= objectlimits.MinFOCUploadSize {
+	if key := objectcrypt.KeyOf(bucket); key != nil && totalSize > 0 {
 		seal = &sealing{crypt: b.crypt, key: *key}
 		form = seal.form
 	}
@@ -444,13 +443,7 @@ func (b *SynapseBackend) CompleteMultipartUpload(ctx context.Context, input *s3.
 		return txRepos.Multiparts.DeletePartsExcept(ctx, uploadID, partNumbers)
 	}
 
-	if staged.size < objectlimits.MinFOCUploadSize {
-		data, err := readStaged(file)
-		if err != nil {
-			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(fmt.Errorf("reading assembled parts: %w", err))
-		}
-		holdInDatabase(version, data)
-		version.ETag = s3ETag
+	if staged.size == 0 {
 		if err := b.repos.WithTx(ctx, finish); err != nil {
 			return s3response.CompleteMultipartUploadResult{}, "", contentWriteError(err)
 		}

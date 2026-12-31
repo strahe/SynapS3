@@ -4,7 +4,7 @@ SynapS3 is a self-hosted S3 gateway for Filecoin. Its [APIs and workers](interna
 
 ## Assets and Data Flow
 
-- **Objects.** SynapS3 acknowledges writes after storing the bytes locally and committing the version to PostgreSQL. Objects under 127 bytes live only in PostgreSQL. Larger objects may exist only in cache until upload. Versions within a bucket can share content.
+- **Objects.** SynapS3 acknowledges writes after storing the bytes locally and committing the version to PostgreSQL. Empty objects have only version metadata. Nonempty objects may exist only in cache until upload. Versions within a bucket can share content.
 - **Secrets and funds.** Configuration and environment variables supply Admin secrets and the wallet key for FIL and USDFC. Database backups include plaintext S3 secret keys and may contain signed transactions.
 - **Releases.** The gateway image includes the dashboard and runs with deployment credentials.
 

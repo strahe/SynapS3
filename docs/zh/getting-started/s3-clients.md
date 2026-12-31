@@ -26,10 +26,12 @@ CLI 需要 Admin 密码，见 [Admin 命令](../reference/cli.md#admin-命令)�
 
 任何人都能下载存到 Filecoin 的数据。对于加密存储桶，从 Filecoin 下载到的只有密文。存储桶名称在链上公开，名称中不要包含敏感信息。见[数据可见性](../concepts/data-visibility.md)。
 
-对象大小不能超过 1,065,353,216 字节，加密存储桶中不能超过 1,064,304,640 字节。对象键和分段上传的限制见[稳定限制](../reference/s3-compatibility.md#稳定限制)。示例上传下面这个测试文件，它补齐到 128 个字符，这样会存到 Filecoin：
+对象大小不能超过 1,065,353,216 字节，加密存储桶中不能超过 1,064,304,640 字节。对象键和分段上传的限制见[稳定限制](../reference/s3-compatibility.md#稳定限制)。
+
+创建以下示例使用的测试文件。
 
 ```bash
-printf '%*s\n' 128 'hello synaps3' > hello.txt
+printf 'hello synaps3\n' > hello.txt
 ```
 
 ## AWS CLI

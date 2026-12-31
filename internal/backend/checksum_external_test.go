@@ -23,7 +23,7 @@ func TestPutObjectBadChecksumPreservesCurrentVersionAndCapacity(t *testing.T) {
 	bucket := seedActiveBucket(t, tb, "bad-object-checksum")
 	first := putValidTestObjectOutput(t, tb, bucket.Name, "object", "original object")
 	baseline := tb.cache.CapacitySnapshot()
-	body := validTestObjectBody("replacement object")
+	body := "replacement object"
 	wrong := sha256.Sum256([]byte("different bytes"))
 	_, err := tb.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket: &bucket.Name, Key: aws.String("object"), Body: strings.NewReader(body),

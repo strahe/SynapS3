@@ -127,42 +127,38 @@ func TestCurrentSchemaConstraintsRejectInvalidWrites(t *testing.T) {
 			t.Fatalf("insert approval confirmed without transaction: %v", err)
 		}
 
-		// A data version is bytes plus a name: content holds the bytes or the
-		// version holds them inline, never both and never neither. A delete marker
-		// carries no bytes.
 		if _, err := db.ExecContext(t.Context(),
 			`INSERT INTO objects (id, bucket_id, key, created_at, updated_at) VALUES (1, ?, 'failure-shape.txt', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
 			t.Fatalf("insert object: %v", err)
 		}
 		contentID := insertSchemaTestContent(t, db, bucketID, "v-shape-origin")
+		if _, err := db.Exec("UPDATE storage_contents SET content_size = 0 WHERE id = ?", contentID); err != nil {
+			t.Fatal(err)
+		}
+		mustRejectStatement(t, db, `INSERT INTO object_versions
+			(version_id, object_id, bucket_id, key, content_id, size, e_tag, created_at, updated_at)
+			VALUES ('v-empty-with-content', 1, ?, 'failure-shape.txt', ?, 0, 'etag', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID, contentID)
 		mustRejectStatement(t, db, `INSERT INTO object_versions
 			(version_id, object_id, bucket_id, key, content_id, size, e_tag, content_type,
 			 metadata, is_delete_marker, created_at, updated_at)
 			VALUES ('v-marker-with-content', 1, ?, 'failure-shape.txt', ?, 0, '',
 			 '', '{}', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID, contentID)
 		for name, values := range map[string]string{
-			"marker with inline data":      `NULL, ''::bytea, 0, '', '', TRUE`,
-			"content and inline data":      strconv.FormatInt(contentID, 10) + `, '\x61'::bytea, 1, 'etag', 'text/plain', FALSE`,
-			"neither content nor inline":   `NULL, NULL, 1, 'etag', 'text/plain', FALSE`,
-			"inline data longer than size": `NULL, '\x6162'::bytea, 1, 'etag', 'text/plain', FALSE`,
+			"nonempty without content": "1, 'etag', 'text/plain', FALSE",
+			"empty without etag":       "0, '', 'text/plain', FALSE",
+			"marker with etag":         "0, 'etag', '', TRUE",
+			"marker with content type": "0, '', 'text/plain', TRUE",
 		} {
 			t.Run(name, func(t *testing.T) {
 				mustRejectStatement(t, db, `INSERT INTO object_versions
-					(version_id, object_id, bucket_id, key, content_id, inline_data, size, e_tag, content_type,
-					 is_delete_marker, created_at, updated_at)
-					VALUES ('v-invalid-shape', 1, ?, 'failure-shape.txt', `+values+`,
-					 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID)
+					(version_id, object_id, bucket_id, key, size, e_tag, content_type, is_delete_marker, created_at, updated_at)
+					VALUES ('v-invalid-shape', 1, ?, 'failure-shape.txt', `+values+`, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID)
 			})
 		}
-		for versionID, values := range map[string]string{
-			"v-inline-empty": `''::bytea, 0`,
-			"v-inline-bytes": `'\x6162'::bytea, 2`,
-		} {
-			if _, err := db.Exec(`INSERT INTO object_versions
-				(version_id, object_id, bucket_id, key, inline_data, size, e_tag, content_type, is_delete_marker, created_at, updated_at)
-				VALUES (?, 1, ?, 'failure-shape.txt', `+values+`, 'etag', 'text/plain', FALSE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, versionID, bucketID); err != nil {
-				t.Fatalf("insert version %s held in the database: %v", versionID, err)
-			}
+		if _, err := db.Exec(`INSERT INTO object_versions
+			(version_id, object_id, bucket_id, key, size, e_tag, created_at, updated_at)
+			VALUES ('v-empty', 1, ?, 'failure-shape.txt', 0, 'etag', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, bucketID); err != nil {
+			t.Fatalf("insert empty version: %v", err)
 		}
 		if _, err := db.Exec(`INSERT INTO object_versions
 			(version_id, object_id, bucket_id, key, size, e_tag, content_type, is_delete_marker, created_at, updated_at)

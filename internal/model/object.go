@@ -9,11 +9,7 @@ import (
 	"github.com/uptrace/bun"
 )
 
-// ObjectState is a derived view of where a version's bytes are: how far its
-// content has travelled through the storage pipeline, or database for a version
-// that keeps its bytes in its own row. It is computed on read and is
-// deliberately not a stored column: persisting it would duplicate facts the
-// copies and the version already own.
+// ObjectState is derived from the version and its content's storage progress.
 type ObjectState string
 
 const (
@@ -23,7 +19,7 @@ const (
 	ObjectStateReplicating ObjectState = "replicating"
 	ObjectStateStored      ObjectState = "stored"
 	ObjectStateFailed      ObjectState = "failed"
-	ObjectStateDatabase    ObjectState = "database"
+	ObjectStateEmpty       ObjectState = "empty"
 )
 
 // ContentCacheKey returns the local cache path for one content payload. Cache
@@ -62,13 +58,11 @@ type ObjectSystemMetadata struct {
 type ObjectVersion struct {
 	bun.BaseModel `bun:"table:object_versions"`
 
-	VersionID string `bun:"type:text,pk"`
-	ObjectID  int64  `bun:",notnull"`
-	BucketID  int64  `bun:",notnull"`
-	Key       string `bun:"type:text,notnull"`
-	// A data version sets exactly one of ContentID and InlineData.
+	VersionID         string               `bun:"type:text,pk"`
+	ObjectID          int64                `bun:",notnull"`
+	BucketID          int64                `bun:",notnull"`
+	Key               string               `bun:"type:text,notnull"`
 	ContentID         *int64               `bun:",nullzero"`
-	InlineData        []byte               `bun:"type:bytea" json:"-"`
 	Size              int64                `bun:",notnull"`
 	ETag              string               `bun:"type:text,notnull"`
 	ContentType       string               `bun:"type:text,notnull,default:'application/octet-stream'"`
@@ -82,7 +76,6 @@ type ObjectVersion struct {
 	// Everything below is projected by repository reads rather than stored.
 	// Durability and pipeline position are functions of the copy rows, cache
 	// residency belongs to object_cache, and "current" is the object's pointer.
-	// The checksum belongs to the content, or is computed from InlineData.
 	IsCurrent       bool        `bun:",scanonly"`
 	Checksum        string      `bun:",scanonly"`
 	PieceCID        *string     `bun:"type:text,scanonly"`
@@ -107,9 +100,8 @@ func (v *ObjectVersion) CacheKey() string {
 	return ContentCacheKey(*v.ContentID)
 }
 
-// InDatabase reports whether this version keeps its bytes in InlineData.
-func (v *ObjectVersion) InDatabase() bool {
-	return v != nil && !v.IsDeleteMarker && v.ContentID == nil
+func (v *ObjectVersion) IsEmpty() bool {
+	return v != nil && !v.IsDeleteMarker && v.Size == 0
 }
 
 // ObjectCache records local cache residency for one content payload. Two

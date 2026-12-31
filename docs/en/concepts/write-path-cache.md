@@ -5,7 +5,7 @@ description: Learn when SynapS3 reports a write as successful, how reads use the
 
 # Write Path and Cache
 
-SynapS3 returns success for an S3 write only after the object data is stored in the local cache, or in PostgreSQL for an object smaller than 127 bytes, and its metadata is committed to PostgreSQL. If either step fails, the client receives an error. Filecoin storage starts after the response, so write latency does not depend on storage providers.
+SynapS3 returns success for an S3 write only after it caches any nonempty object data locally and commits the version metadata to PostgreSQL. If either step fails, the client receives an error. Filecoin storage starts after the response, so write latency does not depend on storage providers.
 
 ## Writes
 
@@ -13,11 +13,11 @@ SynapS3 returns success for an S3 write only after the object data is stored in 
 - The response carries an S3-compatible ETag; multipart uploads return the S3 multipart ETag.
 - Writing bytes that the bucket already holds creates a new version without another Filecoin upload, unless the bucket is [encrypted](./data-visibility.md#encrypted-buckets).
 - Completing a multipart upload needs cache space for both the parts and the assembled object. SynapS3 cleans up the parts after completion or abort.
-- An object smaller than 127 bytes does not use the cache, so it is accepted even when the cache is full. Parts of a multipart upload use the cache whatever the size of the completed object.
+- A PUT of an empty object succeeds even when the cache is full. Parts of a multipart upload use the cache whatever the size of the completed object.
 
 ## Reads
 
-`GetObject` reads from the local cache. On a cache miss, SynapS3 reads a committed replica from a storage provider, verifies the complete object before delivering the last bytes, and after a complete read attempts to restore it to the cache unless `cache.eviction_policy` is `after_upload`. A range request on a cache miss still downloads the whole object for verification. A read that the client closes early leaves no partial cache entry. An object smaller than 127 bytes is read from PostgreSQL.
+`GetObject` reads from the local cache. On a cache miss, SynapS3 reads a committed replica from a storage provider, verifies the complete object before delivering the last bytes, and after a complete read attempts to restore it to the cache unless `cache.eviction_policy` is `after_upload`. A range request on a cache miss still downloads the whole object for verification. A read that the client closes early leaves no partial cache entry. For an empty object, SynapS3 returns an empty body using only the version metadata.
 
 These reads mark a cached version as recently used for `lru` eviction: S3 reads, including range reads; `CopyObject` sources read from the cache; dashboard downloads; and version restores. `HeadObject` and background uploads do not.
 

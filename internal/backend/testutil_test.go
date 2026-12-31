@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
-	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/storagecleanup"
 	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/synapse"
@@ -246,13 +244,6 @@ func newTestCache(t *testing.T, maxBytes int64) cache.Cache {
 		t.Fatalf("creating test cache: %v", err)
 	}
 	return c
-}
-
-func validTestObjectBody(seed string) string {
-	if len(seed) >= objectlimits.MinFOCUploadSize {
-		return seed
-	}
-	return seed + strings.Repeat(".", objectlimits.MinFOCUploadSize-len(seed))
 }
 
 func testSHA256Hex(body string) string {

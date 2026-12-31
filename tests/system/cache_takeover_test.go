@@ -71,8 +71,8 @@ func testSystemCacheTakeover(t *testing.T, keepIdentityFile, encrypted bool) {
 	storedKey, storedContent := "stored.bin", bytes.Repeat([]byte("stored at providers\n"), 64)
 	put(storedKey, storedContent)
 	waitForObject(t, admin, bucket, storedKey, func(item e2e.ObjectListItem) bool { return item.State == "stored" && item.Location.Filecoin })
-	smallKey, smallContent := "small.bin", bytes.Repeat([]byte("s"), 100)
-	put(smallKey, smallContent)
+	const emptyKey = "empty.bin"
+	put(emptyKey, nil)
 	harness.HoldUploadPlanning(true)
 	const lostKey, sharedKey = "lost.bin", "shared.bin"
 	lostContent := bytes.Repeat([]byte("only in the cache\n"), 64)
@@ -145,7 +145,7 @@ func testSystemCacheTakeover(t *testing.T, keepIdentityFile, encrypted bool) {
 	}
 	start()
 	e2e.AssertS3Object(t, ctx, s3Client, bucket, storedKey, storedContent, sha256.Sum256(storedContent))
-	e2e.AssertS3Object(t, ctx, s3Client, bucket, smallKey, smallContent, sha256.Sum256(smallContent))
+	e2e.AssertS3Object(t, ctx, s3Client, bucket, emptyKey, nil, sha256.Sum256(nil))
 	assertUnavailable := func(key string) {
 		t.Helper()
 		var noSuchKey *types.NoSuchKey
