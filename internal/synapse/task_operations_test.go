@@ -64,6 +64,15 @@ func TestProviderCandidateWaitKeepsProbeFailures(t *testing.T) {
 
 func TestTaskStoreSessionStages(t *testing.T) {
 	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			testStoreSessionStages(t, status)
+		})
+	}
+}
+
+func testStoreSessionStages(t *testing.T, finalizeStatus int) {
+	t.Helper()
 	payload := bytes.Repeat([]byte{0xab}, 512)
 	info, err := piece.CalculateFromBytes(payload)
 	if err != nil {
@@ -94,7 +103,7 @@ func TestTaskStoreSessionStages(t *testing.T) {
 			if decodeErr := json.NewDecoder(r.Body).Decode(&body); decodeErr != nil || body.PieceCID != info.CIDv2.String() {
 				t.Errorf("finalize identity mismatch: %s, %v", body.PieceCID, decodeErr)
 			}
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(finalizeStatus)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
@@ -145,6 +154,8 @@ func TestTaskStoreSessionErrorsPreserveHTTPStatus(t *testing.T) {
 	}{
 		{name: "upload missing", status: http.StatusNotFound, want: ErrStoreSessionMissing},
 		{name: "upload claimed", status: http.StatusConflict, want: ErrStoreSessionClaimed},
+		{name: "upload unexpected OK", status: http.StatusOK},
+		{name: "finalize not complete", finalize: true, status: http.StatusAccepted},
 		{name: "finalize missing", finalize: true, status: http.StatusNotFound, want: ErrStoreSessionMissing},
 		{name: "finalize incomplete", finalize: true, status: http.StatusConflict, want: ErrStoreSessionIncomplete},
 		{name: "provider unavailable", status: http.StatusServiceUnavailable},

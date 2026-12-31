@@ -370,8 +370,7 @@ func TestAPITasksHidesStaleRunningWaitWithoutInventingStart(t *testing.T) {
 }
 
 func TestAPIStorageTaskDiagnosticsStayOutOfCurrentAndPastAttempts(t *testing.T) {
-	f := newAdminTaskFixture(t)
-	const diagnostic = "provider returned HTTP 503: private diagnostic"
+	const diagnostic = "pdp: POST https://provider.example/pdp/piece/pull: HTTP 503: private diagnostic"
 	for _, tc := range []struct {
 		taskType model.TaskType
 		pending  repository.TaskTransition
@@ -379,6 +378,13 @@ func TestAPIStorageTaskDiagnosticsStayOutOfCurrentAndPastAttempts(t *testing.T) 
 		wantLive string
 		wantStop string
 	}{
+		{
+			model.TaskTypeStoragePull,
+			repository.TaskTransition{FailureReason: new("pull_request_failed"), IncrementRetry: true},
+			"pull_outcome_unknown",
+			"Could not confirm the transfer status.",
+			"Could not confirm whether the data was replicated.",
+		},
 		{
 			model.TaskTypeStorageDataSetRetire,
 			repository.TaskTransition{WaitReason: new("provider_confirmation"), StatusMessage: new("Waiting for data set retirement")},
@@ -395,6 +401,7 @@ func TestAPIStorageTaskDiagnosticsStayOutOfCurrentAndPastAttempts(t *testing.T) 
 		},
 	} {
 		t.Run(string(tc.taskType), func(t *testing.T) {
+			f := newAdminTaskFixture(t)
 			row := f.enqueue(t, tc.taskType, string(tc.taskType), time.Now(), "", "")
 			path := "/api/v1/tasks/" + strconv.FormatInt(row.ID, 10)
 			tc.pending.Status, tc.pending.ResumeMode = model.TaskStatusPending, model.TaskResumeModeRecover
@@ -425,13 +432,41 @@ func TestAPIStorageTaskDiagnosticsStayOutOfCurrentAndPastAttempts(t *testing.T) 
 				t.Fatal(err)
 			}
 			check("failed", tc.wantStop)
-			rr := f.request(http.MethodGet, path+"/history", nil)
-			var history taskListResponse
-			decodeJSON(t, rr, &history)
-			if rr.Code != http.StatusOK || len(history.Tasks) != 1 || history.Tasks[0].LastError == nil || *history.Tasks[0].LastError != tc.wantStop {
-				t.Fatalf("history = %d %s", rr.Code, rr.Body.String())
+			for _, endpoint := range []string{"/api/v1/tasks?type=" + string(tc.taskType), path + "/history"} {
+				rr := f.request(http.MethodGet, endpoint, nil)
+				var page taskListResponse
+				decodeJSON(t, rr, &page)
+				if rr.Code != http.StatusOK || len(page.Tasks) != 1 || page.Tasks[0].LastError == nil || *page.Tasks[0].LastError != tc.wantStop {
+					t.Fatalf("%s = %d %s", endpoint, rr.Code, rr.Body.String())
+				}
 			}
 		})
+	}
+}
+
+func TestPullTaskLastError(t *testing.T) {
+	t.Parallel()
+	if got := taskLastError(model.TaskTypeStoragePull, nil, nil); got != nil {
+		t.Fatalf("unexpected error for a transfer without a failure: %q", *got)
+	}
+	for _, tc := range []struct {
+		reason *string
+		want   string
+	}{
+		{new("pull_failed"), "Could not replicate data between storage providers."},
+		{new("pull_payment_terminated"), "Could not replicate data. Data set payments ended."},
+		{new("attempts_exhausted"), "Could not complete replication after repeated attempts."},
+		{new("pull_completion_record_failed"), "Could not confirm the transfer status."},
+		{new("pull_acceptance_record_failed"), "Could not confirm the transfer status."},
+		{new("unrecognized_failure"), "Could not confirm the transfer status."},
+		{nil, "Could not confirm the transfer status."},
+	} {
+		got := taskLastError(model.TaskTypeStoragePull, tc.reason, new("private diagnostic"))
+		if got == nil {
+			t.Errorf("missing pull task error, want %q", tc.want)
+		} else if *got != tc.want {
+			t.Errorf("pull task error = %q, want %q", *got, tc.want)
+		}
 	}
 }
 
