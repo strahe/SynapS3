@@ -34,7 +34,7 @@ jobs:
       SYNAPS3_POSTGRES_TEST_DSN: postgres://postgres:postgres@localhost:5432/synaps3_test?sslmode=disable
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Go
         id: go
@@ -42,7 +42,7 @@ jobs:
 
       - name: Restore Go modules
         id: modules_cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -53,7 +53,7 @@ jobs:
 
       - name: Restore compiled Go packages
         id: build_cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         timeout-minutes: 1
         continue-on-error: true
         env:

@@ -27,6 +27,8 @@ synaps3 admin settings get
 | `filecoin.private_key` | Wallet private key. Without it, SynapS3 starts in setup mode. Set it in the file or `SYNAPS3_FILECOIN_PRIVATE_KEY`; the dashboard cannot set it. |
 | `admin.auth.password_hash`, `admin.auth.session_secret` | Required while `admin.auth.enabled = true`. `synaps3 init` creates both. `synaps3 admin-auth reset-password --config <path>` sets a new password and rotates the session secret, which signs out all browser sessions. |
 
+In the query parameters of `database.dsn` or `SYNAPS3_DATABASE_DSN`, encode spaces as `%20`. For example, use `options=-c%20statement_timeout%3D10000` to set a 10-second statement timeout. A literal plus sign can be written as `+` or `%2B`.
+
 A database is bound to the first wallet address and Filecoin network that use it. Starting with another wallet or network fails with `database belongs to another Filecoin wallet or network`. You can change `filecoin.rpc_url` to another endpoint on the same network.
 
 Keep the configuration file, `.env`, and other credential files at mode `0600`, and keep private keys out of commits, images, and shell history.

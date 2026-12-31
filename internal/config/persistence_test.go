@@ -504,6 +504,15 @@ func TestSaveForSettingsGeneratedTOMLCommentsAndPreservesAbsentManualFields(t *t
 	}
 }
 
+func TestSaveRejectsInvalidUTF8InTrustedProxies(t *testing.T) {
+	cfg := validConfig()
+	cfg.Admin.TrustedProxies = []string{"127.0.0.1", "\xff"}
+	err := Save(filepath.Join(t.TempDir(), "config.toml"), cfg)
+	if err == nil || !strings.Contains(err.Error(), "admin.trusted_proxies") {
+		t.Fatalf("Save() error = %v, want invalid trusted proxy encoding", err)
+	}
+}
+
 func TestGeneratedConfigRejectsInvalidUTF8BeforePublication(t *testing.T) {
 	for _, tt := range []struct {
 		name     string

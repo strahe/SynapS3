@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -401,11 +402,20 @@ func renderTOMLField(b *bytes.Buffer, field initFieldDescriptor) error {
 	if !field.Enabled && meta.Secret {
 		value = ""
 	}
-	encoded, err := toml.Marshal(value)
+	values, _ := value.([]string)
+	if s, ok := value.(string); ok {
+		values = []string{s}
+	}
+	for _, s := range values {
+		if !utf8.ValidString(s) {
+			return fmt.Errorf("encoding config field %s: invalid UTF-8", field.Field)
+		}
+	}
+	encoded, err := toml.Marshal(map[string]any{field.Key: value})
 	if err != nil {
 		return fmt.Errorf("encoding config field %s: %w", field.Field, err)
 	}
-	writeTOMLValueLine(b, !field.Enabled, field.Key+" = "+string(encoded))
+	writeTOMLValueLine(b, !field.Enabled, strings.TrimSuffix(string(encoded), "\n"))
 	return nil
 }
 

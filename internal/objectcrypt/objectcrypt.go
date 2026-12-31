@@ -11,6 +11,7 @@ package objectcrypt
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -89,7 +90,10 @@ func New(privateKey string) (*Service, error) {
 
 func NewWithSigner(wallet signer.StorageSigner) *Service {
 	return &Service{
-		signer: wallet,
+		signer: keysmith.SignerFunc(func(_ context.Context, req keysmith.SignRequest) ([]byte, error) {
+			digest := req.Digest()
+			return wallet.SignHash(digest[:])
+		}),
 		owner:  keysmith.Address(wallet.EVMAddress()),
 		groups: make(map[keysmith.GroupKeyID]*keysmith.GroupKey),
 	}
@@ -103,7 +107,7 @@ func (s *Service) Owner() common.Address {
 // NewBucketKey creates the group key of a new encrypted bucket.
 func (s *Service) NewBucketKey() (BucketKey, error) {
 	id := keysmith.NewGroupKeyID()
-	group, err := keysmith.DeriveGroupKey(s.signer, keysmith.GroupKeyRef{Owner: s.owner, GroupKeyID: id})
+	group, err := keysmith.DeriveGroupKey(context.Background(), s.signer, keysmith.GroupKeyRef{Owner: s.owner, GroupKeyID: id})
 	if err != nil {
 		return BucketKey{}, fmt.Errorf("objectcrypt: deriving a new group key: %w", err)
 	}
@@ -128,7 +132,7 @@ func (s *Service) groupKey(key BucketKey) (*keysmith.GroupKey, error) {
 		}
 		return group, nil
 	}
-	group, err := keysmith.DeriveGroupKey(s.signer, keysmith.GroupKeyRef{Owner: s.owner, GroupKeyID: id}, keysmith.WithCommitment(commitment))
+	group, err := keysmith.DeriveGroupKey(context.Background(), s.signer, keysmith.GroupKeyRef{Owner: s.owner, GroupKeyID: id}, keysmith.WithCommitment(commitment))
 	if errors.Is(err, keysmith.ErrCommitmentMismatch) {
 		return nil, ErrKeyMismatch
 	}

@@ -202,6 +202,10 @@ func (*walletSDKBackend) BalanceAt(context.Context, common.Address, *big.Int) (*
 	return nil, errors.New("unexpected SDK native balance query")
 }
 
+func (*walletSDKBackend) TransactionByHash(context.Context, common.Hash) (*ethtypes.Transaction, bool, error) {
+	return nil, false, errors.New("unexpected SDK transaction lookup")
+}
+
 func (b *walletSDKBackend) TransactionReceipt(_ context.Context, hash common.Hash) (*ethtypes.Receipt, error) {
 	close(b.receiptChecked)
 	return &ethtypes.Receipt{TxHash: hash, Status: ethtypes.ReceiptStatusSuccessful}, nil

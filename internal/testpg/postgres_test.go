@@ -2,6 +2,7 @@ package testpg
 
 import (
 	"database/sql"
+	"maps"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -72,32 +73,31 @@ func TestSchemaDSNIsolationAndCleanup(t *testing.T) {
 
 func TestSchemaDSNPreservesConnectionParameters(t *testing.T) {
 	for name, dsn := range map[string]string{
-		"URL":     "postgresql://tester:password@localhost:6543/testing?sslmode=disable&application_name=schema-test&connect_timeout=5&search_path=public&options=-c%20statement_timeout%3D10000",
-		"keyword": "host=localhost port=6543 user=tester password='pass word' dbname=testing sslmode=disable application_name=schema-test connect_timeout=5 search_path=public options='-c statement_timeout=10000'",
+		"URL":                   "postgresql://tester:password@localhost:6543/testing?sslmode=disable&application_name=schema+test&connect_timeout=5&search_path=public&options=-c%20statement_timeout%3D10000",
+		"keyword":               "host=localhost port=6543 user=tester password='pass word' dbname=testing sslmode=disable application_name=schema+test connect_timeout=5 search_path=public options='-c statement_timeout=10000'",
+		"Unix socket":           "postgresql://%2Fvar%2Frun%2Fpostgresql/testing",
+		"literal hash":          "postgres://localhost/testing?application_name=my#test",
+		"empty query":           "postgres://localhost/testing?",
+		"trailing separator":    "postgres://localhost/testing?application_name=test&",
+		"question mark in user": "postgres://test?user@localhost/testing",
 	} {
 		t.Run(name, func(t *testing.T) {
-			config, err := pgx.ParseConfig(withSchema(dsn, "test_private"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if config.Host != "localhost" || config.Port != 6543 || config.User != "tester" || config.Database != "testing" || config.TLSConfig != nil || config.ConnectTimeout.Seconds() != 5 {
-				t.Fatal("connection settings changed")
-			}
-			for key, want := range map[string]string{
-				"search_path":      "test_private",
-				"application_name": "schema-test",
-				"options":          "-c statement_timeout=10000",
-			} {
-				if got := config.RuntimeParams[key]; got != want {
-					t.Errorf("%s=%q, want %q", key, got, want)
-				}
-			}
 			original, err := pgx.ParseConfig(dsn)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if config.Password != original.Password {
-				t.Error("password changed")
+			config, err := pgx.ParseConfig(withSchema(dsn, "test_private"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if config.Host != original.Host || config.Port != original.Port || config.Database != original.Database ||
+				config.User != original.User || config.Password != original.Password ||
+				config.ConnectTimeout != original.ConnectTimeout || (config.TLSConfig == nil) != (original.TLSConfig == nil) {
+				t.Fatal("connection settings changed")
+			}
+			original.RuntimeParams["search_path"] = "test_private"
+			if !maps.Equal(config.RuntimeParams, original.RuntimeParams) {
+				t.Fatal("unexpected runtime parameters after setting search_path")
 			}
 		})
 	}

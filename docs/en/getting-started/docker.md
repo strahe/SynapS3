@@ -303,6 +303,8 @@ Follow [If the Database Is Lost](../operations/backup-recovery.md#if-the-databas
 
 ## Upgrade
 
+If you use an external PostgreSQL server, check the [query parameters](../configuration/model.md#required-settings) in `SYNAPS3_DATABASE_DSN` before upgrading. To avoid connection failures, replace only the `+` signs that represent spaces with `%20`.
+
 Back up first, then check out the new release:
 
 ```bash

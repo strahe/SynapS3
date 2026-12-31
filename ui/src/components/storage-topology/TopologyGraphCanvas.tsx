@@ -14,8 +14,9 @@ import {
   PanOnScrollMode,
   Position,
   ReactFlow,
+  useNodesInitialized,
   useReactFlow,
-  useStore,
+  useViewportStore,
 } from '@xyflow/react'
 import { Database, Gauge } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
@@ -146,7 +147,7 @@ export default function TopologyGraphCanvas({
           nodeTypes={graphNodeTypes}
           minZoom={0.12}
           maxZoom={1.8}
-          colorMode={colorMode}
+          forceColorMode={colorMode}
           nodesDraggable={false}
           nodesConnectable={false}
           edgesReconnectable={false}
@@ -196,14 +197,9 @@ function TopologyViewport({
     FlowNode,
     FlowEdge
   >()
-  const nodesMeasured = useStore((state) => {
-    for (const node of state.nodeLookup.values()) {
-      if (!node.hidden && (!node.measured.width || !node.measured.height)) return false
-    }
-    return state.nodeLookup.size > 0
-  })
-  const width = useStore((state) => state.width)
-  const height = useStore((state) => state.height)
+  const nodesMeasured = useNodesInitialized()
+  const width = useViewportStore((state) => state.width)
+  const height = useViewportStore((state) => state.height)
   const initialization = useRef<Promise<boolean> | null>(null)
   const handledFocusKey = useRef<string | null>(null)
   const focusKey = focusRequest?.key

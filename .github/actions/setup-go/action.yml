@@ -18,7 +18,7 @@ inputs:
     default: '22'
   pnpm-version:
     description: pnpm version used by the production UI build.
-    default: '12.26.0'
+    default: '12.31.0'
 outputs:
   gocache:
     description: Compiled Go package cache directory.
@@ -38,7 +38,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v6
+    - uses: actions/setup-go@v7
       if: inputs.install-go == 'true'
       with:
         go-version-file: go.mod

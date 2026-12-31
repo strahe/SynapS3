@@ -28,13 +28,13 @@ runs:
     - name: Restore S3 clients
       id: clients-cache
       if: ${{ !cancelled() }}
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@v6
       continue-on-error: true
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
       with:
         path: ${{ runner.temp }}/synaps3-s3-clients
-        key: s3-clients-v1-${{ runner.os }}-${{ runner.arch }}-aws-2.31.0-rclone-1.71.0-mc-2025-08-13-${{ hashFiles('.github/actions/setup-s3-clients/action.yml') }}
+        key: s3-clients-v1-${{ runner.os }}-${{ runner.arch }}-aws-2.44.11-rclone-1.76.1-mc-2025-08-13-${{ hashFiles('.github/actions/setup-s3-clients/action.yml') }}
 
     - name: Set up pinned S3 clients
       id: clients
@@ -43,11 +43,11 @@ runs:
 
     - name: Save S3 clients
       if: ${{ !cancelled() && steps.clients.outcome == 'success' && steps.clients-cache.outputs.cache-hit != 'true' }}
-      uses: actions/cache/save@v5
+      uses: actions/cache/save@v6
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/synaps3-s3-clients
-        key: s3-clients-v1-${{ runner.os }}-${{ runner.arch }}-aws-2.31.0-rclone-1.71.0-mc-2025-08-13-${{ hashFiles('.github/actions/setup-s3-clients/action.yml') }}
+        key: s3-clients-v1-${{ runner.os }}-${{ runner.arch }}-aws-2.44.11-rclone-1.76.1-mc-2025-08-13-${{ hashFiles('.github/actions/setup-s3-clients/action.yml') }}
 
     - name: Test documented S3 operations
       id: matrix

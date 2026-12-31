@@ -98,9 +98,11 @@ test('failed tasks retry through their task ID before and after acknowledgement'
       await details.getByRole('tab', { name: 'Events', exact: true }).click()
       await expect(details.getByText('No events recorded', { exact: true })).toBeVisible()
       await details.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(details).toBeHidden()
       await page.getByRole('button', { name: 'Details for task 201', exact: true }).click()
       await expect(details.getByRole('tab', { name: 'Overview', exact: true })).toHaveAttribute('aria-selected', 'true')
       await details.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(details).toBeHidden()
     }
     const previousReads = reads
     await retry.click()

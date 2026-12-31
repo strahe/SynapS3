@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -156,14 +155,21 @@ func CreateSchema(ctx context.Context, dsn string) (string, func(context.Context
 }
 
 func withSchema(dsn, schema string) string {
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		u, _ := url.Parse(dsn) // DSN has already passed pgx.ParseConfig.
-		query := u.Query()
-		query.Set("search_path", schema)
-		u.RawQuery = query.Encode()
-		return u.String()
+	scheme, rest, _ := strings.Cut(dsn, "://")
+	if scheme != "postgres" && scheme != "postgresql" {
+		return dsn + " search_path=" + schema
 	}
-	return dsn + " search_path=" + schema
+
+	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
+		rest = rest[i+1:]
+	}
+	_, query, found := strings.Cut(rest, "?")
+	if !found {
+		dsn += "?"
+	} else if query != "" && !strings.HasSuffix(query, "&") {
+		dsn += "&"
+	}
+	return dsn + "search_path=" + schema
 }
 
 // Close cleans up this process's registered databases and schemas, then
