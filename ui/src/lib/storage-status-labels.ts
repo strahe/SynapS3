@@ -1,5 +1,5 @@
 import type { StatusTone } from '@/components/app/StatusBadge'
-import { minFOCUploadSize, type ObjectState, type ObjectStatus } from '../api/client.ts'
+import type { ObjectState, ObjectStatus } from '../api/client.ts'
 import { enumLabel } from './utils.ts'
 
 export function taskReplicaLabel(task: { copy_index?: number; copyIndex?: number }) {
@@ -100,19 +100,11 @@ export function objectStateLabel(
       // Distinct from a single replica's "Stored" so the object summary and the
       // per-copy rows stay tellable apart.
       return 'Stored on Filecoin'
-    case 'database':
-      return 'Stored in database'
+    case 'empty':
+      return 'Empty object'
     case 'failed':
       return 'Needs attention'
     default:
       return objectStatusLabel(status)
   }
-}
-
-export function databaseObjectNote() {
-  return `Smaller than ${minFOCUploadSize} bytes, so this object is kept in the SynapS3 database instead of on Filecoin. It has no replicas and is only as safe as your database backups.`
-}
-
-export function databaseUploadNote() {
-  return `Files smaller than ${minFOCUploadSize} bytes are kept in the SynapS3 database instead of on Filecoin.`
 }

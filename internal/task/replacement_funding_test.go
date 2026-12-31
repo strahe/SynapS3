@@ -36,8 +36,8 @@ func TestReplacementFundingBeforeDataSetCreation(t *testing.T) {
 	costs := &sdkcosts.MultiContextCosts{DepositNeeded: big.NewInt(1e18)}
 	client.PrepareUploadFunc = func(_ context.Context, size uint64, targets []synapse.StorageTarget) (*sdkcosts.MultiContextCosts, error) {
 		quotes++
-		if size != 127 || len(targets) != 1 || targets[0] != target {
-			t.Errorf("replacement estimate = %d bytes for %v, want 127 bytes for the replacement provider", size, targets)
+		if size != 1 || len(targets) != 1 || targets[0] != target {
+			t.Errorf("replacement estimate = %d bytes for %v, want 1 byte for the replacement provider", size, targets)
 		}
 		return costs, quoteErr
 	}

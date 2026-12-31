@@ -19,9 +19,14 @@ import (
 	"github.com/strahe/synaps3/tests/testutil/e2e"
 )
 
-func TestSystemSmallObjectsStayInTheDatabase(t *testing.T) {
+func TestSystemSmallObjectStorage(t *testing.T) {
+	t.Run("plain", func(t *testing.T) { testSystemSmallObjectStorage(t, false) })
+	t.Run("encrypted", func(t *testing.T) { testSystemSmallObjectStorage(t, true) })
+}
+
+func testSystemSmallObjectStorage(t *testing.T, encrypted bool) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{})
+	harness, err := newSystemHarness(t, logger, systemtest.HarnessOptions{EncryptNewBuckets: encrypted})
 	if err != nil {
 		t.Fatalf("NewHarness: %v", err)
 	}
@@ -44,7 +49,7 @@ func TestSystemSmallObjectsStayInTheDatabase(t *testing.T) {
 	waitForBucketReady(t, admin, bucket)
 	objects := "/api/v1/buckets/" + bucket + "/objects"
 
-	for _, size := range []int{0, 1, 126} {
+	for _, size := range []int{0, 1, 126, 127} {
 		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {
 			key := fmt.Sprintf("small/%d.bin", size)
 			content := bytes.Repeat([]byte("s"), size)
@@ -65,23 +70,31 @@ func TestSystemSmallObjectsStayInTheDatabase(t *testing.T) {
 			}
 			e2e.AssertS3Object(t, ctx, s3Client, bucket, key, content, sha256.Sum256(content))
 
-			var list e2e.ObjectListResponse
-			if raw, err := admin.GetJSON(ctx, objects+"?prefix="+url.QueryEscape(key), &list); err != nil || len(list.Objects) != 1 {
-				t.Fatalf("object list = %s, error=%v; want one object", raw, err)
-			}
-			item := list.Objects[0]
-			if item.State != "database" || item.Status != "success" || item.Location != (e2e.ObjectLocation{Database: true}) {
-				t.Fatalf("object = state:%s status:%s location:%+v, want it reported in the database", item.State, item.Status, item.Location)
-			}
-
+			item := waitForObject(t, admin, bucket, key, func(item e2e.ObjectListItem) bool {
+				return size == 0 || (item.State == "stored" && item.Location.Filecoin && !item.Location.Cache)
+			})
 			var provenance e2e.ProvenanceResponse
 			if raw, err := admin.GetJSON(ctx, objects+"/provenance?version_id="+url.QueryEscape(uploaded.VersionID), &provenance); err != nil {
 				t.Fatalf("provenance: %v: %s", err, raw)
 			}
-			if provenance.State != "database" || provenance.Status != "success" ||
-				provenance.RequestedCopies != 0 || provenance.SuccessCopies != 0 || len(provenance.Copies) != 0 {
-				t.Fatalf("provenance = %+v, want no replicas for an object in the database", provenance)
+			if item.Status != "success" || provenance.Status != "success" || item.State != provenance.State {
+				t.Fatalf("object = %+v, provenance = %+v", item, provenance)
 			}
+			if size == 0 {
+				if item.State != "empty" || item.Location != (e2e.ObjectLocation{}) || provenance.RequestedCopies != 0 || len(provenance.Copies) != 0 {
+					t.Fatalf("empty object = %+v, provenance = %+v", item, provenance)
+				}
+				return
+			}
+			if provenance.SuccessCopies == 0 || provenance.SuccessCopies != provenance.RequestedCopies {
+				t.Fatalf("committed copies = %d, requested = %d", provenance.SuccessCopies, provenance.RequestedCopies)
+			}
+			piece, ok := harness.Filecoin().StoredPiece(provenance.PieceCID)
+			if !ok || encrypted && len(piece) <= size || !encrypted && !bytes.Equal(piece, content) {
+				t.Fatalf("stored piece length = %d, object length = %d, encrypted = %t", len(piece), size, encrypted)
+			}
+			e2e.AssertS3Object(t, ctx, s3Client, bucket, key, content, sha256.Sum256(content))
 		})
 	}
+	e2e.WaitForNoLiveTasks(t, ctx, admin, "upload_plan", "cache_evict")
 }

@@ -1,13 +1,13 @@
 package objectreader
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -38,7 +38,7 @@ type Source string
 const (
 	SourceCache    Source = "cache"
 	SourceProvider Source = "provider"
-	SourceDatabase Source = "database"
+	SourceEmpty    Source = "empty"
 )
 
 type BucketVisibility func(model.BucketStatus) bool
@@ -205,11 +205,11 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 			}
 		}
 	}
-	if version.InDatabase() {
+	if version.IsEmpty() {
 		if raw {
 			return nil, ErrInvalidArgument
 		}
-		return resultFromVersion(version, databaseBody(version), SourceDatabase, false), nil
+		return resultFromVersion(version, http.NoBody, SourceEmpty, false), nil
 	}
 	stored, err := r.storedBytesOf(ctx, bucket, version, raw)
 	if err != nil {
@@ -289,8 +289,8 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 			}
 		}
 	}
-	if version.InDatabase() {
-		return resultFromVersion(version, databaseBody(version), SourceDatabase, cacheMiss), nil
+	if version.IsEmpty() {
+		return resultFromVersion(version, http.NoBody, SourceEmpty, cacheMiss), nil
 	}
 	stored, err := r.storedBytesOf(ctx, bucket, version, false)
 	if errors.Is(err, ErrNoSuchVersion) {
@@ -365,12 +365,6 @@ func (r *Reader) providerObject(body io.ReadCloser, version *model.ObjectVersion
 		return nil, fmt.Errorf("opening the encrypted object: %w", err)
 	}
 	return newRangeReadCloser(object, 0, version.Size, true), nil
-}
-
-// databaseBody serves a version held in the database from the row already
-// read, without touching the cache or a storage provider.
-func databaseBody(version *model.ObjectVersion) io.ReadCloser {
-	return io.NopCloser(bytes.NewReader(version.InlineData))
 }
 
 func resultFromVersion(version *model.ObjectVersion, body io.ReadCloser, source Source, cacheMiss bool) *Result {

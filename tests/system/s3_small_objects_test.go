@@ -17,7 +17,7 @@ import (
 
 func testMatrixSmallObjects(t *testing.T, client *s3.Client, bucket string) {
 	ctx := t.Context()
-	for _, size := range []int{0, 126} {
+	for _, size := range []int{0, 1, 126, 127} {
 		content := bytes.Repeat([]byte("s"), size)
 		checksum := sha256.Sum256(content)
 		t.Run(fmt.Sprintf("%d bytes", size), func(t *testing.T) {

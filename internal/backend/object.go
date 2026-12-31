@@ -1,7 +1,9 @@
 package backend
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +35,8 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 )
+
+var emptyObjectETag = fmt.Sprintf("%x", md5.Sum(nil))
 
 func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObjectInput) (s3response.PutObjectOutput, error) {
 	ctx = snapshotRequestContext(ctx)
@@ -92,35 +96,30 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 	}
 	condition := writeObjectCondition(input.IfMatch, input.IfNoneMatch)
 
-	// A zero length can mean the size is unknown. When the declared size
-	// requires caching, defer reading the body until cache admission.
-	if input.ContentLength == nil || *input.ContentLength < objectlimits.MinFOCUploadSize {
-		small, rest, err := splitSmallBody(body)
+	// A zero length can mean the size is unknown. Only a clean EOF proves
+	// the object is empty. Known nonempty writes reach cache admission unread.
+	size := int64(-1)
+	if input.ContentLength != nil && *input.ContentLength > 0 {
+		size = *input.ContentLength
+	} else {
+		first, err := io.ReadAll(io.LimitReader(body, 1))
 		if err != nil {
 			admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
 			return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("reading object: %w", err))
 		}
-		if rest == nil {
-			if input.ContentLength != nil && *input.ContentLength > 0 && *input.ContentLength != int64(len(small)) {
-				admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
-				return s3response.PutObjectOutput{}, s3err.GetAPIError(s3err.ErrContentLengthMismatch)
-			}
-			holdInDatabase(version, small)
+		if len(first) == 0 {
+			version.ETag = emptyObjectETag
 			if _, err := b.repos.Objects.CreateVersionAndSetCurrent(ctx, version, condition); err != nil {
 				admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
 				return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("creating object version: %w", err))
 			}
 			return b.putObjectStored(bucketName, version), nil
 		}
-		body = rest
+		body = io.MultiReader(bytes.NewReader(first), body)
 	}
 
 	// Stage beside the content directory: the destination is content-addressed
 	// and only nameable once the staged checksum resolves a content row.
-	size := int64(-1)
-	if input.ContentLength != nil && *input.ContentLength > 0 {
-		size = *input.ContentLength
-	}
 	staged, err := b.stageObject(ctx, bucket, stagingCacheKey(versionID), body, size)
 	if err != nil {
 		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
@@ -131,6 +130,10 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 	}
 	defer func() { _ = staged.file.Rollback() }()
 
+	if size > 0 && staged.size != size {
+		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
+		return s3response.PutObjectOutput{}, s3err.GetAPIError(s3err.ErrContentLengthMismatch)
+	}
 	if err := objectlimits.ValidateFOCUploadSize(staged.size, limit); err != nil {
 		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
 		return s3response.PutObjectOutput{}, objectSizeAPIError(err)
@@ -927,13 +930,9 @@ func (b *SynapseBackend) copyObjectVersion(ctx context.Context, input copyObject
 		if err != nil {
 			return copyObjectVersionResult{}, err
 		}
-		if srcResult.Size < objectlimits.MinFOCUploadSize {
-			data, err := io.ReadAll(srcResult.Body)
+		if srcResult.Size == 0 {
 			_ = srcResult.Body.Close()
-			if err != nil {
-				return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("reading copy source: %w", err))
-			}
-			holdInDatabase(version, data)
+			version.ETag = emptyObjectETag
 			if _, err := create(b.repos, version); err != nil {
 				return copyObjectVersionResult{}, contentWriteError(fmt.Errorf("creating copy destination version: %w", err))
 			}
@@ -1075,7 +1074,7 @@ func restoreSourceAlreadyCurrent(source, current *model.ObjectVersion) bool {
 	if source.VersionID == current.VersionID {
 		return true
 	}
-	if current.State == model.ObjectStateFailed || current.IsDeleteMarker || (!current.InCache && !current.InFilecoin && !current.InDatabase()) {
+	if current.State == model.ObjectStateFailed || current.IsDeleteMarker || (!current.InCache && !current.InFilecoin && !current.IsEmpty()) {
 		return false
 	}
 	return current.Size == source.Size &&

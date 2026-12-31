@@ -11,15 +11,15 @@ import (
 	"github.com/strahe/synaps3/internal/observability"
 )
 
-func TestAPIReportsObjectHeldInTheDatabase(t *testing.T) {
+func TestAPIReportsEmptyObject(t *testing.T) {
 	srv, repos := newBucketAPITestServer(t)
-	bucket := &model.Bucket{Name: "database-object-bucket", Status: model.BucketStatusActive, DefaultCopies: 2, MinimumDurableCopies: 2}
+	bucket := &model.Bucket{Name: "empty-object-bucket", Status: model.BucketStatusActive, DefaultCopies: 2, MinimumDurableCopies: 2}
 	if err := repos.Buckets.Create(t.Context(), bucket); err != nil {
 		t.Fatalf("Buckets.Create: %v", err)
 	}
 	version := &model.ObjectVersion{
-		VersionID: model.NewVersionID(), BucketID: bucket.ID, Key: "small.txt",
-		Size: 5, ETag: "etag-small", ContentType: "text/plain", InlineData: []byte("small"),
+		VersionID: model.NewVersionID(), BucketID: bucket.ID, Key: "empty.txt",
+		ETag: "empty", ContentType: "text/plain",
 	}
 	if _, err := repos.Objects.CreateVersionAndSetCurrent(t.Context(), version); err != nil {
 		t.Fatalf("create version: %v", err)
@@ -40,14 +40,14 @@ func TestAPIReportsObjectHeldInTheDatabase(t *testing.T) {
 			t.Fatalf("decode %s: %v", path, err)
 		}
 	}
-	wantLocation := objectLocation{Database: true}
+	wantLocation := objectLocation{}
 
 	var objects objectListResponse
 	get("/objects", &objects)
 	if len(objects.Objects) != 1 {
 		t.Fatalf("objects = %#v, want one", objects.Objects)
 	}
-	if got := objects.Objects[0]; got.State != string(model.ObjectStateDatabase) || got.Status != objectAdminStatusSuccess || got.Location != wantLocation || got.Size != 5 {
+	if got := objects.Objects[0]; got.State != string(model.ObjectStateEmpty) || got.Status != objectAdminStatusSuccess || got.Location != wantLocation || got.Size != 0 {
 		t.Fatalf("object = state:%s status:%s location:%+v size:%d", got.State, got.Status, got.Location, got.Size)
 	}
 
@@ -56,13 +56,13 @@ func TestAPIReportsObjectHeldInTheDatabase(t *testing.T) {
 	if len(versions.Versions) != 1 {
 		t.Fatalf("versions = %#v, want one", versions.Versions)
 	}
-	if got := versions.Versions[0]; got.State != string(model.ObjectStateDatabase) || got.Status != objectAdminStatusSuccess || got.Location != wantLocation {
+	if got := versions.Versions[0]; got.State != string(model.ObjectStateEmpty) || got.Status != objectAdminStatusSuccess || got.Location != wantLocation {
 		t.Fatalf("version = state:%s status:%s location:%+v", got.State, got.Status, got.Location)
 	}
 
 	var provenance objectProvenanceResponse
 	get("/objects/provenance?version_id="+url.QueryEscape(version.VersionID), &provenance)
-	if provenance.State != string(model.ObjectStateDatabase) || provenance.Status != objectAdminStatusSuccess {
+	if provenance.State != string(model.ObjectStateEmpty) || provenance.Status != objectAdminStatusSuccess {
 		t.Fatalf("provenance = state:%s status:%s", provenance.State, provenance.Status)
 	}
 	if provenance.RequestedCopies != 0 || provenance.SuccessCopies != 0 || len(provenance.Copies) != 0 || provenance.PieceCID != nil {

@@ -29,7 +29,7 @@ Coming soon: replica repair for storage provider outages.
 
 ![SynapS3 architecture](docs/public/architecture-overview.svg)
 
-A write returns success after the object is stored in the local cache and its metadata is committed. Reads use the local cache first, then a committed Filecoin replica. Objects smaller than 127 bytes are stored in the database instead.
+SynapS3 caches nonempty objects locally and commits their metadata to PostgreSQL before acknowledging a write. Reads use the local cache first, then a committed Filecoin replica. Empty files and directory markers require only version metadata.
 
 Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. See [Data Visibility](https://synaps3.strahe.com/en/concepts/data-visibility.html).
 
@@ -60,7 +60,7 @@ Clients must use path-style addressing. Objects can be at most 1,065,353,216 byt
 | Object | `HeadObject` | ✅ | Returns custom metadata of the requested version. |
 | Object | `DeleteObject` | ✅ | See [Versioning and Deletion](https://synaps3.strahe.com/en/reference/s3-compatibility.html#versioning-and-deletion). |
 | Object | `DeleteObjects` | ✅ | 1 to 1,000 keys. Reports failures per key; `Quiet=true` omits successful keys. |
-| Object | `CopyObject` | ✅ | A source of at least 127 bytes must be in the cache or have a committed replica. |
+| Object | `CopyObject` | ✅ | A nonempty source must be in the cache or have a committed replica. |
 | Object | `ListObjects` | ✅ | Marker pagination. |
 | Object | `ListObjectsV2` | ✅ | Continuation-token pagination. |
 | Object | `ListObjectVersions` | ✅ | Lists versions and delete markers. |

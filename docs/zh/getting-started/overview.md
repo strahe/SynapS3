@@ -39,7 +39,7 @@ SynapS3 以单个进程运行。每个数据库只能运行一个 SynapS3 实例
 3. 读取时使用本地缓存；缓存中没有该对象时，从已提交的副本读取。
 4. 已提交的副本达到存储桶的最小持久副本数后，缓存淘汰策略可以删除本地副本。
 
-小于 127 字节的对象不经过缓存和 Filecoin，保存在 PostgreSQL 里；见[稳定限制](../reference/s3-compatibility.md#稳定限制)。
+空对象只在 PostgreSQL 中保留版本元数据。详见[稳定限制](../reference/s3-compatibility.md#稳定限制)。
 
 任何人都能下载存到 Filecoin 的数据。对于加密存储桶，从 Filecoin 下载到的只有密文。见[数据可见性](../concepts/data-visibility.md)。
 

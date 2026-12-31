@@ -244,8 +244,8 @@ func TestUploadPartCopy_CopySourceVersionIDCopiesSpecifiedVersion(t *testing.T) 
 	if len(parts) != 1 {
 		t.Fatalf("copied parts = %d, want 1", len(parts))
 	}
-	if parts[0].Checksum == nil || *parts[0].Checksum != testSHA256Hex(validTestObjectBody("old")) {
-		t.Fatalf("copied part checksum = %v, want %s", parts[0].Checksum, testSHA256Hex(validTestObjectBody("old")))
+	if parts[0].Checksum == nil || *parts[0].Checksum != testSHA256Hex("old") {
+		t.Fatalf("copied part checksum = %v, want %s", parts[0].Checksum, testSHA256Hex("old"))
 	}
 
 	_, versionID, err := tb.backend.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
@@ -278,7 +278,7 @@ func TestUploadPartCopy_CopySourceVersionIDCopiesSpecifiedVersion(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read copied body: %v", err)
 	}
-	if want := validTestObjectBody("old"); string(body) != want {
+	if want := "old"; string(body) != want {
 		t.Fatalf("copied body = %q, want %q", string(body), want)
 	}
 }
@@ -312,9 +312,6 @@ func TestCompleteMultipartUpload_HappyPath(t *testing.T) {
 	var uploadedBytes uint64
 	for i := int32(1); i <= 2; i++ {
 		partBody := fmt.Sprintf("part-%d-data", i)
-		if i == 1 {
-			partBody = validTestObjectBody(partBody)
-		}
 		partOut, err := tb.backend.UploadPart(ctx, &s3.UploadPartInput{
 			Bucket:     aws.String("cmp-bucket"),
 			Key:        aws.String("assembled.bin"),
@@ -462,7 +459,7 @@ func TestCompleteMultipartUploadIdenticalCurrentObjectCreatesNewVersion(t *testi
 			Key:        aws.String("assembled.bin"),
 			UploadId:   aws.String(initResult.UploadId),
 			PartNumber: &partNum,
-			Body:       strings.NewReader(validTestObjectBody("same multipart data")),
+			Body:       strings.NewReader("same multipart data"),
 		})
 		if err != nil {
 			t.Fatalf("UploadPart: %v", err)
@@ -586,7 +583,7 @@ func TestCompleteMultipartUploadDropsPartsItLeavesOut(t *testing.T) {
 	ctx := context.Background()
 	seedActiveBucket(t, tb, "partial-parts-bucket")
 	uploadID, parts := uploadMultipartTestParts(t, tb, "partial-parts-bucket", "partial.bin", []string{
-		validTestObjectBody("part-one"), "part-two", "part-three",
+		"part-one", "part-two", "part-three",
 	})
 	if err := completeMultipartTestParts(ctx, tb, "partial-parts-bucket", "partial.bin", uploadID, []types.CompletedPart{parts[0], parts[2]}); err != nil {
 		t.Fatalf("CompleteMultipartUpload: %v", err)
@@ -626,7 +623,7 @@ func TestInterruptedMultipartCompletionCanFinishAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	seedActiveBucket(t, tb, "interrupted-bucket")
 	uploadID, parts := uploadMultipartTestParts(t, tb, "interrupted-bucket", "interrupted.bin", []string{
-		validTestObjectBody("part-one"), "part-two",
+		"part-one", "part-two",
 	})
 	if err := tb.repos.Multiparts.SetStatus(ctx, uploadID, model.MultipartStatusInitiated, model.MultipartStatusCompleting); err != nil {
 		t.Fatalf("leave upload completing: %v", err)
@@ -647,7 +644,7 @@ func TestCanceledMultipartCompletionReleasesTheUpload(t *testing.T) {
 	tb := newTestBackend(t)
 	seedActiveBucket(t, tb, "canceled-complete-bucket")
 	uploadID, parts := uploadMultipartTestParts(t, tb, "canceled-complete-bucket", "canceled.bin", []string{
-		validTestObjectBody("part-one"), "part-two",
+		"part-one", "part-two",
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -101,7 +101,7 @@ func TestCompleteRejectsPartBytesThatDifferFromTheRecordedETag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := validTestObjectBody("original part")
+	body := "original part"
 	part, err := tb.backend.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket: &bucket.Name, Key: aws.String("object"), UploadId: &upload.UploadId,
 		PartNumber: aws.Int32(1), ContentLength: aws.Int64(int64(len(body))), Body: strings.NewReader(body),

@@ -44,7 +44,7 @@ func TestIdenticalPutReadsPipelineStateAfterConcurrentUploadPlanSettlement(t *te
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	bucket := seedActiveBucket(t, tb, "put-settlement-race")
-	body := validTestObjectBody("identical bytes")
+	body := "identical bytes"
 	first := putValidTestObjectOutput(t, tb, bucket.Name, "first", body)
 	version, err := tb.repos.Objects.GetVersionByID(ctx, first.VersionID)
 	if err != nil || version == nil || version.ContentID == nil {

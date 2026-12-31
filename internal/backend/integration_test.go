@@ -104,7 +104,7 @@ func putObject(t *testing.T, b *backend.SynapseBackend, bucket, key, body string
 	out, err := b.PutObject(context.Background(), s3response.PutObjectInput{
 		Bucket: &bucket,
 		Key:    &key,
-		Body:   strings.NewReader(validTestObjectBody(body)),
+		Body:   strings.NewReader(body),
 	})
 	if err != nil {
 		t.Fatalf("PutObject(%s/%s): %v", bucket, key, err)
@@ -205,7 +205,7 @@ func TestIntegration_ColdReadAfterEviction(t *testing.T) {
 	ctx := context.Background()
 
 	bucket := testutil.SeedBucket(t, ib.db, "test-bucket")
-	content := validTestObjectBody("hello world")
+	content := "hello world"
 
 	// PutObject
 	putObject(t, ib.backend, "test-bucket", "test-key", content)
@@ -464,7 +464,7 @@ func TestIntegration_OverwritePath(t *testing.T) {
 
 	// GetObject should return the current version.
 	body := getObjectBody(t, ib.backend, "bucket", "key")
-	if want := validTestObjectBody("v2"); body != want {
+	if want := "v2"; body != want {
 		t.Fatalf("expected body=%q, got %q", want, body)
 	}
 }
@@ -528,7 +528,7 @@ func TestIntegration_CopyObjectPath(t *testing.T) {
 
 	// GetObject on dest should return the same data
 	body := getObjectBody(t, ib.backend, "bucket", "dst-key")
-	if want := validTestObjectBody("data"); body != want {
+	if want := "data"; body != want {
 		t.Fatalf("expected body=%q, got %q", want, body)
 	}
 }
@@ -587,7 +587,7 @@ func TestIntegration_DeletePath_CreatesDeleteMarker(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DeleteObject marker version: %v", err)
 	}
-	if body := getObjectBody(t, ib.backend, "bucket", "key"); body != validTestObjectBody("data") {
+	if body := getObjectBody(t, ib.backend, "bucket", "key"); body != "data" {
 		t.Fatalf("restored body = %q, want data", body)
 	}
 }
@@ -669,7 +669,7 @@ func TestIntegration_MultipartUpload_HappyPath(t *testing.T) {
 
 	// 2. UploadPart 1
 	part1Num := int32(1)
-	part1Body := validTestObjectBody("part1-data")
+	part1Body := "part1-data"
 	part1Out, err := ib.backend.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket:     new("bucket"),
 		Key:        new("big-file"),
@@ -924,7 +924,7 @@ func TestIntegration_UploadPartCopy(t *testing.T) {
 
 	// Verify the assembled object has the same data as the source
 	body := getObjectBody(t, ib.backend, "bucket", "copy-dst")
-	if want := validTestObjectBody("source-data-for-part-copy"); body != want {
+	if want := "source-data-for-part-copy"; body != want {
 		t.Fatalf("expected body=%q, got %q", want, body)
 	}
 }
@@ -941,7 +941,7 @@ func TestIntegration_CopyObject_MetadataMatch(t *testing.T) {
 	_, err := ib.backend.PutObject(ctx, s3response.PutObjectInput{
 		Bucket:      &srcBucket,
 		Key:         &srcKey,
-		Body:        strings.NewReader(validTestObjectBody("copy-me")),
+		Body:        strings.NewReader("copy-me"),
 		ContentType: new("text/plain"),
 	})
 	if err != nil {
@@ -1000,7 +1000,7 @@ func TestIntegration_CopyObject_MetadataMatch(t *testing.T) {
 
 	// Verify body matches
 	body := getObjectBody(t, ib.backend, "bucket", "copy.txt")
-	if want := validTestObjectBody("copy-me"); body != want {
+	if want := "copy-me"; body != want {
 		t.Fatalf("expected body=%q, got %q", want, body)
 	}
 }
@@ -1152,7 +1152,7 @@ func TestIntegration_HeadObject(t *testing.T) {
 
 	testutil.SeedBucket(t, ib.db, "bucket")
 
-	content := validTestObjectBody("hello-head-object")
+	content := "hello-head-object"
 	bucketName := "bucket"
 	keyName := "head-key"
 	_, err := ib.backend.PutObject(ctx, s3response.PutObjectInput{

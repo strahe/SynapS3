@@ -50,7 +50,7 @@ func TestPutObjectFailureDiscardsTheContentItCreated(t *testing.T) {
 	contentType := "text/plain"
 	_, err := tb.backend.PutObject(t.Context(), s3response.PutObjectInput{
 		Bucket: &bucket.Name, Key: new("file.txt"), ContentType: &contentType,
-		Body: strings.NewReader(validTestObjectBody("bytes no version names")),
+		Body: strings.NewReader("bytes no version names"),
 	})
 	if err == nil {
 		t.Fatal("PutObject succeeded without upload planning")
@@ -75,7 +75,7 @@ func TestDiscardOrphanedContentsKeepsNamedContent(t *testing.T) {
 
 	// A process that stopped between resolving a write's content and
 	// committing its version left this row and its cached file.
-	body := validTestObjectBody("left by an interrupted write")
+	body := "left by an interrupted write"
 	orphan, err := tb.repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 		BucketID: bucket.ID, ContentSize: int64(len(body)), Checksum: testSHA256Hex(body), RequestedCopies: 1,
 	})
@@ -111,7 +111,7 @@ func TestDiscardRacingASameBytesWriteKeepsRowsAndFilesTogether(t *testing.T) {
 	bucket := seedActiveBucket(t, tb, "race-bucket")
 	contentType := "text/plain"
 	for i := range 20 {
-		body := validTestObjectBody(fmt.Sprintf("contended bytes %d", i))
+		body := fmt.Sprintf("contended bytes %d", i)
 		leftover, err := tb.repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
 			BucketID: bucket.ID, ContentSize: int64(len(body)), Checksum: testSHA256Hex(body), RequestedCopies: 1,
 		})

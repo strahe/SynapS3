@@ -64,7 +64,6 @@ type ObjectListItem struct {
 type ObjectLocation struct {
 	Cache    bool `json:"cache"`
 	Filecoin bool `json:"filecoin"`
-	Database bool `json:"database"`
 }
 
 type ProvenanceResponse struct {

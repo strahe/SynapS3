@@ -82,7 +82,6 @@ func TestCalibrationBackedGoldenPath(t *testing.T) {
 	credentials := admin.CreateS3User(t, t.Context())
 	s3Client := e2e.NewS3Client("http://"+runtime.S3Addr, credentials.AccessKey, credentials.SecretKey)
 	bucket := uniqueBucketName()
-	key := "objects/calibration-golden.bin"
 	logStep(t, "creating bucket %s", bucket)
 	if _, err := s3Client.CreateBucket(t.Context(), &awss3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
 		t.Fatalf("CreateBucket: %v\n%s", err, runtime.Diagnostics())
@@ -90,29 +89,37 @@ func TestCalibrationBackedGoldenPath(t *testing.T) {
 	waitForBucketReady(t, admin, bucket)
 
 	content := bytes.Repeat([]byte("synaps3-calibration-e2e\n"), 6000)
-	checksum := sha256.Sum256(content)
 	if len(content) < 128*1024 {
 		t.Fatalf("test content is %d bytes, want at least 128 KiB", len(content))
 	}
-	logStep(t, "uploading object %s/%s size=%d sha256=%x", bucket, key, len(content), checksum)
-	if _, err := s3Client.PutObject(t.Context(), &awss3.PutObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
-		Body:   bytes.NewReader(content),
-	}); err != nil {
-		t.Fatalf("PutObject: %v\n%s", err, runtime.Diagnostics())
-	}
-	logStep(t, "verifying immediate S3 read")
-	e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
+	roundTrip := func(key string, content []byte) e2e.ProvenanceResponse {
+		t.Helper()
+		checksum := sha256.Sum256(content)
+		logStep(t, "uploading object %s/%s size=%d sha256=%x", bucket, key, len(content), checksum)
+		if _, err := s3Client.PutObject(t.Context(), &awss3.PutObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+			Body:   bytes.NewReader(content),
+		}); err != nil {
+			t.Fatalf("PutObject: %v\n%s", err, runtime.Diagnostics())
+		}
+		logStep(t, "verifying immediate S3 read")
+		e2e.AssertS3Object(t, t.Context(), s3Client, bucket, key, content, checksum)
 
-	object := waitForStoredObject(t, admin, bucket, key)
-	provenance := waitForCommittedCopies(t, admin, bucket, object.VersionID)
+		object := waitForStoredObject(t, admin, bucket, key)
+		provenance := waitForCommittedCopies(t, admin, bucket, object.VersionID)
+		waitForCompletedUploadTasks(t, admin)
+		waitForCacheEviction(t, admin, bucket, key)
+		logStep(t, "verifying cold S3 read after cache eviction")
+		waitForS3Object(t, runtime, s3Client, bucket, key, content, checksum)
+		logStep(t, "verified cold read of %s (%d bytes)", key, len(content))
+		return provenance
+	}
+
+	provenance := roundTrip("objects/calibration-golden.bin", content)
 	assertDataSetMetadata(t, t.Context(), privateKey, bucket, provenance)
-	waitForCompletedUploadTasks(t, admin)
-	waitForCacheEviction(t, admin, bucket, key)
-	logStep(t, "verifying cold S3 read after cache eviction")
-	waitForS3Object(t, runtime, s3Client, bucket, key, content, checksum)
 	waitForObservabilitySnapshot(t, admin, bucket, provenance)
+	roundTrip("objects/one-byte.bin", []byte{0x42})
 	logStep(t, "Calibration integration workflow completed")
 }
 
@@ -245,6 +252,7 @@ func (r *calibrationRuntime) PrepareConfig() error {
 	if !ok {
 		return fmt.Errorf("default RPC URL for %s is missing", integrationNetwork)
 	}
+	cfg.S3.EncryptNewBuckets = false
 	cfg.Server.Port = s3Addr
 	cfg.Server.MaxConnections = 128
 	cfg.Server.MaxRequests = 64

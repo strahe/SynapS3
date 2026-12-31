@@ -398,27 +398,29 @@ func TestProviderIdentitiesUseSavedRegistryProfile(t *testing.T) {
 func seedAdminObjectVersion(t *testing.T, db *bun.DB, repos *repository.Repositories, bucket *model.Bucket, key string, size int64, etag, checksum, contentType string, state model.ObjectState) (int64, string) {
 	t.Helper()
 	versionID := model.NewVersionID()
-	if checksum == "" {
-		checksum = "checksum-" + versionID
-	}
-	requestedCopies := bucket.DefaultCopies
-	content, err := repos.Contents.EnsureContent(context.Background(), repository.EnsureContentInput{
-		BucketID:        bucket.ID,
-		ContentSize:     size,
-		Checksum:        testutil.StorageChecksum(checksum),
-		RequestedCopies: requestedCopies,
-	})
-	if err != nil {
-		t.Fatalf("Contents.EnsureContent: %v", err)
-	}
 	version := &model.ObjectVersion{
 		VersionID:   versionID,
 		BucketID:    bucket.ID,
 		Key:         key,
-		ContentID:   &content.ID,
 		Size:        size,
 		ETag:        etag,
 		ContentType: contentType,
+	}
+	if size > 0 {
+		if checksum == "" {
+			checksum = "checksum-" + versionID
+		}
+		requestedCopies := bucket.DefaultCopies
+		content, err := repos.Contents.EnsureContent(context.Background(), repository.EnsureContentInput{
+			BucketID:        bucket.ID,
+			ContentSize:     size,
+			Checksum:        testutil.StorageChecksum(checksum),
+			RequestedCopies: requestedCopies,
+		})
+		if err != nil {
+			t.Fatalf("Contents.EnsureContent: %v", err)
+		}
+		version.ContentID = &content.ID
 	}
 	objID, err := repos.Objects.CreateVersionAndSetCurrent(context.Background(), version)
 	if err != nil {
@@ -2793,7 +2795,7 @@ func TestAPIBucketObjectsDelimiterReturnsCurrentLevelFoldersAndFiles(t *testing.
 		t.Fatalf("Buckets.Create: %v", err)
 	}
 	seedAdminObjectVersion(t, srv.db, repos, bucket, "docs/guide.md", 4, "etag-doc", "checksum-doc", "text/markdown", model.ObjectStateStored)
-	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/", 0, "etag-marker", "checksum-marker", "application/x-directory", model.ObjectStateCached)
+	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/", 0, "etag-marker", "", "application/x-directory", model.ObjectStateEmpty)
 	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/2026/a.jpg", 7, "etag-photo", "checksum-photo", "image/jpeg", model.ObjectStateStored)
 	seedAdminObjectVersion(t, srv.db, repos, bucket, "root.txt", 5, "etag-root", "checksum-root", "text/plain", model.ObjectStateStored)
 
@@ -2836,7 +2838,7 @@ func TestAPIBucketObjectsDelimiterPrefixReturnsNestedLevel(t *testing.T) {
 	if err := repos.Buckets.Create(ctx, bucket); err != nil {
 		t.Fatalf("Buckets.Create: %v", err)
 	}
-	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/", 0, "etag-marker", "checksum-marker", "application/x-directory", model.ObjectStateCached)
+	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/", 0, "etag-marker", "", "application/x-directory", model.ObjectStateEmpty)
 	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/cover.jpg", 5, "etag-cover", "checksum-cover", "image/jpeg", model.ObjectStateStored)
 	seedAdminObjectVersion(t, srv.db, repos, bucket, "photos/2026/a.jpg", 7, "etag-photo", "checksum-photo", "image/jpeg", model.ObjectStateStored)
 
@@ -4988,7 +4990,7 @@ func TestAPIBucketObjectUpload_PassesRequestToUploader(t *testing.T) {
 	if err := repos.Buckets.Create(ctx, bucket); err != nil {
 		t.Fatalf("Buckets.Create: %v", err)
 	}
-	uploadBody := validAdminUploadBody("hello upload")
+	uploadBody := "hello upload"
 	size := int64(len(uploadBody))
 	uploader := &recordingObjectUploader{
 		output: s3response.PutObjectOutput{ETag: `"etag-upload"`, VersionID: model.NewVersionID(), Size: &size},
@@ -5064,7 +5066,7 @@ func TestAPIBucketObjectUpload_RejectsMissingUploaderSize(t *testing.T) {
 	}
 	srv.WithObjectUploader(uploader)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-missing-size-bucket/objects/upload?key=file.txt", strings.NewReader(validAdminUploadBody("body")))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-missing-size-bucket/objects/upload?key=file.txt", strings.NewReader("body"))
 	req.SetPathValue("name", bucket.Name)
 	setBucketWriteHeaders(req)
 	rr := httptest.NewRecorder()
@@ -5162,13 +5164,6 @@ func TestAPIBucketObjectUpload_RejectsFOCSizeLimits(t *testing.T) {
 	}
 }
 
-func validAdminUploadBody(seed string) string {
-	if len(seed) >= objectlimits.MinFOCUploadSize {
-		return seed
-	}
-	return seed + strings.Repeat(".", objectlimits.MinFOCUploadSize-len(seed))
-}
-
 func TestAPIBucketObjectUpload_RejectsEmptyKey(t *testing.T) {
 	srv, _ := newBucketAPITestServer(t)
 	uploader := &recordingObjectUploader{}
@@ -5194,7 +5189,7 @@ func TestAPIBucketObjectUpload_RejectsInvalidObjectKey(t *testing.T) {
 	uploader := &recordingObjectUploader{}
 	srv.WithObjectUploader(uploader)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-bucket/objects/upload?key="+url.QueryEscape("folder/\x00/file.txt"), strings.NewReader(validAdminUploadBody("body")))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/upload-bucket/objects/upload?key="+url.QueryEscape("folder/\x00/file.txt"), strings.NewReader("body"))
 	req.SetPathValue("name", "upload-bucket")
 	setBucketWriteHeaders(req)
 	rr := httptest.NewRecorder()
@@ -5253,7 +5248,7 @@ func TestAPIBucketObjectUpload_MapsUploaderErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv.WithObjectUploader(&recordingObjectUploader{err: tt.err})
 
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/missing-bucket/objects/upload?key=file.txt", strings.NewReader(validAdminUploadBody("body")))
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/buckets/missing-bucket/objects/upload?key=file.txt", strings.NewReader("body"))
 			req.SetPathValue("name", "missing-bucket")
 			setBucketWriteHeaders(req)
 			rr := httptest.NewRecorder()
@@ -5289,7 +5284,7 @@ func TestAPIBucketObjectUpload_AppearsInObjectList(t *testing.T) {
 	ts := httptest.NewServer(newBucketAPIMux(srv))
 	defer ts.Close()
 
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/buckets/upload-list-bucket/objects/upload?key="+url.QueryEscape("folder/new.txt"), strings.NewReader(validAdminUploadBody("visible upload")))
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/buckets/upload-list-bucket/objects/upload?key="+url.QueryEscape("folder/new.txt"), strings.NewReader("visible upload"))
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
@@ -5320,7 +5315,7 @@ func TestAPIBucketObjectUpload_AppearsInObjectList(t *testing.T) {
 		t.Fatalf("objects = %#v, want one uploaded object", list.Objects)
 	}
 	got := list.Objects[0]
-	if got.Key != "folder/new.txt" || got.Size != int64(len(validAdminUploadBody("visible upload"))) || got.ContentType != "text/plain" {
+	if got.Key != "folder/new.txt" || got.Size != int64(len("visible upload")) || got.ContentType != "text/plain" {
 		t.Fatalf("object = %#v, want uploaded object metadata", got)
 	}
 }

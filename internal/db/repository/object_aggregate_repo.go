@@ -32,7 +32,6 @@ func (r *BunObjectRepo) OverviewSnapshot(ctx context.Context) (ObjectOverviewSna
 func (r *BunObjectRepo) aggregateCurrentObjects(ctx context.Context) ([]objectAggregateRow, error) {
 	const totalSize = "COALESCE(SUM(current_version.size), 0)"
 	// Materialize per-content facts so shared objects do not repeat copy scans.
-	// Versions held in the database have no content and form their own group.
 	query := `WITH current_versions AS MATERIALIZED (
 		SELECT version.content_id, version.size
 		FROM objects AS object
@@ -61,9 +60,9 @@ func (r *BunObjectRepo) aggregateCurrentObjects(ctx context.Context) ([]objectAg
 	JOIN content_states ON content_states.id = current_version.content_id
 	GROUP BY state
 	UNION ALL
-	SELECT '` + string(model.ObjectStateDatabase) + `', COUNT(*), ` + totalSize + `, 0, 0
+	SELECT '` + string(model.ObjectStateEmpty) + `', COUNT(*), 0, 0, 0
 	FROM current_versions AS current_version
-	WHERE current_version.content_id IS NULL
+	WHERE current_version.size = 0
 	HAVING COUNT(*) > 0`
 	var rows []objectAggregateRow
 	if err := r.db.NewRaw(query).Scan(ctx, &rows); err != nil {

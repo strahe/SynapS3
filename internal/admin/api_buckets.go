@@ -906,11 +906,10 @@ type objectListItem struct {
 type objectLocation struct {
 	Cache    bool `json:"cache"`
 	Filecoin bool `json:"filecoin"`
-	Database bool `json:"database"`
 }
 
 func objectLocationOf(version *model.ObjectVersion) objectLocation {
-	return objectLocation{Cache: version.InCache, Filecoin: version.InFilecoin, Database: version.InDatabase()}
+	return objectLocation{Cache: version.InCache, Filecoin: version.InFilecoin}
 }
 
 type objectStatusDetailResponse struct {
@@ -976,7 +975,7 @@ func objectAdminStatus(version *model.ObjectVersion) string {
 	if version.State == model.ObjectStateFailed {
 		return objectAdminStatusWarning
 	}
-	if version.State == model.ObjectStateDatabase {
+	if version.State == model.ObjectStateEmpty {
 		return objectAdminStatusSuccess
 	}
 	if !version.InCache && !version.InFilecoin {
@@ -1964,8 +1963,7 @@ func (s *Server) handleAPIBucketObjectProvenance(w http.ResponseWriter, r *http.
 		UpdatedAt:  version.UpdatedAt.Format(time.RFC3339),
 	}
 
-	// A version held in the database has no replicas to report.
-	if version.InDatabase() {
+	if version.IsEmpty() {
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}

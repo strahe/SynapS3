@@ -246,7 +246,7 @@ func testSystemProviderReplacement(t *testing.T, encrypted bool) {
 		t.Fatalf("creation funding message = %q", preparing.WaitMessage)
 	}
 	calls := filecoin.Calls()
-	if calls.Creates != before.Creates || calls.LastUploadSize != 127 || !slices.Equal(calls.LastUploadProviders, []string{confirmed.Target.ProviderID}) {
+	if calls.Creates != before.Creates || calls.LastUploadSize != 1 || !slices.Equal(calls.LastUploadProviders, []string{confirmed.Target.ProviderID}) {
 		t.Fatalf("expected a minimum upload quote and no creation for provider %s: %+v", confirmed.Target.ProviderID, calls)
 	}
 	filecoin.SetFunding(systemtest.StorageFunding{BatchNeedsApproval: true})

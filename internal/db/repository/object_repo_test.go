@@ -166,22 +166,14 @@ func seedContent(t *testing.T, repos *repository.Repositories, bucketID int64, c
 	return content.ID
 }
 
-// createVersion gives a data version the content identity it now requires and
-// then creates it. Tests used to insert versions directly; the bytes are their
-// own row now, so content comes first.
 func createVersion(t *testing.T, repos *repository.Repositories, version *model.ObjectVersion) (int64, error) {
 	t.Helper()
-	if !version.IsDeleteMarker && version.ContentID == nil {
-		id := seedContent(t, repos, version.BucketID, "checksum-"+version.VersionID, version.Size)
-		version.ContentID = &id
-	}
-	return repos.Objects.CreateVersionAndSetCurrent(t.Context(), version)
+	return repos.Objects.CreateVersionAndSetCurrent(t.Context(), withContent(t, repos, version))
 }
 
-// withContent attaches the content identity a data version now requires.
 func withContent(t *testing.T, repos *repository.Repositories, version *model.ObjectVersion) *model.ObjectVersion {
 	t.Helper()
-	if !version.IsDeleteMarker && version.ContentID == nil {
+	if !version.IsDeleteMarker && version.Size > 0 && version.ContentID == nil {
 		id := seedContent(t, repos, version.BucketID, "checksum-"+version.VersionID, version.Size)
 		version.ContentID = &id
 	}

@@ -26,10 +26,12 @@ The CLI needs the Admin password; see [Admin Commands](../reference/cli.md#admin
 
 Anyone can download the data stored on Filecoin. For encrypted buckets, those downloads contain only ciphertext. Bucket names are public on chain, so keep sensitive information out of them. See [Data Visibility](../concepts/data-visibility.md).
 
-Objects can be at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an encrypted bucket. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits. The examples upload this test file, padded to 128 characters so that it is stored on Filecoin:
+Objects can be at most 1,065,353,216 bytes, or 1,064,304,640 bytes in an encrypted bucket. See [Stable Limits](../reference/s3-compatibility.md#stable-limits) for key and multipart limits.
+
+Create the test file used in the examples below.
 
 ```bash
-printf '%*s\n' 128 'hello synaps3' > hello.txt
+printf 'hello synaps3\n' > hello.txt
 ```
 
 ## AWS CLI

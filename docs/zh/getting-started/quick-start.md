@@ -36,7 +36,7 @@ Secret key 只显示一次。把它保存到权限为 `0600` 的客户端配置�
 下面的 MinIO Client 示例通过提示符读取凭据，secret key 不会进入 shell 历史：
 
 ```bash
-printf '%*s\n' 128 'hello synaps3' > hello.txt
+printf 'hello synaps3\n' > hello.txt
 printf 'S3 access key: '
 read -r S3_ACCESS_KEY
 printf 'S3 secret key: '
@@ -50,7 +50,7 @@ mc cp hello.txt synaps3/demo/hello.txt
 mc cat synaps3/demo/hello.txt
 ```
 
-`mc cat` 会输出上传的内容。示例文件补齐到 128 个字符，这样它会存到 Filecoin；见[稳定限制](../reference/s3-compatibility.md#稳定限制)。
+`mc cat` 会输出 `hello synaps3`。
 
 SynapS3 为新存储桶准备好存储之前，上传会返回 `503 SlowDown`。存储桶就绪后重试；见 [S3 请求返回 SlowDown](../operations/troubleshooting.md#s3-请求返回-slowdown)。
 

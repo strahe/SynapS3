@@ -5,7 +5,7 @@ description: 了解 SynapS3 如何把对象作为副本存到存储提供方、�
 
 # Filecoin 存储流程
 
-S3 写入成功后，Filecoin 存储才开始。后台任务把每个不小于 127 字节的对象作为副本存到存储桶的各个存储提供方，每个存储提供方一个副本。更小的对象保存在数据库里，见[稳定限制](../reference/s3-compatibility.md#稳定限制)。
+S3 写入成功后，Filecoin 存储才开始。后台任务把每个非空对象作为副本存到存储桶的各个存储提供方，每个存储提供方一个副本。
 
 ## 存储桶准备
 
@@ -20,7 +20,7 @@ S3 写入成功后，Filecoin 存储才开始。后台任务把每个不小于 1
 | `committing` | **Submitting to Filecoin** | 存储提供方已收到数据，所在批次等待提交或链上确认。 |
 | `replicating` | **Syncing replicas** | 至少有一个副本已提交，但少于存储桶的最小持久副本数。 |
 | `stored` | **Stored on Filecoin** | 已提交且可读的副本达到最小持久副本数。其余副本可能仍在同步。 |
-| `database` | **Stored in database** | 小于 127 字节，保存在 SynapS3 的数据库里，不在 Filecoin 上。 |
+| `empty` | **Empty object** | 对象大小为 0 字节，无需副本。 |
 | `failed` | **Needs attention** | 某个存储步骤失败。见[失败任务](../operations/troubleshooting.md#失败任务)。 |
 
 状态不表示对象是否仍在本地缓存中；`stored` 的对象可能仍在缓存中，也可能只在 Filecoin 上。
