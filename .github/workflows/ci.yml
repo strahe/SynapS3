@@ -55,7 +55,7 @@ jobs:
         if: steps.plan.outputs.verify == 'true'
         uses: pnpm/action-setup@v6
         with:
-          version: 12.26.0
+          version: 12.31.0
 
       - name: Set up Node
         id: node
@@ -112,7 +112,7 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.verify == 'true' && steps.go.outcome == 'success' }}
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.15.0
+          version: v2.16.0
           install-only: true
 
       - name: Build production UI

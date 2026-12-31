@@ -8,7 +8,7 @@ ENV PATH="$PNPM_HOME:$PATH"
 
 WORKDIR /ui
 
-RUN npm install -g --allow-scripts=pnpm pnpm@12.26.0
+RUN npm install -g --allow-scripts=pnpm pnpm@12.31.0
 
 COPY ui/pnpm-lock.yaml ui/pnpm-workspace.yaml ./
 RUN pnpm fetch --frozen-lockfile --config.store-dir=/pnpm/store
