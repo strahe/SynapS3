@@ -10,10 +10,42 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/ipfs/go-cid"
+	"github.com/strahe/synaps3/internal/admin"
+	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synapse-go/storage"
 	"github.com/versity/versitygw/s3api/utils"
 	"github.com/versity/versitygw/s3err"
 )
+
+func TestGetObjectCountsCacheMissWhenReplacementFailsIfMatch(t *testing.T) {
+	tb := newTestBackend(t)
+	bucket := seedActiveBucket(t, tb, "conditional-replacement")
+	key := "object"
+	seedBackendObjectVersion(t, tb, bucket, key, 3, "old", "", "text/plain", model.ObjectStateCached, nil, nil)
+	tb.repos.Objects = &getCurrentVersionByBucketAndKeyAfterReadRepo{
+		ObjectRepository: tb.repos.Objects,
+		afterFirstRead: func() {
+			putTestObject(t, tb, bucket.Name, key, "new")
+		},
+	}
+	failures := admin.ObjectOperationsTotal.WithLabelValues("get", "failure")
+	checkRejected := func(wantMisses float64) {
+		t.Helper()
+		beforeMisses, beforeFailures := counterValue(t, admin.CacheMissesTotal), counterValue(t, failures)
+		err := readObjectError(t, tb, &s3.GetObjectInput{Bucket: &bucket.Name, Key: &key, IfMatch: aws.String(`"old"`)})
+		if apiErr, ok := err.(s3err.S3Error); !ok || apiErr.BaseError().HTTPStatusCode != http.StatusPreconditionFailed {
+			t.Fatalf("GET error = %v, want a direct 412 response", err)
+		}
+		if got := counterValue(t, admin.CacheMissesTotal) - beforeMisses; got != wantMisses {
+			t.Fatalf("cache misses = %v, want %v", got, wantMisses)
+		}
+		if got := counterValue(t, failures) - beforeFailures; got != 1 {
+			t.Fatalf("GET failures = %v, want 1", got)
+		}
+	}
+	checkRejected(1)
+	checkRejected(0)
+}
 
 func TestReadConditionsRejectBeforeUnavailableProviderDownload(t *testing.T) {
 	tb := newTestBackend(t)

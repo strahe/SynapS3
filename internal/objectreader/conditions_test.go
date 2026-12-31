@@ -155,10 +155,14 @@ func TestMetadataCheckRejectsBeforeOpeningObjectData(t *testing.T) {
 
 type metadataCheckContentRepository struct {
 	repository.StorageContentRepository
-	pieceCID string
+	contentID int64
+	pieceCID  string
 }
 
-func (r metadataCheckContentRepository) ListReadableCommittedCopies(context.Context, int64) ([]repository.ReadableStorageCopy, error) {
+func (r metadataCheckContentRepository) ListReadableCommittedCopies(_ context.Context, id int64) ([]repository.ReadableStorageCopy, error) {
+	if id != r.contentID {
+		return nil, nil
+	}
 	return []repository.ReadableStorageCopy{{PieceCID: r.pieceCID, RetrievalURL: "https://provider.example/piece"}}, nil
 }
 
@@ -172,6 +176,47 @@ func (r *metadataCheckReadCloser) Close() error {
 	return nil
 }
 
+func TestOpenStopsAfterSecondVersionChange(t *testing.T) {
+	old := &model.ObjectVersion{VersionID: "old", ContentID: new(int64(1)), Size: 3}
+	remote := &model.ObjectVersion{VersionID: "remote", ContentID: new(int64(2)), Size: 6}
+	for _, tc := range []struct {
+		name    string
+		current *model.ObjectVersion
+		wantErr error
+	}{
+		{"overwritten", &model.ObjectVersion{VersionID: "latest", ContentID: new(int64(3)), Size: 3}, ErrContentUnavailable},
+		{"delete marker", &model.ObjectVersion{VersionID: "marker", IsDeleteMarker: true}, ErrNoSuchKey},
+		{"removed", nil, ErrNoSuchKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := &metadataCheckObjectRepository{version: old}
+			repos := &repository.Repositories{
+				Buckets:  metadataCheckBucketRepository{},
+				Objects:  objects,
+				Contents: metadataCheckContentRepository{contentID: *remote.ContentID, pieceCID: buildTestCID(t)},
+			}
+			local := &testutil.MockCache{GetFunc: func(_ context.Context, _, key string) (io.ReadCloser, *cache.ObjectInfo, error) {
+				if key == old.CacheKey() {
+					objects.version = remote
+				} else if key != remote.CacheKey() {
+					t.Fatal("read restarted more than once")
+				}
+				return nil, nil, os.ErrNotExist
+			}}
+			body := &metadataCheckReadCloser{Reader: bytes.NewBufferString("remote")}
+			client := &testutil.MockStorageClient{DownloadFunc: func(context.Context, cid.Cid, *storage.DownloadOptions) (io.ReadCloser, error) {
+				objects.version = tc.current
+				return body, nil
+			}}
+			reader := newTestReader(repos, local, client, slog.Default())
+			got, err := reader.Open(t.Context(), "bucket", "key", S3Visibility)
+			if got != nil || !errors.Is(err, tc.wantErr) || !errors.Is(err, ErrCacheMiss) || !body.closed {
+				t.Fatalf("Open = %v, %v, closed = %v; want %v after cache miss and closed stream", got, err, body.closed, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestMetadataCheckRunsAgainAfterCurrentVersionChanges(t *testing.T) {
 	contentID := int64(1)
 	old := &model.ObjectVersion{VersionID: "old", ObjectID: 1, ContentID: &contentID, Size: 6, ETag: "old-etag"}
@@ -179,7 +224,7 @@ func TestMetadataCheckRunsAgainAfterCurrentVersionChanges(t *testing.T) {
 	repos := &repository.Repositories{
 		Buckets:  metadataCheckBucketRepository{},
 		Objects:  &metadataCheckObjectRepository{version: old, replacement: replacement},
-		Contents: metadataCheckContentRepository{pieceCID: buildTestCID(t)},
+		Contents: metadataCheckContentRepository{contentID: contentID, pieceCID: buildTestCID(t)},
 	}
 	cacheOpens := 0
 	localCache := &testutil.MockCache{
@@ -204,8 +249,8 @@ func TestMetadataCheckRunsAgainAfterCurrentVersionChanges(t *testing.T) {
 		}
 		return nil
 	})
-	if result != nil || err != rejected {
-		t.Fatalf("Open = %#v, %v; want rejection of the replacement version", result, err)
+	if result != nil || !errors.Is(err, rejected) || !errors.Is(err, ErrCacheMiss) {
+		t.Fatalf("Open = %#v, %v; want rejection of the replacement version after cache miss", result, err)
 	}
 	if len(checked) != 2 || checked[0] != old.VersionID || checked[1] != replacement.VersionID {
 		t.Fatalf("checked versions = %v; want old then replacement", checked)

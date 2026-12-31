@@ -1014,17 +1014,8 @@ func (b *SynapseBackend) RestoreObjectVersion(ctx context.Context, bucketName, k
 		switch {
 		case errors.Is(err, objectreader.ErrInvalidArgument):
 			return "", fmt.Errorf("restoring object version: %w", repository.ErrInvalidInput)
-		case errors.Is(err, objectreader.ErrNoSuchBucket), errors.Is(err, objectreader.ErrNoSuchKey):
+		case errors.Is(err, objectreader.ErrNoSuchBucket), errors.Is(err, objectreader.ErrNoSuchKey), errors.Is(err, objectreader.ErrNoSuchVersion):
 			return "", fmt.Errorf("restoring object version: %w", repository.ErrNotFound)
-		case errors.Is(err, objectreader.ErrNoSuchVersion):
-			remainingSource, queryErr := b.repos.Objects.GetVersionByBucketKeyAndID(ctx, bucket.ID, key, sourceVersionID)
-			if queryErr != nil {
-				return "", fmt.Errorf("rechecking restore source version: %w", queryErr)
-			}
-			if remainingSource == nil {
-				return "", fmt.Errorf("restoring object version: %w", repository.ErrNotFound)
-			}
-			return "", err
 		case errors.Is(err, objectreader.ErrMethodNotAllowed):
 			return "", fmt.Errorf("restoring object version: %w", repository.ErrConflict)
 		default:
@@ -1491,6 +1482,9 @@ func (b *SynapseBackend) objectReaderError(err error) error {
 	case errors.Is(err, objectreader.ErrContentUnavailable), errors.Is(err, objectreader.ErrProviderDownload):
 		return s3err.GetAPIError(s3err.ErrInternalError)
 	default:
+		if apiErr, ok := errors.AsType[s3err.S3Error](err); ok {
+			return apiErr
+		}
 		return err
 	}
 }
