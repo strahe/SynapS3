@@ -186,9 +186,7 @@ interface ProviderLayoutRow {
 }
 
 type DataSetDisplaySource =
-  | ObservabilityDataSetObservation
-  | { chainDataSetID?: string }
-  | { chain_data_set_id?: string }
+  ObservabilityDataSetObservation | { chainDataSetID?: string } | { chain_data_set_id?: string }
 
 export const storageTopologyGraphLayout = {
   bucketX: 0,

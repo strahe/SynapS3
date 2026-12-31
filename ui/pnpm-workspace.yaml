@@ -1,7 +1,5 @@
-allowBuilds:
-  esbuild: true
-  msw: false
-
 permissions:
-  '@tanstack/router-plugin':
+  "@tanstack/react-router":
+    skills: false
+  "@tanstack/router-plugin":
     skills: false

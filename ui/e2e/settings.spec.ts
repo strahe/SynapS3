@@ -38,6 +38,7 @@ test('worker concurrency settings are saved and read back', async ({ page }) => 
     await expect(uploadConcurrency).toHaveValue('6')
     await expect(taskConcurrency).toHaveValue('4')
   } finally {
+    await page.context().close()
     expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
   }
 })
@@ -72,6 +73,7 @@ test('S3 stall timeout settings are saved and read back', async ({ page }) => {
     await expect(readTimeout).toHaveValue('30s')
     await expect(writeTimeout).toHaveValue('2m0s')
   } finally {
+    await page.context().close()
     expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
   }
 })
@@ -105,6 +107,7 @@ test('per-user bucket limit is reviewed, saved and read back', async ({ page }) 
     await page.reload()
     await expect(bucketLimit).toHaveValue('20')
   } finally {
+    await page.context().close()
     expect(await stopProcess(settingsServer.process, 10_000)).toEqual({ exitCode: 0, forced: false })
   }
 })
