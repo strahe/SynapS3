@@ -218,26 +218,8 @@ func (b *SynapseBackend) GetObject(ctx context.Context, input *s3.GetObjectInput
 		out, err = b.objectReader.Open(ctx, *input.Bucket, *input.Key, objectreader.S3Visibility, check)
 	}
 	if err != nil {
-		if errors.Is(err, objectreader.ErrCacheMiss) {
-			admin.CacheMissesTotal.Inc()
-		}
 		admin.ObjectOperationsTotal.WithLabelValues("get", "failure").Inc()
-		switch {
-		case errors.Is(err, objectreader.ErrInvalidArgument):
-			return nil, invalidArgument("")
-		case errors.Is(err, objectreader.ErrNoSuchBucket):
-			return nil, s3err.GetAPIError(s3err.ErrNoSuchBucket)
-		case errors.Is(err, objectreader.ErrNoSuchKey):
-			return nil, s3err.GetAPIError(s3err.ErrNoSuchKey)
-		case errors.Is(err, objectreader.ErrNoSuchVersion):
-			return nil, s3err.GetAPIError(s3err.ErrNoSuchVersion)
-		case errors.Is(err, objectreader.ErrMethodNotAllowed):
-			return nil, s3err.GetAPIError(s3err.ErrMethodNotAllowed)
-		case errors.Is(err, objectreader.ErrProviderDownload):
-			return nil, s3err.GetAPIError(s3err.ErrInternalError)
-		default:
-			return nil, err
-		}
+		return nil, b.objectReaderError(err)
 	}
 
 	if out.CacheMiss {
@@ -1506,7 +1488,7 @@ func (b *SynapseBackend) objectReaderError(err error) error {
 		return s3err.GetAPIError(s3err.ErrNoSuchVersion)
 	case errors.Is(err, objectreader.ErrMethodNotAllowed):
 		return s3err.GetAPIError(s3err.ErrMethodNotAllowed)
-	case errors.Is(err, objectreader.ErrProviderDownload):
+	case errors.Is(err, objectreader.ErrContentUnavailable), errors.Is(err, objectreader.ErrProviderDownload):
 		return s3err.GetAPIError(s3err.ErrInternalError)
 	default:
 		return err

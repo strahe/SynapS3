@@ -23,6 +23,8 @@ import (
 	"github.com/ipfs/go-cid"
 	mh "github.com/multiformats/go-multihash"
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/strahe/synaps3/internal/admin"
 	"github.com/strahe/synaps3/internal/backend"
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/cacheaccess"
@@ -470,24 +472,13 @@ func bindBackendPrimaryCommittedUpload(t *testing.T, db *bun.DB, repos *reposito
 	return upload
 }
 
-func counterValue(t *testing.T, name string) float64 {
+func counterValue(t *testing.T, counter prometheus.Counter) float64 {
 	t.Helper()
-	metricFamilies, err := prometheus.DefaultGatherer.Gather()
-	if err != nil {
-		t.Fatalf("gather metrics: %v", err)
+	var metric dto.Metric
+	if err := counter.Write(&metric); err != nil {
+		t.Fatal(err)
 	}
-	for _, family := range metricFamilies {
-		if family.GetName() != name {
-			continue
-		}
-		var total float64
-		for _, metric := range family.GetMetric() {
-			total += metric.GetCounter().GetValue()
-		}
-		return total
-	}
-	t.Fatalf("metric %q not found", name)
-	return 0
+	return metric.GetCounter().GetValue()
 }
 
 // ---------- PutObject ----------
@@ -1630,7 +1621,7 @@ func TestGetObject_SPFallback_DownloadFailure(t *testing.T) {
 		return nil, errors.New("provider unreachable")
 	}
 
-	missesBefore := counterValue(t, "synaps3_cache_misses_total")
+	missesBefore := counterValue(t, admin.CacheMissesTotal)
 	_, err := tb.backend.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String("sp-fail-bucket"),
 		Key:    aws.String("fail-dl.txt"),
@@ -1646,49 +1637,18 @@ func TestGetObject_SPFallback_DownloadFailure(t *testing.T) {
 	if apiErr.Code != want.Code {
 		t.Errorf("error code = %q, want %q", apiErr.Code, want.Code)
 	}
-	missesAfter := counterValue(t, "synaps3_cache_misses_total")
+	missesAfter := counterValue(t, admin.CacheMissesTotal)
 	if missesAfter != missesBefore+1 {
 		t.Fatalf("cache misses = %v, want %v", missesAfter, missesBefore+1)
 	}
 }
 
 func TestGetObject_NilStorage(t *testing.T) {
-	mc := &synaps3testutil.MockCache{
-		GetFunc: func(_ context.Context, _, _ string) (io.ReadCloser, *cache.ObjectInfo, error) {
-			return nil, nil, os.ErrNotExist
-		},
-		PutFunc: func(_ context.Context, _, _ string, r io.Reader, _ int64) (*cache.ObjectInfo, error) {
-			data, _ := io.ReadAll(r)
-			return &cache.ObjectInfo{Path: "/fake", Size: int64(len(data)), ETag: "e", Checksum: "c"}, nil
-		},
-		CreateBucketDirFunc: func(_ context.Context, _ string) error { return nil },
-	}
-	// Use newTestBackendWithSDK with nil StorageClient.
 	tb := newTestBackendWithSDK(t, nil)
-	// But we need the mock cache. Rebuild the backend with mock cache and nil storage.
-	_ = tb
-	tb2 := newTestBackendWithMockCache(t, mc)
-	ctx := context.Background()
-	bkt := seedActiveBucket(t, tb2, "nil-sc-bucket")
-
-	// Object exists in DB but no PieceCID and cache miss.
-	seedBackendObjectVersion(t, tb2, bkt, "orphan.txt", 5, "e", "c", "text/plain", model.ObjectStateCached, nil, nil)
-
-	_, err := tb2.backend.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String("nil-sc-bucket"),
-		Key:    aws.String("orphan.txt"),
-	})
-	if err == nil {
-		t.Fatal("expected error on cache miss with nil storage")
-	}
-	apiErr, ok := err.(s3err.APIError)
-	if !ok {
-		t.Fatalf("expected APIError, got %T: %v", err, err)
-	}
-	want := s3err.GetAPIError(s3err.ErrNoSuchKey)
-	if apiErr.Code != want.Code {
-		t.Errorf("error code = %q, want %q", apiErr.Code, want.Code)
-	}
+	bucket := seedActiveBucket(t, tb, "nil-sc-bucket")
+	seedBackendObjectVersion(t, tb, bucket, "orphan.txt", 5, "e", "c", "text/plain", model.ObjectStateCached, nil, nil)
+	err := readObjectError(t, tb, &s3.GetObjectInput{Bucket: &bucket.Name, Key: aws.String("orphan.txt")})
+	assertS3ErrorCode(t, err, s3err.ErrInternalError)
 }
 
 // ---------- HeadObject ----------
@@ -3672,8 +3632,8 @@ func TestRestoreObjectVersionRejectsUnavailableSources(t *testing.T) {
 		if errors.Is(err, repository.ErrNotFound) {
 			t.Fatalf("error = %v, unreadable existing source must not map to ErrNotFound", err)
 		}
-		if !errors.Is(err, objectreader.ErrNoSuchVersion) {
-			t.Fatalf("error = %v, want underlying source read error", err)
+		if !errors.Is(err, objectreader.ErrContentUnavailable) {
+			t.Fatalf("error = %v, want unavailable source data", err)
 		}
 	})
 
@@ -3880,6 +3840,52 @@ func TestRestoreObjectVersionCASConflictCleansCommittedCache(t *testing.T) {
 	}
 	if versionCount != 3 {
 		t.Fatalf("version count = %d, want source + old current + concurrent current", versionCount)
+	}
+}
+
+func TestCopiesRejectUnavailableSource(t *testing.T) {
+	for mode, seed := range map[string]func(*testing.T, *testBackend, string) *model.Bucket{
+		"plain":     seedActiveBucket,
+		"encrypted": seedEncryptedBucket,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			tb := newTestBackend(t)
+			bucket := seed(t, tb, "unavailable-source")
+			src, dst := "source", "destination"
+			putObjectBytes(t, tb, bucket.Name, src, []byte("original"))
+			v, err := tb.repos.Objects.GetCurrentVersionByBucketAndKey(ctx, bucket.ID, src)
+			if err != nil || v == nil {
+				t.Fatalf("source version = %v, %v", v, err)
+			}
+			if err := tb.cache.Delete(ctx, bucket.Name, v.CacheKey()); err != nil {
+				t.Fatal(err)
+			}
+			source := bucket.Name + "/" + src
+			upload, err := tb.backend.CreateMultipartUpload(ctx, s3response.CreateMultipartUploadInput{Bucket: &bucket.Name, Key: &dst})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = tb.backend.UploadPartCopy(ctx, &s3.UploadPartCopyInput{
+				Bucket: &bucket.Name, Key: &dst, UploadId: &upload.UploadId, PartNumber: aws.Int32(1), CopySource: &source,
+			})
+			assertS3ErrorCode(t, err, s3err.ErrInternalError)
+			if parts, err := tb.repos.Multiparts.GetParts(ctx, upload.UploadId, 0, 10); err != nil || len(parts) != 0 {
+				t.Fatalf("parts = %#v, %v; want none", parts, err)
+			}
+
+			tb.repos.Objects = &getCurrentVersionByBucketAndKeyAfterReadRepo{
+				ObjectRepository: tb.repos.Objects,
+				afterFirstRead: func() {
+					putObjectBytes(t, tb, bucket.Name, src, []byte("replacement"))
+				},
+			}
+			_, err = tb.backend.CopyObject(ctx, s3response.CopyObjectInput{Bucket: &bucket.Name, Key: &dst, CopySource: &source})
+			assertS3ErrorCode(t, err, s3err.ErrInternalError)
+			if current, err := tb.repos.Objects.GetCurrentVersionByBucketAndKey(ctx, bucket.ID, dst); err != nil || current != nil {
+				t.Fatalf("copy target = %v, %v; want no version", current, err)
+			}
+		})
 	}
 }
 

@@ -23,14 +23,15 @@ import (
 )
 
 var (
-	ErrInvalidArgument  = errors.New("object reader: invalid argument")
-	ErrNoSuchBucket     = errors.New("object reader: bucket not found")
-	ErrNoSuchKey        = errors.New("object reader: object not found")
-	ErrNoSuchVersion    = errors.New("object reader: object version not found")
-	ErrMethodNotAllowed = errors.New("object reader: method not allowed")
-	ErrCacheRead        = errors.New("object reader: cache read failed")
-	ErrCacheMiss        = errors.New("object reader: cache miss")
-	ErrProviderDownload = errors.New("object reader: provider download failed")
+	ErrInvalidArgument    = errors.New("object reader: invalid argument")
+	ErrNoSuchBucket       = errors.New("object reader: bucket not found")
+	ErrNoSuchKey          = errors.New("object reader: object not found")
+	ErrNoSuchVersion      = errors.New("object reader: object version not found")
+	ErrMethodNotAllowed   = errors.New("object reader: method not allowed")
+	ErrCacheRead          = errors.New("object reader: cache read failed")
+	ErrCacheMiss          = errors.New("object reader: cache miss")
+	ErrContentUnavailable = errors.New("object reader: content unavailable")
+	ErrProviderDownload   = errors.New("object reader: provider download failed")
 )
 
 type Source string
@@ -234,7 +235,14 @@ func (r *Reader) openVersion(ctx context.Context, bucketName, key, versionID str
 
 	rc, err := r.downloadVersionFromProvider(ctx, key, version)
 	if errors.Is(err, ErrCacheMiss) {
-		return nil, cacheMissError(ErrNoSuchVersion)
+		remaining, err := r.repos.Objects.GetVersionByBucketKeyAndID(ctx, bucket.ID, key, versionID)
+		if err != nil {
+			return nil, cacheMissError(fmt.Errorf("%w: rechecking version: %w", ErrContentUnavailable, err))
+		}
+		if remaining == nil {
+			return nil, cacheMissError(ErrNoSuchVersion)
+		}
+		return nil, cacheMissError(ErrContentUnavailable)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w: %w", ErrCacheMiss, ErrProviderDownload, err)
@@ -315,7 +323,17 @@ func (r *Reader) open(ctx context.Context, bucketName, key string, visible Bucke
 
 	rc, err := r.downloadVersionFromProvider(ctx, key, version)
 	if errors.Is(err, ErrCacheMiss) {
-		return nil, cacheMissError(ErrNoSuchKey)
+		current, err := r.repos.Objects.GetCurrentVersionByBucketAndKey(ctx, bucket.ID, key)
+		if err != nil {
+			return nil, cacheMissError(fmt.Errorf("%w: rechecking object: %w", ErrContentUnavailable, err))
+		}
+		if current == nil || current.IsDeleteMarker {
+			return nil, cacheMissError(ErrNoSuchKey)
+		}
+		if allowRestart && current.VersionID != version.VersionID {
+			return r.open(ctx, bucketName, key, visible, false, true, check...)
+		}
+		return nil, cacheMissError(ErrContentUnavailable)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w: %w", ErrCacheMiss, ErrProviderDownload, err)

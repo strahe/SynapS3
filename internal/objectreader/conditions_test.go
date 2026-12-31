@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/ipfs/go-cid"
 	"github.com/strahe/synaps3/internal/cache"
@@ -42,6 +43,68 @@ func (r *metadataCheckObjectRepository) GetCurrentVersionByObjectID(context.Cont
 		r.version = r.replacement
 	}
 	return r.version, nil
+}
+
+func (*metadataCheckObjectRepository) RecordContentCacheAccess(context.Context, int64, time.Time) error {
+	return nil
+}
+
+func TestMissingContentRechecksVersion(t *testing.T) {
+	old := &model.ObjectVersion{VersionID: "old", ContentID: new(int64(1)), Size: 3}
+	replacement := &model.ObjectVersion{VersionID: "new", ContentID: new(int64(2)), Size: 3, InCache: true}
+	rejected := errors.New("source changed")
+	for _, tc := range []struct {
+		name     string
+		current  *model.ObjectVersion
+		explicit bool
+		wantErr  error
+	}{
+		{name: "key removed", wantErr: ErrNoSuchKey},
+		{name: "delete marker", current: &model.ObjectVersion{VersionID: "marker", IsDeleteMarker: true}, wantErr: ErrNoSuchKey},
+		{name: "version removed", explicit: true, wantErr: ErrNoSuchVersion},
+		{name: "readable replacement", current: replacement},
+		{name: "replacement fails conditions", current: replacement, wantErr: rejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects := &metadataCheckObjectRepository{version: old}
+			repos := &repository.Repositories{Buckets: metadataCheckBucketRepository{}, Objects: objects}
+			local := &testutil.MockCache{GetFunc: func(_ context.Context, _, key string) (io.ReadCloser, *cache.ObjectInfo, error) {
+				if key == old.CacheKey() {
+					objects.version = tc.current
+					return nil, nil, os.ErrNotExist
+				}
+				return io.NopCloser(bytes.NewBufferString("new")), &cache.ObjectInfo{Size: 3}, nil
+			}}
+			reader := newTestReader(repos, local, nil, slog.Default())
+			var got *Result
+			var err error
+			if tc.explicit {
+				got, err = reader.OpenVersion(t.Context(), "bucket", "key", old.VersionID, S3Visibility)
+			} else {
+				got, err = reader.Open(t.Context(), "bucket", "key", S3Visibility, func(v *model.ObjectVersion) error {
+					if v == replacement && tc.wantErr == rejected {
+						return rejected
+					}
+					return nil
+				})
+			}
+			if got != nil {
+				defer func() { _ = got.Body.Close() }()
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("read error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				return
+			}
+			if got == nil || got.VersionID != replacement.VersionID || !got.CacheMiss {
+				t.Fatalf("read = %+v, want replacement after cache miss", got)
+			}
+			if body, err := io.ReadAll(got.Body); err != nil || string(body) != "new" {
+				t.Fatalf("body = %q, %v; want replacement bytes", body, err)
+			}
+		})
+	}
 }
 
 func TestMetadataCheckRejectsBeforeOpeningObjectData(t *testing.T) {

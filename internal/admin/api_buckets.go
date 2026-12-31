@@ -2208,6 +2208,8 @@ func (s *Server) handleAPIDownloadObject(w http.ResponseWriter, r *http.Request)
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		case errors.Is(err, objectreader.ErrNoSuchBucket), errors.Is(err, objectreader.ErrNoSuchKey), errors.Is(err, objectreader.ErrNoSuchVersion):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "object not found"})
+		case errors.Is(err, objectreader.ErrContentUnavailable):
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Object data is unavailable."})
 		default:
 			detail := errtext.Redact("Could not download object: " + errtext.Format(err))
 			s.logger.Error("api: failed to open object download", "error", detail, "bucket", bucketName, "key", key)
