@@ -64,7 +64,7 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 		return s3response.PutObjectOutput{}, objectSizeAPIError(objectlimits.TooLarge(*input.ContentLength, limit))
 	}
 
-	body, err := withWriteChecksum(input.Body, writeChecksums{
+	body, size, err := b.prepareWriteBody(input.Body, input.ContentLength, limit, writeChecksums{
 		CRC32: input.ChecksumCRC32, CRC32C: input.ChecksumCRC32C,
 		SHA1: input.ChecksumSHA1, SHA256: input.ChecksumSHA256,
 		CRC64NVME: input.ChecksumCRC64NVME, SHA512: input.ChecksumSHA512,
@@ -72,9 +72,9 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 		XXHASH3: input.ChecksumXXHASH3, XXHASH128: input.ChecksumXXHASH128,
 	})
 	if err != nil {
+		admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
 		return s3response.PutObjectOutput{}, contentWriteError(err)
 	}
-	body = objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body), limit)
 
 	meta := make(map[string]string)
 	if input.Metadata != nil {
@@ -96,26 +96,13 @@ func (b *SynapseBackend) PutObject(ctx context.Context, input s3response.PutObje
 	}
 	condition := writeObjectCondition(input.IfMatch, input.IfNoneMatch)
 
-	// A zero length can mean the size is unknown. Only a clean EOF proves
-	// the object is empty. Known nonempty writes reach cache admission unread.
-	size := int64(-1)
-	if input.ContentLength != nil && *input.ContentLength > 0 {
-		size = *input.ContentLength
-	} else {
-		first, err := io.ReadAll(io.LimitReader(body, 1))
-		if err != nil {
+	if size == 0 {
+		version.ETag = emptyObjectETag
+		if _, err := b.repos.Objects.CreateVersionAndSetCurrent(ctx, version, condition); err != nil {
 			admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
-			return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("reading object: %w", err))
+			return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("creating object version: %w", err))
 		}
-		if len(first) == 0 {
-			version.ETag = emptyObjectETag
-			if _, err := b.repos.Objects.CreateVersionAndSetCurrent(ctx, version, condition); err != nil {
-				admin.ObjectOperationsTotal.WithLabelValues("put", "failure").Inc()
-				return s3response.PutObjectOutput{}, contentWriteError(fmt.Errorf("creating object version: %w", err))
-			}
-			return b.putObjectStored(bucketName, version), nil
-		}
-		body = io.MultiReader(bytes.NewReader(first), body)
+		return b.putObjectStored(bucketName, version), nil
 	}
 
 	// Stage beside the content directory: the destination is content-addressed
@@ -1235,14 +1222,25 @@ func contentWriteError(err error) error {
 	return err
 }
 
-// declaredWriteSize is the capacity a write reserves in the cache: its
-// declared length, or the largest object size when no length was declared.
-// Callers reject a declared length above the largest object size first.
-func declaredWriteSize(contentLength *int64) int64 {
-	if contentLength == nil || *contentLength <= 0 {
-		return objectlimits.MaxFOCUploadSize
+// A zero length can mean the size is unknown. Only a clean EOF proves
+// the body is empty. A nonempty body of unknown size has length -1.
+func (b *SynapseBackend) prepareWriteBody(body io.Reader, contentLength *int64, limit int64, checksums writeChecksums) (io.Reader, int64, error) {
+	body, err := withWriteChecksum(body, checksums)
+	if err != nil {
+		return nil, 0, err
 	}
-	return *contentLength
+	body = objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body), limit)
+	if contentLength != nil && *contentLength > 0 {
+		return body, *contentLength, nil
+	}
+	first, err := io.ReadAll(io.LimitReader(body, 1))
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading request body: %w", err)
+	}
+	if len(first) == 0 {
+		return http.NoBody, 0, nil
+	}
+	return io.MultiReader(bytes.NewReader(first), body), -1, nil
 }
 
 func stringOrDefault(s *string, def string) string {

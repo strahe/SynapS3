@@ -17,7 +17,6 @@ import (
 	"github.com/strahe/synaps3/internal/objectcrypt"
 	"github.com/strahe/synaps3/internal/objectlimits"
 	"github.com/strahe/synaps3/internal/objectreader"
-	"github.com/strahe/synaps3/internal/observability"
 	versitybackend "github.com/versity/versitygw/backend"
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
@@ -116,7 +115,7 @@ func (b *SynapseBackend) UploadPart(ctx context.Context, input *s3.UploadPartInp
 		return nil, objectSizeAPIError(objectlimits.TooLarge(*input.ContentLength, limit))
 	}
 
-	body, err := withWriteChecksum(input.Body, writeChecksums{
+	body, size, err := b.prepareWriteBody(input.Body, input.ContentLength, limit, writeChecksums{
 		CRC32: input.ChecksumCRC32, CRC32C: input.ChecksumCRC32C,
 		SHA1: input.ChecksumSHA1, SHA256: input.ChecksumSHA256,
 		CRC64NVME: input.ChecksumCRC64NVME, SHA512: input.ChecksumSHA512,
@@ -127,7 +126,10 @@ func (b *SynapseBackend) UploadPart(ctx context.Context, input *s3.UploadPartInp
 		return nil, contentWriteError(err)
 	}
 
-	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, objectlimits.LimitFOCUploadReader(b.transferCounters.WrapReader(observability.ClientUpload, body), limit), declaredWriteSize(input.ContentLength))
+	if size < 0 {
+		size = objectlimits.MaxFOCUploadSize
+	}
+	staged, err := b.cache.PutPartStaged(ctx, *input.UploadId, partNum, body, size)
 	if err != nil {
 		if errors.Is(err, objectlimits.ErrTooLarge) {
 			return nil, objectSizeAPIError(err)

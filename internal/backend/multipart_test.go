@@ -165,6 +165,50 @@ func TestUploadPart_HappyPath(t *testing.T) {
 	}
 }
 
+func TestUploadPartWithZeroContentLength(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		capacity int64
+		body     string
+	}{
+		{"empty part with full cache", 1, ""},
+		{"unknown length", 1 << 30, "part data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			tb := newTestBackendWithCache(t, newTestCache(t, tc.capacity))
+			bucket := seedActiveBucket(t, tb, "zero-part-bucket")
+			putObjectBytes(t, tb, bucket.Name, "existing", []byte("x"))
+			before := tb.cache.CapacitySnapshot()
+			key := "assembled"
+			upload, err := tb.backend.CreateMultipartUpload(ctx, s3response.CreateMultipartUploadInput{Bucket: &bucket.Name, Key: &key})
+			if err != nil {
+				t.Fatal(err)
+			}
+			part, err := tb.backend.UploadPart(ctx, &s3.UploadPartInput{
+				Bucket: &bucket.Name, Key: &key, UploadId: &upload.UploadId, PartNumber: aws.Int32(1),
+				ContentLength: aws.Int64(0), Body: strings.NewReader(tc.body),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if aws.ToString(part.ETag) == "" {
+				t.Fatal("missing part ETag")
+			}
+			if tc.body == "" && (tb.cache.CapacitySnapshot() != before || tb.cache.ConsumeRefusedWriteBytes() != 0) {
+				t.Fatal("empty part changed cache capacity or signaled a refused write")
+			}
+			parts := []types.CompletedPart{{PartNumber: aws.Int32(1), ETag: part.ETag}}
+			if err := completeMultipartTestParts(ctx, tb, bucket.Name, key, upload.UploadId, parts); err != nil {
+				t.Fatal(err)
+			}
+			if got := getObjectBody(t, tb.backend, bucket.Name, key); got != tc.body {
+				t.Fatalf("assembled body = %q, want %q", got, tc.body)
+			}
+		})
+	}
+}
+
 func TestUploadPartRejectsDeclaredLengthAboveObjectLimit(t *testing.T) {
 	// The cache cannot hold the declared length, yet the part is reported as too
 	// large rather than as a full cache a retry could clear.
