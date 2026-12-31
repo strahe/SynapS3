@@ -45,7 +45,7 @@ runs:
     - name: Restore read-only Docker Go build cache
       id: read-cache
       if: runner.environment == 'github-hosted' && inputs.read-only-go-cache == 'true' && steps.go-cache.outputs.cache-key != ''
-      uses: actions/cache/restore@v5
+      uses: actions/cache/restore@v6
       continue-on-error: true
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
@@ -57,7 +57,7 @@ runs:
     - name: Restore and save Docker Go build cache
       id: write-cache
       if: runner.environment == 'github-hosted' && (inputs.read-only-go-cache != 'true' || steps.read-cache.outcome != 'success' || steps.read-cache.outputs.cache-matched-key == '') && steps.go-cache.outputs.cache-key != ''
-      uses: actions/cache@v5
+      uses: actions/cache@v6
       continue-on-error: true
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'

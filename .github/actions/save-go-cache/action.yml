@@ -37,7 +37,7 @@ runs:
     - name: Save Go modules
       if: ${{ !cancelled() && inputs.module-writer == 'true' && inputs.modules-ready == 'true' && inputs.modules-cache-hit != 'true' && inputs.gomodcache != '' && inputs.modules-primary-key != '' }}
       continue-on-error: true
-      uses: actions/cache/save@v5
+      uses: actions/cache/save@v6
       with:
         path: ${{ inputs.gomodcache }}
         key: ${{ inputs.modules-primary-key }}
@@ -45,7 +45,7 @@ runs:
     - name: Save compiled Go packages
       if: ${{ !cancelled() && inputs.build-cache-hit != 'true' && inputs.gocache != '' && inputs.build-primary-key != '' && !(inputs.build-cache-policy == 'pr-read-only' && github.event_name == 'pull_request' && inputs.build-cache-restored == 'true') }}
       continue-on-error: true
-      uses: actions/cache/save@v5
+      uses: actions/cache/save@v6
       with:
         path: ${{ inputs.gocache }}
         key: ${{ inputs.build-primary-key }}

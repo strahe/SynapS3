@@ -38,7 +38,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v6
+    - uses: actions/setup-go@v7
       if: inputs.install-go == 'true'
       with:
         go-version-file: go.mod

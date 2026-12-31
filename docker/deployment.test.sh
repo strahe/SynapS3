@@ -617,7 +617,7 @@ test_compose_and_caddy_config() {
   assert_contains "$case_dir/rendered.yaml" "max-size: 50m"
   assert_contains "$case_dir/rendered.yaml" 'max-file: "5"'
   assert_contains "$case_dir/rendered.yaml" "stop_grace_period: 30s"
-  assert_not_contains "$case_dir/rendered.yaml" "image: caddy:2.11.4-alpine"
+  assert_not_contains "$case_dir/rendered.yaml" "image: caddy:2.11.9-alpine"
   assert_contains "$case_dir/rendered.yaml" "image: postgres:18"
   assert_contains "$case_dir/rendered.yaml" "host_ip: 127.0.0.1"
   assert_contains "$case_dir/rendered.yaml" 'published: "15432"'
@@ -654,7 +654,7 @@ test_compose_and_caddy_config() {
   (cd "$https_dir" && sh docker/deployment.sh check >/dev/null)
 
   docker compose --project-directory "$https_dir" config >"$https_dir/rendered.yaml"
-  assert_contains "$https_dir/rendered.yaml" "image: caddy:2.11.4-alpine"
+  assert_contains "$https_dir/rendered.yaml" "image: caddy:2.11.9-alpine"
   assert_contains "$https_dir/rendered.yaml" "SYNAPS3_ADMIN_AUTH_ENABLED: \"true\""
   assert_contains "$https_dir/rendered.yaml" "SYNAPS3_ADMIN_TRUSTED_PROXIES: 127.0.0.1/32"
   assert_contains "$https_dir/rendered.yaml" "name: synaps3-caddy-data"
@@ -677,7 +677,7 @@ test_compose_and_caddy_config() {
     docker run --rm \
       --env ADMIN_DOMAIN=admin.example.test \
       --volume "$ROOT_DIR/docker/Caddyfile:/etc/caddy/Caddyfile:ro" \
-      caddy:2.11.4-alpine \
+      caddy:2.11.9-alpine \
       caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
   elif [ "${SYNAPS3_REQUIRE_DOCKER_DAEMON:-0}" = 1 ]; then
     fail "Docker daemon is required for Caddyfile validation"

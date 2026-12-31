@@ -6,7 +6,7 @@ services:
       SYNAPS3_ADMIN_TRUSTED_PROXIES: 127.0.0.1/32
 
   caddy:
-    image: caddy:2.11.4-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     network_mode: host
     environment:
