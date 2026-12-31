@@ -61,7 +61,6 @@ func newRootCommand() *cli.Command {
 			initCommand(),
 			serveCommand(),
 			migrateCommand(),
-			cacheCommand(),
 			providerCommand(),
 			walletCommand(),
 			adminAuthCommand(),

@@ -419,6 +419,7 @@ func (m *MockWalletQuerier) GetWalletInfo(ctx context.Context) (*synapse.WalletI
 // Use for fault injection tests; for happy-path tests prefer real cache.NewFilesystem.
 type MockCache struct {
 	ListUploadIDsFunc            func(context.Context) ([]string, error)
+	PartExistsFunc               func(context.Context, string, int) (bool, error)
 	WalkContentFilesFunc         func(context.Context, bool, func(string, int64) error) error
 	QuarantineFunc               func(context.Context, string, int64) error
 	DeleteQuarantinedFunc        func(context.Context, string, int64) error
@@ -436,6 +437,8 @@ type MockCache struct {
 	AssemblePartsFunc            func(ctx context.Context, bucket, key, uploadID string, partNumbers []int) (*cache.StagedObject, []string, error)
 	DeleteUploadFunc             func(ctx context.Context, uploadID string) error
 }
+
+func (m *MockCache) VerifyIdentity() error { return nil }
 
 func (m *MockCache) Put(ctx context.Context, bucket, key string, r io.Reader, size int64) (*cache.ObjectInfo, error) {
 	if m.PutFunc != nil {
@@ -616,6 +619,13 @@ func (m *MockCache) ListUploadIDs(ctx context.Context) ([]string, error) {
 		return m.ListUploadIDsFunc(ctx)
 	}
 	return nil, nil
+}
+
+func (m *MockCache) PartExists(ctx context.Context, uploadID string, number int) (bool, error) {
+	if m.PartExistsFunc != nil {
+		return m.PartExistsFunc(ctx, uploadID, number)
+	}
+	return false, errors.New("MockCache.PartExists not configured")
 }
 
 func (m *MockCache) WalkContentFiles(ctx context.Context, quarantined bool, visit func(string, int64) error) error {

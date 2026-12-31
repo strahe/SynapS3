@@ -18,9 +18,9 @@ var (
 	ErrDeploymentIdentityMissing  = errors.New("database has business records but no deployment identity")
 	ErrDeploymentIdentityMismatch = errors.New("database belongs to another Filecoin wallet or network")
 	ErrCacheNotEmpty              = errors.New("the database is new but the cache directory already holds data; point database.dsn at the database this cache belongs to, or point cache.dir at an empty directory")
-	ErrCacheMismatch              = errors.New("the cache directory belongs to another database; use the database and cache directory of the same deployment or backup")
-	ErrCacheClaimed               = errors.New("the cache directory is empty but has the identity file of another database; if no other SynapS3 deployment uses this directory, remove the file .synaps3-cache-id from it and start SynapS3 again")
-	ErrCacheMissing               = errors.New("the cache directory does not hold this database's cache; check that cache.dir points at the mounted cache volume, and only if the cache is lost, stop SynapS3 and run `synaps3 cache takeover`, which cannot be undone")
+	ErrCacheMismatch              = errors.New("the cache ID on disk does not match the ID in the database. Use the cache directory that matches this database or backup")
+	ErrCacheClaimed               = errors.New("the empty cache directory has an ID this database does not recognize. Check the database and cache mount or use a fresh empty directory")
+	ErrCacheMissing               = errors.New("the cache directory does not hold this database's cache. Check the cache mount. Restore the matching .synaps3-cache-id file only after confirming this is the original cache directory")
 )
 
 // newDatabaseSQL holds while the database has no business records.
@@ -45,9 +45,10 @@ type BindDeploymentIdentityInput struct {
 }
 
 type DeploymentIdentityRepository interface {
-	// BindOrVerify returns an identity whose CacheBoundAt is nil when the
-	// caller must write CacheID to the cache directory and then confirm it.
+	// BindOrVerify validates the directory. A bound identity with no
+	// directory marker requires ReplaceCache before use.
 	BindOrVerify(context.Context, BindDeploymentIdentityInput) (*model.DeploymentIdentity, error)
+	ReplaceCache(ctx context.Context, oldID, newID string) error
 	// ConfirmCacheBinding binds the pending identity with cacheID, and returns
 	// ErrConflict when no such pending identity exists.
 	ConfirmCacheBinding(ctx context.Context, cacheID string) error
@@ -92,38 +93,21 @@ func bindOrVerifyDeploymentIdentity(ctx context.Context, db bun.IDB, input BindD
 			facts.Bound = identity.CacheBoundAt != nil
 			facts.CacheID = identity.CacheID
 		}
-		if err := db.NewRaw(`SELECT `+newDatabaseSQL+`,
-			EXISTS (SELECT 1 FROM object_cache WHERE in_cache)
-			OR EXISTS (
-				SELECT 1 FROM multipart_uploads AS open_upload
-				JOIN multipart_parts AS upload_part ON upload_part.upload_id = open_upload.upload_id
-				WHERE open_upload.status IN (?)
-			)`, bun.List(multipartInProgressStatuses)).
-			Scan(ctx, &facts.NewDatabase, &facts.RecordsCachedContent); err != nil {
-			return nil, fmt.Errorf("reading database records: %w", err)
+		if identity == nil || (!facts.Bound && facts.DirHasContent) {
+			if err := db.NewRaw("SELECT "+newDatabaseSQL).Scan(ctx, &facts.NewDatabase); err != nil {
+				return nil, fmt.Errorf("reading database records: %w", err)
+			}
 		}
-		action, err := decideCacheBinding(facts)
-		if err != nil {
+		if err := validateCacheBinding(facts); err != nil {
 			return nil, err
 		}
-		switch action {
-		case cacheBindingCreatePending:
-			created, err := insertPendingDeploymentIdentity(ctx, db, input)
-			if err != nil {
-				return nil, err
-			}
-			if created == nil {
-				continue
-			}
-			return created, nil
-		case cacheBindingConfirm:
-			boundAt, err := confirmCacheBinding(ctx, db, identity.CacheID)
-			if err != nil {
-				return nil, err
-			}
-			identity.CacheBoundAt = &boundAt
+		if identity != nil {
+			return identity, nil
 		}
-		return identity, nil
+		created, err := insertPendingDeploymentIdentity(ctx, db, input)
+		if created != nil || err != nil {
+			return created, err
+		}
 	}
 }
 
@@ -157,20 +141,15 @@ func insertPendingDeploymentIdentity(ctx context.Context, db bun.IDB, input Bind
 }
 
 func (r *BunDeploymentIdentityRepo) ConfirmCacheBinding(ctx context.Context, cacheID string) error {
-	_, err := confirmCacheBinding(ctx, r.db, cacheID)
-	return err
-}
-
-func confirmCacheBinding(ctx context.Context, db bun.IDB, cacheID string) (time.Time, error) {
-	var boundAt time.Time
-	err := db.NewRaw(`UPDATE deployment_identity SET cache_bound_at = ?
-		WHERE id = 1 AND cache_id = ? AND cache_bound_at IS NULL
-		RETURNING cache_bound_at`, time.Now().UTC(), cacheID).Scan(ctx, &boundAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, ErrConflict
-	}
+	result, err := r.db.NewUpdate().Model((*model.DeploymentIdentity)(nil)).
+		Set("cache_bound_at = ?", time.Now().UTC()).
+		Where("id = 1 AND cache_id = ? AND cache_bound_at IS NULL", cacheID).
+		Exec(ctx)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("confirming cache binding: %w", err)
+		return fmt.Errorf("confirming cache binding: %w", err)
 	}
-	return boundAt, nil
+	if n, _ := result.RowsAffected(); n != 1 {
+		return ErrConflict
+	}
+	return nil
 }

@@ -138,7 +138,7 @@ export function collectSettingsRiskChanges(
     initial.cache.dir,
     next.cache.dir,
     'medium',
-    'Changes where cached object data is stored. Before restarting, move the current directory there with everything in it, including hidden files; otherwise SynapS3 will not start.'
+    'If the new path does not exist or points to an empty directory without a cache ID, restarting SynapS3 replaces the cache, invalidates the old ID, and cancels all incomplete multipart uploads.'
   )
   if (next.cache.max_size_gb < initial.cache.max_size_gb) {
     addChanged(

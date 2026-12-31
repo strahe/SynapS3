@@ -9,6 +9,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/errtext"
 	"github.com/strahe/synaps3/internal/model"
@@ -27,6 +29,8 @@ import (
 )
 
 type Dependencies struct {
+	Cache        cache.Cache
+	CacheGate    *cacheaccess.Gate
 	Repositories *repository.Repositories
 	Storage      synapse.StorageClient
 	Selector     *bindingtask.Selector
@@ -125,14 +129,23 @@ func (h *Handler) uploadPlanHandler() *taskengine.FuncHandler {
 			return taskengine.Complete("Replicas are ready", nil)
 		}
 		if upload.Encrypted() {
-			lost, err := h.deps.Repositories.CacheTakeover.CanCancelUpload(ctx, upload.ID)
+			name, err := h.deps.Repositories.CacheLocal.UnstartedUploadBucket(ctx, upload.ID)
 			if err != nil {
 				return retryTask(err, "upload_cache_load_failed")
 			}
-			if lost {
-				return taskengine.Cancel(repository.CacheLossMessage, func(ctx context.Context, repos *repository.Repositories) error {
-					return repos.CacheTakeover.LockLostUpload(ctx, upload.ID)
-				})
+			if name != "" {
+				release, err := h.deps.CacheGate.HoldMissing(ctx, h.deps.Cache, name, upload.ID)
+				if errors.Is(err, cacheaccess.ErrCacheBusy) {
+					return taskengine.Wait(execution.Mode(), "cache_access", "Waiting for cache access to finish", nil)
+				}
+				if err != nil {
+					return retryTask(err, "upload_cache_load_failed")
+				}
+				if release != nil {
+					return taskengine.Cancel(repository.CacheLossMessage, func(ctx context.Context, repos *repository.Repositories) error {
+						return repos.CacheLocal.RecordUploadLoss(ctx, upload.ID)
+					}).WithRelease(release)
+				}
 			}
 		}
 

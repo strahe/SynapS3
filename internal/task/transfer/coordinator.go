@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/ipfs/go-cid"
+	"github.com/strahe/synaps3/internal/cache"
+	"github.com/strahe/synaps3/internal/cacheaccess"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
 	"github.com/strahe/synaps3/internal/storagepipeline"
@@ -59,6 +61,7 @@ func (h *CopyCoordinator) advanceToCacheRestoreWithError(input storagepipeline.C
 func (h *CopyCoordinator) authorizeCopyTask(
 	ctx context.Context,
 	execution taskengine.Execution,
+	files cache.Cache,
 ) (storagepipeline.CopyGenerationInput, *model.StorageCopy, bool, taskengine.Result) {
 	input, err := taskengine.DecodeInput[storagepipeline.CopyGenerationInput](execution)
 	if err != nil {
@@ -71,18 +74,21 @@ func (h *CopyCoordinator) authorizeCopyTask(
 	if err != nil {
 		return input, nil, true, retryTask(err, "copy_authorization_failed")
 	}
-	if copyRow.LostOnTakeover && copyRow.Status == model.StorageCopyStatusPending {
-		lost, err := h.deps.Repositories.CacheTakeover.CanCancelUpload(ctx, copyRow.ContentID)
+	if copyRow.UnstartedUploadBucket != "" && copyRow.Status == model.StorageCopyStatusPending {
+		release, err := h.deps.CacheGate.HoldMissing(ctx, files, copyRow.UnstartedUploadBucket, copyRow.ContentID)
+		if errors.Is(err, cacheaccess.ErrCacheBusy) {
+			return input, nil, true, taskengine.Wait(execution.Mode(), "cache_access", "Waiting for cache access to finish", nil)
+		}
 		if err != nil {
 			return input, nil, true, retryTask(err, "copy_cache_load_failed")
 		}
-		if lost {
+		if release != nil {
 			return input, nil, true, taskengine.Cancel(repository.CacheLossMessage, func(ctx context.Context, repos *repository.Repositories) error {
-				if err := repos.CacheTakeover.LockLostUpload(ctx, copyRow.ContentID); err != nil {
+				if err := repos.CacheLocal.RecordUploadLoss(ctx, copyRow.ContentID); err != nil {
 					return err
 				}
 				return releaseFailedCopy(ctx, repos, execution, input, copyRow, repository.CacheLossMessage, "")
-			})
+			}).WithRelease(release)
 		}
 	}
 	return input, copyRow, false, taskengine.Result{}

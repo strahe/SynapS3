@@ -42,6 +42,7 @@ func (l *sizeLimitWriter) Write(p []byte) (int, error) {
 // Filesystem implements the Cache interface using the local filesystem.
 type Filesystem struct {
 	root      string
+	cacheID   string
 	maxBytes  int64 // 0 means unlimited
 	usedBytes atomic.Int64
 	// keyShards serialize per-key file replacement and accounting. Delete takes
@@ -130,6 +131,10 @@ func NewFilesystem(dir string, maxBytes int64) (*Filesystem, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving cache root %s: %w", dir, err)
 	}
+	return openFilesystem(absRoot, "", maxBytes)
+}
+
+func openFilesystem(absRoot, cacheID string, maxBytes int64) (*Filesystem, error) {
 	if err := ensureRootDir(absRoot); err != nil {
 		return nil, fmt.Errorf("creating cache root %s: %w", absRoot, err)
 	}
@@ -137,7 +142,11 @@ func NewFilesystem(dir string, maxBytes int64) (*Filesystem, error) {
 		return nil, fmt.Errorf("cache directory %s does not support directory sync: %w", absRoot, err)
 	}
 
-	f := &Filesystem{root: absRoot, maxBytes: maxBytes}
+	id, err := checkedIdentity(absRoot, cacheID)
+	if err != nil {
+		return nil, err
+	}
+	f := &Filesystem{root: absRoot, cacheID: id, maxBytes: maxBytes}
 
 	scan := startupScan{root: absRoot, lastProgress: time.Now()}
 	if err := scan.walkDir(absRoot); err != nil {

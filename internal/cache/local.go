@@ -29,6 +29,21 @@ func (f *Filesystem) ListUploadIDs(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+func (f *Filesystem) PartExists(ctx context.Context, uploadID string, number int) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path, err := f.partPath(uploadID, number)
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Stat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // WalkContentFiles visits content-addressed files in bucket cache directories.
 func (f *Filesystem) WalkContentFiles(ctx context.Context, quarantined bool, visit func(string, int64) error) error {
 	buckets, err := os.ReadDir(f.root)

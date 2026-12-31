@@ -274,7 +274,7 @@ func Register(registry *taskengine.Registry, service *taskengine.Service, deps D
 	if err != nil {
 		return points, fmt.Errorf("constructing bucketHandler: %w", err)
 	}
-	uploadHandler, err := uploadplan.NewHandler(uploadplan.Dependencies{Repositories: deps.Repositories, Storage: deps.Storage, Logger: deps.Logger, Selector: selector, Messenger: uploadMessages})
+	uploadHandler, err := uploadplan.NewHandler(uploadplan.Dependencies{Repositories: deps.Repositories, Cache: deps.Cache, CacheGate: deps.CacheGate, Storage: deps.Storage, Logger: deps.Logger, Selector: selector, Messenger: uploadMessages})
 	if err != nil {
 		return points, fmt.Errorf("constructing uploadHandler: %w", err)
 	}

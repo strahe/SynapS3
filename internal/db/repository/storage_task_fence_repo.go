@@ -32,12 +32,22 @@ func (r *BunStorageContentRepo) CompleteDataSetEnsureTask(ctx context.Context, d
 	return r.completeDataSetTask(ctx, dataSetID, dataSetEnsureFence, 0, taskID)
 }
 
+var copyWorkStatuses = []model.StorageCopyStatus{
+	model.StorageCopyStatusPending,
+	model.StorageCopyStatusPieceReady,
+	model.StorageCopyStatusCommitting,
+}
+
+// NextCopyWorkGeneration locks the copy through enqueue and binding so a
+// ready notification cannot start work after loss settlement closes the copy.
 func (r *BunStorageContentRepo) NextCopyWorkGeneration(ctx context.Context, copyID int64) (int64, error) {
 	var generation int64
 	err := r.db.NewSelect().
 		Model((*model.StorageCopy)(nil)).
 		ColumnExpr("work_generation + 1").
 		Where("id = ? AND active_task_id IS NULL", copyID).
+		Where("status IN (?)", bun.List(copyWorkStatuses)).
+		For("NO KEY UPDATE").
 		Scan(ctx, &generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrConflict
@@ -62,6 +72,7 @@ func (r *BunStorageContentRepo) BindCopyTask(ctx context.Context, copyID, genera
 			Set("active_task_id = ?", taskID).
 			Set("updated_at = ?", time.Now()).
 			Where("id = ? AND work_generation = ? AND active_task_id IS NULL", copyID, generation-1).
+			Where("status IN (?)", bun.List(copyWorkStatuses)).
 			Exec(ctx)
 		return requireTaskFenceRows(result, err, "binding storage copy task")
 	})
@@ -72,7 +83,7 @@ func (r *BunStorageContentRepo) AuthorizeCopyTask(ctx context.Context, copyID, g
 	q := r.db.NewSelect().Model(copyRow)
 	projectCommitRequest(q, "storage_copy")
 	err := q.
-		ColumnExpr(lostOnTakeoverSQL("storage_copy.content_id")+" AS lost_on_takeover").
+		ColumnExpr("COALESCE(("+unstartedUploadBucketQuery+"), '') AS unstarted_upload_bucket", bun.Ident("storage_copy.content_id")).
 		Join("JOIN tasks AS copy_task ON copy_task.id = storage_copy.active_task_id").
 		Where("storage_copy.id = ? AND storage_copy.work_generation = ? AND storage_copy.active_task_id = ?", copyID, generation, taskID).
 		Where("copy_task.status = ? AND copy_task.claim_generation = ? AND copy_task.lease_until > ?", model.TaskStatusRunning, claimGeneration, time.Now()).

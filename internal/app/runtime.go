@@ -137,11 +137,12 @@ func NewRuntime(ctx context.Context, opts RuntimeOptions) (_ *Runtime, err error
 		return nil, err
 	}
 	identity := opts.Filecoin.Storage.ContextIdentity()
-	if err := bindCacheDirectory(ctx, repos.DeploymentIdentity, cfg.Cache.Dir, identity.Payer.Hex(), int64(identity.ChainID)); err != nil {
+	bound, err := bindCacheDirectory(ctx, repos.DeploymentIdentity, cfg.Cache.Dir, identity.Payer.Hex(), int64(identity.ChainID), logger)
+	if err != nil {
 		return nil, err
 	}
 	maxCacheBytes := int64(cfg.Cache.MaxSizeGB) * 1024 * 1024 * 1024
-	localCache, err := cache.NewFilesystem(cfg.Cache.Dir, maxCacheBytes)
+	localCache, err := bound.Open(maxCacheBytes)
 	if err != nil {
 		return nil, fmt.Errorf("initializing cache: %w", err)
 	}

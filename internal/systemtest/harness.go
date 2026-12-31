@@ -434,14 +434,6 @@ func (h *Harness) Start(ctx context.Context) error {
 	return h.run(ctx, runtime)
 }
 
-// TakeOverCache runs the cache takeover of a stopped harness.
-func (h *Harness) TakeOverCache(ctx context.Context, confirm func(*repository.CacheLossReport) (bool, error)) (bool, error) {
-	if h.runtime != nil {
-		return false, errors.New("stop the systemtest runtime before taking over its cache")
-	}
-	return app.TakeOverCache(ctx, app.CacheTakeoverOptions{Database: h.db, CacheDir: h.cfg.Cache.Dir, Confirm: confirm})
-}
-
 // Close stops the runtime, closes its database, and removes temporary state.
 func (h *Harness) Close(ctx context.Context) error {
 	if h == nil {

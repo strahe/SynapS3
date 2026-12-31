@@ -94,7 +94,7 @@ func (h *PullHandler) pullHandler() *taskengine.FuncHandler {
 }
 
 func (h *PullHandler) runPull(ctx context.Context, execution taskengine.Execution, mayPull bool) (result taskengine.Result) {
-	input, copyRow, handled, result := h.authorizeCopyTask(ctx, execution)
+	input, copyRow, handled, result := h.authorizeCopyTask(ctx, execution, h.deps.Cache)
 	if handled {
 		return result
 	}

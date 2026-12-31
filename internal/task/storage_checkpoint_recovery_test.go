@@ -17,9 +17,12 @@ import (
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/storagepipeline"
+	"github.com/strahe/synaps3/internal/storagereplacement"
 	"github.com/strahe/synaps3/internal/synapse"
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/strahe/synaps3/internal/testwait"
+	taskengine "github.com/strahe/synaps3/internal/worker"
 	"github.com/strahe/synapse-go/piece"
 	"github.com/strahe/synapse-go/storage"
 	sdktypes "github.com/strahe/synapse-go/types"
@@ -1159,6 +1162,11 @@ func TestStoreRestartAfterRetryCheckpointOnlyQueriesProvider(t *testing.T) {
 
 func seedPendingTransferCopies(t *testing.T, runtime handlerTestRuntime, content *model.StorageContent) []model.StorageCopy {
 	t.Helper()
+	return seedTransferCopies(t, runtime, content, true)
+}
+
+func seedTransferCopies(t *testing.T, runtime handlerTestRuntime, content *model.StorageContent, ingressReady bool) []model.StorageCopy {
+	t.Helper()
 	bindings := make([]*model.StorageDataSet, 2)
 	for i := range bindings {
 		providerID := testOnChainID(t, int64(61001+i))
@@ -1168,6 +1176,10 @@ func seedPendingTransferCopies(t *testing.T, runtime handlerTestRuntime, content
 		if err != nil {
 			t.Fatal(err)
 		}
+		bindings[i] = binding
+		if i == 0 && !ingressReady {
+			continue
+		}
 		dataSetID := testOnChainID(t, int64(62001+i))
 		clientID := testOnChainID(t, int64(63001+i))
 		if err := markTestDataSetReady(t, runtime, t.Context(), repository.MarkDataSetReadyInput{
@@ -1175,7 +1187,6 @@ func seedPendingTransferCopies(t *testing.T, runtime handlerTestRuntime, content
 		}); err != nil {
 			t.Fatal(err)
 		}
-		bindings[i] = binding
 	}
 	if err := runtime.repos.Contents.CreateUploadCopiesForBindings(t.Context(), content.ID, []repository.UploadCopyBindingInput{
 		{StorageDataSetID: bindings[0].ID, CopyIndex: 0, ProviderID: bindings[0].ProviderID, TransferMethod: model.StorageCopyTransferMethodIngress},
@@ -1227,15 +1238,91 @@ func TestPeerPullWaitsUntilStoreCopyIsReadable(t *testing.T) {
 	awaitTask(t, runtime, peerTask.ID, model.TaskStatusCompleted)
 }
 
-func TestCacheTakeoverCancelsPendingEncryptedCopies(t *testing.T) {
-	for _, phase := range []model.TaskType{model.TaskTypeStorageTransferPlan, model.TaskTypeStorageStore} {
-		t.Run(string(phase), func(t *testing.T) {
+func seedEncryptedUpload(t *testing.T, runtime handlerTestRuntime) (*model.StorageContent, []string) {
+	t.Helper()
+	ctx := t.Context()
+	key, err := testutil.ObjectCrypt().NewBucketKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := &model.Bucket{
+		Name: "lost-encrypted", Status: model.BucketStatusReady, DefaultCopies: 2, MinimumDurableCopies: 2,
+		EncryptionGroupKeyID: &key.GroupKeyID, EncryptionCommitment: &key.Commitment,
+	}
+	if err := runtime.repos.Buckets.Create(ctx, bucket); err != nil {
+		t.Fatal(err)
+	}
+	content, err := runtime.repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
+		BucketID: bucket.ID, ContentSize: 400, Checksum: testutil.StorageChecksum(strings.Repeat("e", 400)), RequestedCopies: 2,
+		Encryption: &repository.ContentEncryption{PlaintextSize: 128, PlaintextChecksum: testutil.StorageChecksum("plain")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := []string{model.NewVersionID(), model.NewVersionID()}
+	for _, id := range versions {
+		if _, err := runtime.repos.Objects.CreateVersionAndSetCurrent(ctx, &model.ObjectVersion{
+			VersionID: id, BucketID: bucket.ID, Key: "object", ContentID: &content.ID,
+			Size: 128, ETag: "etag", ContentType: "application/octet-stream",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return content, versions
+}
+
+func drainCopyDataSet(t *testing.T, runtime handlerTestRuntime, copyRow model.StorageCopy) {
+	t.Helper()
+	ctx := t.Context()
+	replacement, _, err := runtime.repos.Replacements.Authorize(ctx, repository.AuthorizeReplacementInput{
+		BucketID: copyRow.BucketID, SourceDataSetID: copyRow.StorageDataSetID,
+		SelectionMode: storagereplacement.SelectionModeManual, TargetProviderID: testOnChainID(t, 990001), ClientRequestID: "drain-lost-copy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markTestDataSetReady(t, runtime, ctx, repository.MarkDataSetReadyInput{
+		ID: replacement.TargetDataSetID, DataSetID: testOnChainID(t, 990002),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := activateReplacement(t, runtime, replacement.ID); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := runtime.repos.Contents.GetDataSetBindingByID(ctx, copyRow.StorageDataSetID)
+	if err != nil || binding == nil || binding.Status != model.StorageDataSetStatusDraining {
+		t.Fatalf("source binding = %#v, err=%v, want draining", binding, err)
+	}
+}
+
+func assertEncryptedCacheState(t *testing.T, runtime handlerTestRuntime, contentID int64, present, lost bool) {
+	t.Helper()
+	entry, err := runtime.repos.CacheEvictions.GetCacheEntry(t.Context(), contentID)
+	if err != nil || entry == nil || entry.InCache != present || entry.LostOnTakeover != lost {
+		t.Fatalf("cache = %#v, err=%v, want present=%t lost=%t", entry, err, present, lost)
+	}
+}
+
+func TestMissingEncryptedSourceCancelsUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		phase         model.TaskType
+		replaceCache  bool
+		clearPresence bool
+	}{
+		{name: "original/upload plan", phase: model.TaskTypeUploadPlan},
+		{name: "original/transfer plan", phase: model.TaskTypeStorageTransferPlan},
+		{name: "original/transfer plan after cache miss", phase: model.TaskTypeStorageTransferPlan, clearPresence: true},
+		{name: "original/store", phase: model.TaskTypeStorageStore, clearPresence: true},
+		{name: "replacement/transfer plan", phase: model.TaskTypeStorageTransferPlan, replaceCache: true},
+		{name: "replacement/store", phase: model.TaskTypeStorageStore, replaceCache: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: newLocalTestFilesystem(t)})
 			repos := runtime.repos
-			crypt := testutil.ObjectCrypt()
 			identity, err := repos.DeploymentIdentity.BindOrVerify(ctx, repository.BindDeploymentIdentityInput{
-				Payer: crypt.Owner().Hex(), ChainID: 314159,
+				Payer: testutil.ObjectCrypt().Owner().Hex(), ChainID: 314159,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -1243,62 +1330,55 @@ func TestCacheTakeoverCancelsPendingEncryptedCopies(t *testing.T) {
 			if err := repos.DeploymentIdentity.ConfirmCacheBinding(ctx, identity.CacheID); err != nil {
 				t.Fatal(err)
 			}
-			key, err := crypt.NewBucketKey()
-			if err != nil {
-				t.Fatal(err)
+			content, versions := seedEncryptedUpload(t, runtime)
+			var first, peer *model.Task
+			var copies []model.StorageCopy
+			if tc.phase == model.TaskTypeUploadPlan {
+				first, _, err = runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
+					Type: tc.phase, Input: storagepipeline.UploadPlanInput{ContentID: content.ID},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				copies = seedPendingTransferCopies(t, runtime, content)
+				first = bindCopyTask(t, runtime, &copies[0], tc.phase)
+				peer = bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
 			}
-			bucket := &model.Bucket{
-				Name: "lost-encrypted", Status: model.BucketStatusReady, DefaultCopies: 2, MinimumDurableCopies: 2,
-				EncryptionGroupKeyID: &key.GroupKeyID, EncryptionCommitment: &key.Commitment,
-			}
-			if err := repos.Buckets.Create(ctx, bucket); err != nil {
-				t.Fatal(err)
-			}
-			content, err := repos.Contents.EnsureContent(ctx, repository.EnsureContentInput{
-				BucketID: bucket.ID, ContentSize: 400, Checksum: testutil.StorageChecksum("stored"), RequestedCopies: 2,
-				Encryption: &repository.ContentEncryption{PlaintextSize: 128, PlaintextChecksum: testutil.StorageChecksum("plain")},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			versions := []string{model.NewVersionID(), model.NewVersionID()}
-			for _, id := range versions {
-				if _, err := repos.Objects.CreateVersionAndSetCurrent(ctx, &model.ObjectVersion{
-					VersionID: id, BucketID: bucket.ID, Key: "object", ContentID: &content.ID,
-					Size: 128, ETag: "etag", ContentType: "application/octet-stream",
-				}); err != nil {
+			if tc.clearPresence {
+				if err := repos.Objects.ClearContentCachePresence(ctx, content.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
-			copies := seedPendingTransferCopies(t, runtime, content)
-			ingress := bindCopyTask(t, runtime, &copies[0], phase)
-			peer := bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
-			for _, row := range []*model.Task{ingress, peer} {
-				waiting := runOneStorageTask(t, runtime, row, model.TaskStatusPending)
-				if waiting.WaitReason == nil || *waiting.WaitReason != "source" {
-					t.Fatalf("task before takeover = %s", describeTask(waiting))
+			assertEncryptedCacheState(t, runtime, content.ID, !tc.clearPresence, false)
+			if tc.replaceCache {
+				if err := repos.DeploymentIdentity.ReplaceCache(ctx, identity.CacheID, uuid.NewString()); err != nil {
+					t.Fatal(err)
+				}
+				assertEncryptedCacheState(t, runtime, content.ID, false, true)
+			}
+			runOneStorageTask(t, runtime, first, model.TaskStatusCancelled)
+			assertEncryptedCacheState(t, runtime, content.ID, false, true)
+			if peer != nil {
+				if got := loadCopy(t, runtime, copies[1].ID); got.TransferMethod != model.StorageCopyTransferMethodPeerPull || got.ActiveTaskID == nil || *got.ActiveTaskID != peer.ID {
+					t.Fatalf("peer after losing the only source: %#v", got)
+				}
+				drainCopyDataSet(t, runtime, copies[1])
+				runOneStorageTask(t, runtime, peer, model.TaskStatusCancelled)
+				writes, err := repos.Contents.ListInFlightCopiesForDataSet(ctx, copies[1].StorageDataSetID)
+				if err != nil || len(writes) != 0 {
+					t.Fatalf("writes blocking provider replacement = %#v, err=%v", writes, err)
 				}
 			}
-			assertLocalPresence(t, runtime, content.ID, true)
-			if err := repos.CacheTakeover.Rebind(ctx, uuid.NewString()); err != nil {
-				t.Fatal(err)
-			}
-			wakeTask(t, runtime, ingress.ID)
-			runOneStorageTask(t, runtime, ingress, model.TaskStatusCancelled)
-			if got := loadCopy(t, runtime, copies[1].ID); got.TransferMethod != model.StorageCopyTransferMethodPeerPull {
-				t.Fatalf("peer promoted after losing the only source: %#v", got)
-			}
-			wakeTask(t, runtime, peer.ID)
-			runOneStorageTask(t, runtime, peer, model.TaskStatusCancelled)
 			for _, copyRow := range copies {
 				got := loadCopy(t, runtime, copyRow.ID)
 				if got.ActiveTaskID != nil || got.Status != model.StorageCopyStatusFailed {
-					t.Fatalf("copy after takeover = %#v", got)
+					t.Fatalf("copy after losing the only source = %#v", got)
 				}
 			}
 			for i, id := range versions {
 				deleted, err := repos.Objects.DeleteObjectVersionPermanently(ctx, repository.DeleteObjectVersionInput{
-					BucketID: bucket.ID, Key: "object", VersionID: id,
+					BucketID: content.BucketID, Key: "object", VersionID: id,
 				})
 				if err != nil || (deleted.StorageCleanup != nil) != (i == len(versions)-1) {
 					t.Fatalf("delete version %d: cleanup=%v, err=%v", i, deleted.StorageCleanup, err)
@@ -1306,4 +1386,171 @@ func TestCacheTakeoverCancelsPendingEncryptedCopies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMissingEncryptedSourceReleasesReplacementCopyBeforeMigration(t *testing.T) {
+	ctx := t.Context()
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: newLocalTestFilesystem(t)})
+	repos := runtime.repos
+	content, _ := seedEncryptedUpload(t, runtime)
+	copies := seedTransferCopies(t, runtime, content, false)
+	peer := bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
+	ingressID := copies[0].StorageDataSetID
+	ensure, _, err := runtime.service.EnqueueTx(ctx, taskengine.EnqueueRequest{
+		Type:  model.TaskTypeStorageDataSetEnsure,
+		Input: storagepipeline.DataSetInput{ExecutionIdentity: testStorageExecutionIdentity(), DataSetID: ingressID},
+	}, func(ctx context.Context, tx *repository.Repositories, row *model.Task, _ bool) error {
+		return tx.Contents.BindDataSetEnsureTask(ctx, ingressID, row.ID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleHandlerTaskFixture(t, runtime, ensure.ID, model.TaskStatusFailed, nil)
+
+	replace := func(sourceID, providerID int64) (*storagereplacement.Replacement, *model.Task) {
+		t.Helper()
+		replacement, _, err := repos.Replacements.Authorize(ctx, repository.AuthorizeReplacementInput{
+			BucketID: content.BucketID, SourceDataSetID: sourceID, SelectionMode: storagereplacement.SelectionModeManual,
+			TargetProviderID: testOnChainID(t, providerID), ClientRequestID: fmt.Sprintf("replace-%d", sourceID),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := markTestDataSetReady(t, runtime, ctx, repository.MarkDataSetReadyInput{
+			ID: replacement.TargetDataSetID, DataSetID: testOnChainID(t, providerID+1),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repos.WithTx(ctx, func(tx *repository.Repositories) error {
+			return runtime.ready.Notify(ctx, tx, storagepipeline.DataSetReady{BindingID: replacement.TargetDataSetID})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		coordinator, _, err := runtime.service.EnqueueTx(ctx, taskengine.EnqueueRequest{
+			Type:  model.TaskTypeProviderReplacementCoordinate,
+			Input: storagereplacement.CoordinateInput{ReplacementID: replacement.ID, Generation: replacement.TaskGeneration},
+		}, func(ctx context.Context, tx *repository.Repositories, row *model.Task, _ bool) error {
+			return tx.Replacements.BindTask(ctx, replacement.ID, replacement.TaskGeneration, row.ID)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := activateReplacement(t, runtime, replacement.ID); err != nil {
+			t.Fatal(err)
+		}
+		return replacement, coordinator
+	}
+
+	first, coordinator := replace(ingressID, 64001)
+	if done, err := repos.Replacements.AbandonUncreatedCopiesBatch(ctx, first.ID, first.TaskGeneration, coordinator.ID, 100); err != nil || !done {
+		t.Fatalf("release ingress copies: done=%t, err=%v", done, err)
+	}
+	target, err := repos.Contents.GetUploadCopyForDataSet(ctx, content.ID, first.TargetDataSetID)
+	if err != nil || target == nil || target.Status != model.StorageCopyStatusPending || target.ActiveTaskID != nil {
+		t.Fatalf("copy before migration = %#v, err=%v", target, err)
+	}
+
+	runOneStorageTask(t, runtime, peer, model.TaskStatusCancelled)
+	assertEncryptedCacheState(t, runtime, content.ID, false, true)
+	if got := loadCopy(t, runtime, target.ID); got.Status != model.StorageCopyStatusFailed || got.ActiveTaskID != nil {
+		t.Errorf("replacement copy after loss: status=%s, task=%v", got.Status, got.ActiveTaskID)
+	}
+	runStorageTaskClaims(t, runtime, coordinator, model.TaskStatusCompleted, 2)
+
+	second, coordinator := replace(first.TargetDataSetID, 65001)
+	runOneStorageTask(t, runtime, coordinator, model.TaskStatusPending)
+	wakeTask(t, runtime, coordinator.ID)
+	assertSourceRetirement(t, runtime, second.ID, coordinator)
+}
+
+func TestMissingEncryptedSourceWaitsForConcurrentCacheAccess(t *testing.T) {
+	ctx := t.Context()
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: newLocalTestFilesystem(t)})
+	content, _ := seedEncryptedUpload(t, runtime)
+	row, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
+		Type: model.TaskTypeUploadPlan, Input: storagepipeline.UploadPlanInput{ContentID: content.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := runtime.gate.HoldRead(ctx, model.ContentCacheKey(content.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	waiting := runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+	if waiting.WaitReason == nil || *waiting.WaitReason != "cache_access" || waiting.RetryCount != 0 {
+		t.Fatalf("upload while cache in use = %s", describeTask(waiting))
+	}
+	assertEncryptedCacheState(t, runtime, content.ID, true, false)
+	release()
+	wakeTask(t, runtime, row.ID)
+	runOneStorageTask(t, runtime, row, model.TaskStatusCancelled)
+	assertEncryptedCacheState(t, runtime, content.ID, false, true)
+	if unlock, held := runtime.gate.TryHoldRead(model.ContentCacheKey(content.ID)); !held {
+		t.Fatal("settled loss still blocks cache access")
+	} else {
+		unlock()
+	}
+}
+
+func TestEncryptedTransferRetriesUnreadableCache(t *testing.T) {
+	files := &testutil.MockCache{GetFunc: func(context.Context, string, string) (io.ReadCloser, *cache.ObjectInfo, error) {
+		return nil, nil, os.ErrPermission
+	}}
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+	content, _ := seedEncryptedUpload(t, runtime)
+	copies := seedPendingTransferCopies(t, runtime, content)
+	plan := bindCopyTask(t, runtime, &copies[0], model.TaskTypeStorageTransferPlan)
+	retry := runOneStorageTask(t, runtime, plan, model.TaskStatusPending)
+	if retry.RetryCount != 1 || retry.LastError == nil {
+		t.Fatalf("unreadable cache did not schedule a retry: %s", describeTask(retry))
+	}
+	assertEncryptedCacheState(t, runtime, content.ID, true, false)
+	if got := loadCopy(t, runtime, copies[0].ID); got.Status != model.StorageCopyStatusPending || got.ActiveTaskID == nil || *got.ActiveTaskID != plan.ID {
+		t.Fatalf("copy after cache read error = %#v", got)
+	}
+}
+
+func TestEncryptedTransferRechecksMissingFile(t *testing.T) {
+	disk := newLocalTestFilesystem(t)
+	files := &testutil.MockCache{ExistsFunc: disk.Exists, GetFunc: func(ctx context.Context, bucket, key string) (io.ReadCloser, *cache.ObjectInfo, error) {
+		body, info, err := disk.Get(ctx, bucket, key)
+		if os.IsNotExist(err) {
+			if _, putErr := disk.Put(ctx, bucket, key, strings.NewReader(strings.Repeat("e", 400)), 400); putErr != nil {
+				return nil, nil, putErr
+			}
+		}
+		return body, info, err
+	}}
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+	content, _ := seedEncryptedUpload(t, runtime)
+	copies := seedPendingTransferCopies(t, runtime, content)
+	plan := bindCopyTask(t, runtime, &copies[0], model.TaskTypeStorageTransferPlan)
+	runOneStorageTask(t, runtime, plan, model.TaskStatusCompleted)
+	assertEncryptedCacheState(t, runtime, content.ID, true, false)
+	if got := loadCopy(t, runtime, copies[0].ID); got.ActiveTaskID == nil || *got.ActiveTaskID == plan.ID {
+		t.Fatalf("restored copy did not advance to Store: %#v", got)
+	}
+}
+
+func TestEncryptedPeerWaitsForCheckpointedStore(t *testing.T) {
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: newLocalTestFilesystem(t)})
+	content, _ := seedEncryptedUpload(t, runtime)
+	copies := seedPendingTransferCopies(t, runtime, content)
+	store := bindCopyTask(t, runtime, &copies[0], model.TaskTypeStorageStore)
+	peer := bindCopyTask(t, runtime, &copies[1], model.TaskTypeStorageTransferPlan)
+	info, err := piece.Calculate(strings.NewReader(strings.Repeat("e", 400)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedStoreCheckpoint(t, runtime, store.ID, copies[0].ID, info.CIDv2, "https://store.example", time.Now())
+	if _, err := runtime.db.NewRaw(`UPDATE storage_copies SET ingress_store_attempt = 0 WHERE id = ?`, copies[0].ID).Exec(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waiting := runOneStorageTask(t, runtime, peer, model.TaskStatusPending)
+	if waiting.WaitReason == nil || *waiting.WaitReason != "source" {
+		t.Fatalf("peer with a pending Store checkpoint = %s", describeTask(waiting))
+	}
+	assertEncryptedCacheState(t, runtime, content.ID, true, false)
 }

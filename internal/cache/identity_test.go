@@ -11,7 +11,10 @@ import (
 	"testing"
 )
 
-const testCacheID = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
+const (
+	testCacheID        = "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
+	replacementCacheID = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d"
+)
 
 type dirEntrySnapshot struct {
 	mode fs.FileMode
@@ -151,7 +154,7 @@ func writeFile(t *testing.T, path, data string) {
 	}
 }
 
-func TestWriteIdentityCreatesRootAndReplacesFile(t *testing.T) {
+func TestWriteIdentityCreatesRootAndPreservesExistingFile(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "cache")
 	synced := recordDirectorySyncs(t)
@@ -159,8 +162,8 @@ func TestWriteIdentityCreatesRootAndReplacesFile(t *testing.T) {
 	if err := WriteIdentity(root, testCacheID); err != nil {
 		t.Fatal(err)
 	}
-	if got := synced(); !slices.Contains(got, parent) || !slices.Contains(got, root) {
-		t.Fatalf("directories synced while creating the root = %v, want %s and %s", got, parent, root)
+	if got, want := synced(), []string{parent, root, root}; !slices.Equal(got, want) {
+		t.Fatalf("directories synced during creation and publication = %v, want %v", got, want)
 	}
 	if state, err := InspectDir(root); err != nil || state != (DirState{ID: testCacheID}) {
 		t.Fatalf("InspectDir after write = %+v, %v", state, err)
@@ -173,18 +176,100 @@ func TestWriteIdentityCreatesRootAndReplacesFile(t *testing.T) {
 		t.Fatalf("identity file mode = %o, want 600", info.Mode().Perm())
 	}
 
-	const replacement = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d"
-	if err := WriteIdentity(root, replacement); err != nil {
-		t.Fatal(err)
+	if err := WriteIdentity(root, replacementCacheID); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("writing over an existing identity = %v, want existing file", err)
 	}
-	if got := synced(); slices.Contains(got, parent) || !slices.Contains(got, root) {
-		t.Fatalf("directories synced while replacing = %v, want only %s", got, root)
-	}
-	if state, err := InspectDir(root); err != nil || state != (DirState{ID: replacement}) {
-		t.Fatalf("InspectDir after replacement = %+v, %v", state, err)
+	if state, err := InspectDir(root); err != nil || state != (DirState{ID: testCacheID}) {
+		t.Fatalf("InspectDir after refused replacement = %+v, %v", state, err)
 	}
 	if entries := snapshotDir(t, root); !slices.Equal(slices.Sorted(maps.Keys(entries)), []string{".", identityFileName}) {
 		t.Fatalf("cache root after writes = %v", entries)
+	}
+}
+
+func TestPrepareIdentitySyncFailurePreservesOldIdentity(t *testing.T) {
+	root := t.TempDir()
+	if err := WriteIdentity(root, testCacheID); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotDir(t, root)
+	syncErr := failDirectorySyncOf(t, root)
+	if _, err := PrepareIdentity(root, replacementCacheID); !errors.Is(err, syncErr) {
+		t.Fatalf("PrepareIdentity error = %v, want %v", err, syncErr)
+	}
+	if state, err := InspectDir(root); err != nil || state != (DirState{ID: testCacheID}) {
+		t.Fatalf("InspectDir after failed preparation = %+v, %v", state, err)
+	}
+	if after := snapshotDir(t, root); !maps.Equal(before, after) {
+		t.Fatalf("failed preparation left files behind: %v", after)
+	}
+}
+
+func TestPublishIdentityPreservesMarkerCreatedAfterPreparation(t *testing.T) {
+	root := t.TempDir()
+	prepared, err := PrepareIdentity(root, replacementCacheID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Discard()
+	if err := prepared.CheckReplacement(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteIdentity(root, testCacheID); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Publish(); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("Publish error = %v, want existing identity", err)
+	}
+	if state, err := InspectDir(root); err != nil || state.ID != testCacheID {
+		t.Fatalf("existing identity changed: %+v, %v", state, err)
+	}
+}
+
+func TestPublishIdentitySyncFailureLeavesNewIdentityForRetry(t *testing.T) {
+	root := t.TempDir()
+	prepared, err := PrepareIdentity(root, replacementCacheID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := InspectDir(root); err != nil || state != (DirState{}) {
+		t.Fatalf("InspectDir before publication = %+v, %v", state, err)
+	}
+	original := syncDir
+	syncErr := failDirectorySyncOf(t, root)
+	if err := prepared.Publish(); !errors.Is(err, syncErr) {
+		t.Fatalf("Publish error = %v, want %v", err, syncErr)
+	}
+	prepared.Discard()
+	syncDir = original
+	if state, err := InspectDir(root); err != nil || state != (DirState{ID: replacementCacheID}) {
+		t.Fatalf("InspectDir after failed sync = %+v, %v", state, err)
+	}
+	synced := recordDirectorySyncs(t)
+	if err := SyncIdentityDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if got := synced(); !slices.Equal(got, []string{root}) {
+		t.Fatalf("directories synced on retry = %v, want %s", got, root)
+	}
+}
+
+func TestIdentityRetryIgnoresAbandonedPreparation(t *testing.T) {
+	root := t.TempDir()
+	if _, err := PrepareIdentity(root, testCacheID); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := InspectDir(root); err != nil || state != (DirState{}) {
+		t.Fatalf("InspectDir after abandoned preparation = %+v, %v", state, err)
+	}
+	if err := WriteIdentity(root, testCacheID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFilesystem(root, 0); err != nil {
+		t.Fatal(err)
+	}
+	if entries := snapshotDir(t, root); !slices.Equal(slices.Sorted(maps.Keys(entries)), []string{".", identityFileName}) {
+		t.Fatalf("cache root after retry = %v", entries)
 	}
 }
 
@@ -192,7 +277,14 @@ var rootCreators = []struct {
 	name   string
 	create func(root string) error
 }{
-	{name: "identity", create: func(root string) error { return WriteIdentity(root, testCacheID) }},
+	{name: "identity", create: func(root string) error {
+		prepared, err := PrepareIdentity(root, testCacheID)
+		if err != nil {
+			return err
+		}
+		prepared.Discard()
+		return nil
+	}},
 	{name: "filesystem", create: func(root string) error {
 		_, err := NewFilesystem(root, 0)
 		return err
