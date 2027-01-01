@@ -1,21 +1,19 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import type { ObservabilityFreshness, ObservabilitySummary, OverviewData } from '../src/api/client.ts'
+import { test } from 'vitest'
+import type { ObservabilityFreshness, ObservabilitySummary, OverviewData } from '../src/api/client'
 import {
   attentionDisplayRows,
   filecoinStorageHealthCheckedLabel,
+  filecoinStorageHealthCounts,
   filecoinStorageHealthDisplayLevel,
-  filecoinStorageHealthFreshnessLabel,
   filecoinStorageHealthLevelLabel,
-  filecoinStorageHealthLevelStyle,
   filecoinStorageHealthLevelTone,
   filecoinStorageHealthPartialErrorRows,
   filecoinStorageHealthReadyPercent,
   filecoinStorageHealthStatusLabel,
-  filecoinStorageHealthSummaryRow,
   overviewPipelineRows,
   workerHealthRows,
-} from '../src/lib/overview.ts'
+} from '../src/lib/overview'
 
 test('worker health rows use stable product labels and ordering', () => {
   assert.deepEqual(workerHealthRows({ tasks: true, unknown_worker: false }), [
@@ -76,40 +74,6 @@ test('filecoin storage health levels use stable labels and tones', () => {
   assert.equal(filecoinStorageHealthLevelTone('blocking'), 'danger')
 })
 
-test('filecoin storage health level styles follow signal severity', () => {
-  assert.deepEqual(filecoinStorageHealthLevelStyle('ok'), {
-    textClassName: 'text-[color:var(--status-success)]',
-    progressClassName: 'bg-[var(--status-success)]',
-  })
-  assert.deepEqual(filecoinStorageHealthLevelStyle('warning'), {
-    textClassName: 'text-[color:var(--status-warning)]',
-    progressClassName: 'bg-[var(--status-warning)]',
-  })
-  assert.deepEqual(filecoinStorageHealthLevelStyle('blocking'), {
-    textClassName: 'text-[color:var(--status-danger)]',
-    progressClassName: 'bg-[var(--status-danger)]',
-  })
-})
-
-test('filecoin storage health freshness labels no-state stale and checked states', () => {
-  assert.equal(
-    filecoinStorageHealthFreshnessLabel({ stale: false, warnings: ['no_state_recorded'] }),
-    'No state recorded'
-  )
-  assert.equal(
-    filecoinStorageHealthFreshnessLabel({
-      stale: true,
-      warnings: ['stale_state'],
-      last_checked_at: '9999-01-01T00:00:00Z',
-    }),
-    'Stale · just now'
-  )
-  assert.equal(
-    filecoinStorageHealthFreshnessLabel({ stale: false, warnings: [], last_checked_at: '9999-01-01T00:00:00Z' }),
-    'just now'
-  )
-})
-
 test('filecoin storage health checked label uses worst provider or storage freshness', () => {
   assert.equal(
     filecoinStorageHealthCheckedLabel(
@@ -137,65 +101,25 @@ test('filecoin storage health checked label uses worst provider or storage fresh
   )
 })
 
-test('filecoin storage health summary row exposes compact observability counts without reinterpreting them', () => {
-  const row = filecoinStorageHealthSummaryRow('providers', 'Providers', {
-    summary: { total: 10, available: 7, degraded: 1, unavailable: 1, unknown: 1 },
-    summary_signal: {
-      level: 'warning',
-      freshness: { stale: false, warnings: [], last_checked_at: '9999-01-01T00:00:00Z' },
-    },
-  })
-
-  assert.deepEqual(row, {
-    key: 'providers',
-    label: 'Providers',
-    total: 10,
-    available: 7,
-    degraded: 1,
-    unavailable: 1,
-    unknown: 1,
-    readyPercent: 70,
-    stateRecorded: true,
-    freshness: 'just now',
-    level: 'warning',
-    tone: 'warning',
-  })
-  assert.deepEqual(filecoinStorageHealthSummaryRow('data_sets', 'Data sets', null), {
-    key: 'data_sets',
-    label: 'Data sets',
-    total: null,
-    available: null,
-    degraded: null,
-    unavailable: null,
-    unknown: null,
-    readyPercent: null,
-    stateRecorded: false,
-    freshness: 'Summary unavailable',
-    level: 'warning',
-    tone: 'warning',
-  })
-})
-
-test('filecoin storage health summary row does not render missing observations as zero counts', () => {
+test('storage health distinguishes missing observations from measured counts', () => {
+  const summary = { total: 10, available: 7, degraded: 1, unavailable: 1, unknown: 1 }
   assert.deepEqual(
-    filecoinStorageHealthSummaryRow('data_sets', 'Data sets', {
+    filecoinStorageHealthCounts({
+      summary,
+      summary_signal: {
+        level: 'warning',
+        freshness: { stale: false, warnings: [], last_checked_at: '2026-01-01T00:00:00Z' },
+      },
+    }),
+    summary
+  )
+  assert.equal(filecoinStorageHealthCounts(null), null)
+  assert.equal(
+    filecoinStorageHealthCounts({
       summary: { total: 0, available: 0, degraded: 0, unavailable: 0, unknown: 0 },
       summary_signal: { level: 'warning', freshness: { stale: false, warnings: ['no_state_recorded'] } },
     }),
-    {
-      key: 'data_sets',
-      label: 'Data sets',
-      total: null,
-      available: null,
-      degraded: null,
-      unavailable: null,
-      unknown: null,
-      readyPercent: null,
-      stateRecorded: false,
-      freshness: 'No state recorded',
-      level: 'warning',
-      tone: 'warning',
-    }
+    null
   )
 })
 
@@ -270,9 +194,16 @@ test('fresh storage failures remain blocking when the other health group is outd
 })
 
 test('filecoin storage health partial error rows use fixed labels', () => {
-  assert.deepEqual(filecoinStorageHealthPartialErrorRows({ observability_providers: 'health query failed' }), [
-    { key: 'observability_providers', label: 'Provider summary unavailable', message: 'health query failed' },
-  ])
+  assert.deepEqual(
+    filecoinStorageHealthPartialErrorRows({
+      observability_providers: 'health query failed',
+      internal_error: 'unexpected failure',
+    }),
+    [
+      { key: 'observability_providers', label: 'Provider summary unavailable' },
+      { key: 'internal_error', label: 'Summary unavailable' },
+    ]
+  )
 })
 
 function filecoinStorageHealthFixture(

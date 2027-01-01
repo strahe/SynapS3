@@ -1,13 +1,15 @@
-import type { TaskItem, TaskPolicy, TaskScope, TaskSubjectInfo, TaskSubjectProvider } from '../api/client.ts'
-import { APIError } from '../api/client.ts'
+import type { TaskItem, TaskPolicy, TaskScope, TaskSubjectInfo, TaskSubjectProvider } from '../api/client'
+import { APIError } from '../api/client'
 
 export function taskRetryErrorMessage(error: unknown) {
   return error instanceof APIError && error.status === 409 ? error.message : 'Could not retry. Refresh and try again.'
 }
 
-import { providerDisplayName, providerRegistryLabel } from './provider-display.ts'
-import { replicaLabel } from './storage-status-labels.ts'
-import { formatBytes, formatTokenAmount } from './utils.ts'
+import { providerDisplayName, providerRegistryLabel } from './provider-display'
+import { replicaLabel } from './storage-status-labels'
+import { formatBytes, formatTokenAmount } from './utils'
+
+export type PendingTaskAction = (id: number | null) => 'retry' | 'acknowledge' | undefined
 
 export function taskStatusesForScope(scope: TaskScope): TaskItem['status'][] {
   return scope === 'history' ? ['completed', 'failed', 'cancelled'] : ['pending', 'running', 'failed']

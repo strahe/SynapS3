@@ -1,121 +1,75 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import path from 'node:path'
-import { type Browser, test as base, expect } from '@playwright/test'
+import { test as base, expect, type Page, type Route } from '@playwright/test'
+import type { FilecoinReadinessData, UploadSpeedSummary } from '../src/api/client'
+import { startServer, stopProcess } from './server'
 
-type SystemServer = {
-  adminURL: string
-  process: ChildProcessWithoutNullStreams
+export async function mockReadyDashboard(page: Page) {
+  const readiness: FilecoinReadinessData = {
+    status: 'ready',
+    mode: 'runtime',
+    checked_at: '2026-10-10T00:00:00Z',
+    checks: [],
+  }
+  const speeds: UploadSpeedSummary = {
+    auto_scope: 'trusted',
+    trusted: { total: 2, succeeded: 2, failed: 0, testing: 0, untested: 0 },
+    other: { total: 0, succeeded: 0, failed: 0, testing: 0, untested: 0 },
+    selectable_providers: 2,
+    required_copies: 2,
+    ready: true,
+    can_provision_default: true,
+    can_test_remaining: false,
+  }
+  await page.route('**/api/v1/filecoin/readiness', (route) => route.fulfill({ json: readiness }))
+  await page.route('**/api/v1/observability/providers/upload-speed-summary', (route) => route.fulfill({ json: speeds }))
 }
 
-const serverBinary = path.resolve(process.cwd(), '../bin/synaps3-systemtest')
-const processTimeout = 10_000
+export async function signIn(page: Page, adminURL: string, heading = 'Overview') {
+  await page.goto(adminURL)
+  await page.getByLabel('Username').fill('admin')
+  await page.getByLabel('Password').fill('system-test-admin-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+}
 
-async function waitForExit(child: ChildProcessWithoutNullStreams, timeout: number) {
-  if (child.exitCode !== null) return child.exitCode
-  return await new Promise<number | null>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`systemtest server did not exit within ${timeout}ms`)), timeout)
-    child.once('exit', (code) => {
-      clearTimeout(timer)
-      resolve(code)
-    })
+export async function createOwnedBucket(page: Page, adminURL: string, name: string) {
+  await signIn(page, adminURL)
+  await page.getByRole('link', { name: 'Buckets', exact: true }).click()
+  await page.getByRole('button', { name: 'Create bucket' }).first().click()
+  const create = page.getByRole('dialog', { name: 'Create bucket' })
+  await create.getByLabel('Bucket name').fill(name)
+  await create.getByLabel('Owner').click()
+  await page.getByRole('option', { name: 'SYSTEMTESTOWNER (User+)' }).click()
+  await create.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+}
+
+export async function holdAdminEvent(page: Page) {
+  let stream: Route | undefined
+  await page.route('**/api/v1/events', (route) => {
+    if (stream) return route.fulfill({ status: 204 })
+    stream = route
   })
-}
-
-export async function stopProcess(child: ChildProcessWithoutNullStreams, timeout: number) {
-  if (child.exitCode !== null) return { exitCode: child.exitCode, forced: false }
-  child.kill('SIGTERM')
-  try {
-    return { exitCode: await waitForExit(child, timeout), forced: false }
-  } catch (termError) {
-    if (child.exitCode === null) child.kill('SIGKILL')
-    try {
-      return { exitCode: await waitForExit(child, timeout), forced: true }
-    } catch (killError) {
-      throw new Error(`systemtest server did not exit after SIGKILL: ${String(killError)}`, { cause: termError })
-    }
+  return async (event: { topic: string; [key: string]: unknown }) => {
+    await expect.poll(() => !!stream).toBe(true)
+    await stream?.fulfill({
+      contentType: 'text/event-stream',
+      body: `event: ${event.topic}\ndata: ${JSON.stringify(event)}\n\n`,
+    })
   }
 }
 
-export async function startServer(commitMaxWait: string) {
-  const child = spawn(serverBinary, ['--commit-max-wait', commitMaxWait], { stdio: ['ignore', 'pipe', 'pipe'] })
-  child.stderr.on('data', (chunk) => {
-    process.stderr.write(chunk)
-  })
-  try {
-    const line = await new Promise<string>((resolve, reject) => {
-      let stdout = ''
-      const timer = setTimeout(
-        () => reject(new Error('systemtest server did not publish its endpoint')),
-        processTimeout
-      )
-      const fail = (error: Error) => {
-        clearTimeout(timer)
-        reject(error)
-      }
-      child.once('error', fail)
-      child.once('exit', (code) => fail(new Error(`systemtest server exited with code ${code}`)))
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk.toString()
-        const newline = stdout.indexOf('\n')
-        if (newline < 0) return
-        clearTimeout(timer)
-        resolve(stdout.slice(0, newline))
-      })
-    })
-    const endpoint = JSON.parse(line) as { admin_url?: unknown }
-    if (typeof endpoint.admin_url !== 'string' || !endpoint.admin_url.startsWith('http://127.0.0.1:')) {
-      throw new Error(`systemtest server returned an invalid endpoint: ${line}`)
-    }
-    return { adminURL: endpoint.admin_url, process: child } satisfies SystemServer
-  } catch (error) {
-    await stopProcess(child, processTimeout).catch(() => undefined)
-    throw error
-  }
-}
-
-export const test = base.extend<object, { systemServer: SystemServer; commitMaxWait: string }>({
-  commitMaxWait: ['1s', { scope: 'worker', option: true }],
-  browser: [
-    async ({ playwright, browserName }, use) => {
-      const attempts = process.env.CI ? 2 : 1
-      let browser: Browser | undefined
-      let lastError: unknown
-      for (let attempt = 1; attempt <= attempts; attempt++) {
-        try {
-          browser = await playwright[browserName].launch()
-          break
-        } catch (error) {
-          lastError = error
-        }
-      }
-      if (!browser) throw lastError
-      try {
-        await use(browser)
-      } finally {
-        await browser.close()
-      }
-    },
-    { scope: 'worker' },
-  ],
+export const test = base.extend<{ systemServer: { adminURL: string }; commitMaxWait: string }>({
+  commitMaxWait: ['1s', { option: true }],
   systemServer: [
-    async ({ playwright, commitMaxWait }, use) => {
-      void playwright
+    async ({ commitMaxWait }, use) => {
       const server = await startServer(commitMaxWait)
-      let cleanupError: Error | undefined
       try {
         await use(server)
       } finally {
-        try {
-          const { exitCode, forced } = await stopProcess(server.process, processTimeout)
-          if (forced) cleanupError = new Error('systemtest server required SIGKILL during teardown')
-          else if (exitCode !== 0) cleanupError = new Error(`systemtest server exited with code ${exitCode}`)
-        } catch (error) {
-          cleanupError = error instanceof Error ? error : new Error(String(error))
-        }
+        expect(await stopProcess(server.process)).toEqual({ exitCode: 0, forced: false })
       }
-      if (cleanupError) throw cleanupError
     },
-    { scope: 'worker' },
+    { auto: true },
   ],
   page: async ({ page }, use, testInfo) => {
     const diagnostics: string[] = []
@@ -136,7 +90,9 @@ export const test = base.extend<object, { systemServer: SystemServer; commitMaxW
     await use(page)
     if (testInfo.status !== testInfo.expectedStatus && diagnostics.length > 0) {
       await testInfo.attach('browser-diagnostics', {
-        body: Buffer.from(`${diagnostics.join('\n')}\n`),
+        body: Buffer.from(
+          `${diagnostics.join('\n').replaceAll(/(\/api\/v1\/s3-users\/)\S+?(?=[/?\s:]|$)/g, '$1[redacted]')}\n`
+        ),
         contentType: 'text/plain',
       })
     }

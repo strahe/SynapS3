@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
 import {
   bucketCopyPolicyLabel,
   bucketCopyPolicySavedMessage,
-  bucketCopyPolicyValue,
   clampMinimumDurableCopiesValue,
+  minimumDurableCopiesChoice,
   minimumDurableCopiesChoiceNote,
   minimumDurableCopiesFixedCountNote,
   minimumDurableCopiesLabel,
   minimumDurableCopiesOptionLabel,
   minimumDurableCopiesOptions,
-  minimumDurableCopiesValue,
   minimumDurableCopiesWarning,
   persistMinimumDurableCopies,
   replicaTargetChoiceNote,
@@ -19,7 +18,7 @@ import {
   replicaTargetLockNote,
   selectedTargetCopies,
   showsMinimumDurableCopiesWarning,
-} from '../src/lib/bucket-copy-policy.ts'
+} from '../src/lib/bucket-copy-policy'
 
 test('bucket copy policy text explains save result and future upload scope', () => {
   assert.equal(
@@ -64,14 +63,17 @@ test('replica targets below the stored one are offered but locked', () => {
 })
 
 test('a bucket reports the replica target it stores rather than one to resolve later', () => {
-  assert.equal(bucketCopyPolicyValue({ default_copies: 3 }), '3')
   assert.equal(bucketCopyPolicyLabel({ default_copies: 1 }), '1 replica')
   assert.equal(bucketCopyPolicyLabel({ default_copies: 3 }), '3 replicas')
 })
 
+test('the same release count can mean all replicas or a fixed threshold', () => {
+  assert.equal(minimumDurableCopiesChoice(3, 3), 'all')
+  assert.equal(minimumDurableCopiesChoice(3, 4), 3)
+  assert.equal(minimumDurableCopiesChoice(5, 2), 'all')
+})
+
 test('minimum durable copy labels read against the stored target', () => {
-  assert.equal(minimumDurableCopiesValue({ default_copies: 3, minimum_durable_copies: 3 }), '3')
-  assert.equal(minimumDurableCopiesValue({ default_copies: 2, minimum_durable_copies: 5 }), '2')
   assert.equal(minimumDurableCopiesLabel({ default_copies: 3, minimum_durable_copies: 3 }), '3 of 3 replicas')
   assert.equal(minimumDurableCopiesLabel({ default_copies: 3, minimum_durable_copies: 2 }), '2 of 3 replicas')
   assert.equal(minimumDurableCopiesLabel({ default_copies: 1, minimum_durable_copies: 1 }), '1 of 1 replica')

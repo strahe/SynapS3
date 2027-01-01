@@ -1,5 +1,24 @@
-import type { QueryClient } from '@tanstack/react-query'
+import type { Query, QueryClient } from '@tanstack/svelte-query'
 import type { WalletOperation, WalletOperationsResponse } from '@/api/client'
+import { refreshAfterEvent } from '@/lib/event-refresh'
+
+export const maxWalletHistory = 100
+const confirmedApprovals = new WeakMap<Query, number[]>()
+
+export function refreshConfirmedApprovals(client: QueryClient, operations: readonly WalletOperation[]) {
+  const confirmed = operations
+    .filter((operation) => operation.type === 'approve' && operation.status === 'confirmed')
+    .map((operation) => operation.id)
+  if (!confirmed.length) return
+  const readiness = client.getQueryCache().find({ queryKey: ['filecoinReadiness'] })
+  if (!readiness) return
+
+  const seen = confirmedApprovals.get(readiness) ?? []
+  if (confirmed.every((id) => seen.includes(id))) return
+  const recent = new Set([...confirmed, ...seen])
+  confirmedApprovals.set(readiness, [...recent].slice(0, maxWalletHistory))
+  refreshAfterEvent(client, readiness.queryKey)
+}
 
 interface WalletOperationEventPayload {
   topic?: string
@@ -22,11 +41,9 @@ export function applyWalletOperationEventData(queryClient: QueryClient, raw: str
       applyWalletOperationSnapshot(data, operation, limit)
     )
   }
-  queryClient.invalidateQueries({ queryKey: ['walletOperations'] })
-  queryClient.invalidateQueries({ queryKey: ['wallet'] })
-  if (operation.type === 'approve' && operation.status === 'confirmed') {
-    queryClient.invalidateQueries({ queryKey: ['filecoinReadiness'] })
-  }
+  void queryClient.invalidateQueries({ queryKey: ['walletOperations'] })
+  refreshAfterEvent(queryClient, ['wallet'])
+  refreshConfirmedApprovals(queryClient, [operation])
 }
 
 function applyWalletOperationSnapshot(

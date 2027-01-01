@@ -1,58 +1,25 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { SettingsEditableConfig } from '../src/api/client.ts'
-import { buildSettingsPayload } from '../src/lib/settings-payload.ts'
+import { buildSettingsPayload } from '../src/lib/settings-payload'
+import { baseConfig } from './fixtures'
 
-function baseConfig(): SettingsEditableConfig {
-  return {
-    server: {
-      port: ':8080',
-      max_connections: 4096,
-      max_requests: 512,
-      read_stall_timeout: '1m0s',
-      write_stall_timeout: '1m0s',
-      tls: { enabled: false, cert_file: '', key_file: '' },
-    },
-    s3: { region: 'us-east-1', max_buckets_per_user: 10, encrypt_new_buckets: false },
-    filecoin: {
-      network: 'calibration',
-      rpc_url: 'https://rpc.example.invalid',
-      with_cdn: false,
-      allow_private_networks: false,
-      default_copies: 2,
-      anchor_provider_tier: 'approved',
-      upload_speed_test: { auto_scope: 'trusted', retest_interval: '0s' },
-      observability: { interval: '5m0s', timeout: '5s', concurrency: 8 },
-    },
-    cache: {
-      dir: '/tmp/cache',
-      max_size_gb: 100,
-      eviction_policy: 'lru',
-      lru_high_watermark_percent: 90,
-      lru_low_watermark_percent: 80,
-    },
-    worker: {
-      tasks: {
-        concurrency: 12,
-        poll_interval: '5s',
-        lease_duration: '5m0s',
-        upload_concurrency: 4,
-        commit_max_pieces: 32,
-        commit_max_wait: '30s',
-        removal_max_pieces: 100,
-        removal_max_wait: '30m',
-        commit_seal_on_cache_pressure: false,
-        commit_max_backlog: 256,
-      },
-    },
-    logging: {
-      level: 'info',
-      format: 'text',
-      s3_access: { enabled: true, level: 'info' },
-    },
-  }
-}
+test('settings payload contains only actual edits, including false, zero and empty strings', () => {
+  const initial = baseConfig()
+  const form = baseConfig()
+  assert.deepEqual(buildSettingsPayload(form, initial, {}), {})
+
+  form.server.tls.enabled = false
+  form.server.tls.cert_file = ''
+  form.cache.lru_low_watermark_percent = 0
+  form.filecoin.anchor_provider_tier = 'endorsed'
+
+  assert.deepEqual(buildSettingsPayload(form, initial, {}), {
+    server: { tls: { enabled: false, cert_file: '' } },
+    cache: { lru_low_watermark_percent: 0 },
+    filecoin: { anchor_provider_tier: 'endorsed' },
+  })
+})
 
 test('settings payload includes editable s3 access logging fields', () => {
   const initial = baseConfig()
@@ -76,7 +43,7 @@ test('settings payload omits env-managed s3 access logging fields', () => {
     'logging.s3_access.level': 'SYNAPS3_LOGGING_S3_ACCESS_LEVEL',
   })
 
-  assert.deepEqual(payload.logging?.s3_access, {})
+  assert.deepEqual(payload, {})
 })
 
 test('settings payload includes the per-user bucket limit unless it is env-managed', () => {
@@ -117,6 +84,18 @@ test('settings payload includes S3 stall timeouts unless they are env-managed', 
   assert.equal(managed.server?.write_stall_timeout, undefined)
 })
 
+test('settings payload includes a changed provider requirement unless it is managed by the environment', () => {
+  const initial = baseConfig()
+  const form = baseConfig()
+  form.filecoin.anchor_provider_tier = 'endorsed'
+
+  assert.equal(buildSettingsPayload(form, initial, {}).filecoin?.anchor_provider_tier, 'endorsed')
+  const managed = buildSettingsPayload(form, initial, {
+    'filecoin.anchor_provider_tier': 'SYNAPS3_FILECOIN_ANCHOR_PROVIDER_TIER',
+  })
+  assert.deepEqual(managed, {})
+})
+
 test('settings payload includes editable filecoin observability fields', () => {
   const initial = baseConfig()
   const form = baseConfig()
@@ -153,7 +132,7 @@ test('settings payload preserves environment ownership of automatic speed test s
         'filecoin.upload_speed_test.auto_scope': 'SYNAPS3_FILECOIN_UPLOAD_SPEED_TEST_AUTO_SCOPE',
         'filecoin.upload_speed_test.retest_interval': 'SYNAPS3_FILECOIN_UPLOAD_SPEED_TEST_RETEST_INTERVAL',
       },
-      {},
+      undefined,
     ],
   ] as const) {
     assert.deepEqual(buildSettingsPayload(form, initial, envManaged).filecoin?.upload_speed_test, expected)
@@ -173,7 +152,7 @@ test('settings payload omits env-managed filecoin observability fields', () => {
     'filecoin.observability.concurrency': 'SYNAPS3_FILECOIN_OBSERVABILITY_CONCURRENCY',
   })
 
-  assert.deepEqual(payload.filecoin?.observability, {})
+  assert.deepEqual(payload, {})
 })
 
 test('settings payload includes editable LRU watermarks', () => {
@@ -213,8 +192,8 @@ test('settings payload includes the unified task engine settings', () => {
     upload_concurrency: 6,
     commit_max_pieces: 16,
     commit_max_wait: '5s',
-    removal_max_pieces: 100,
-    removal_max_wait: '30m',
+    removal_max_pieces: 101,
+    removal_max_wait: '45m',
     commit_seal_on_cache_pressure: true,
     commit_max_backlog: 64,
   }
@@ -228,8 +207,8 @@ test('settings payload includes the unified task engine settings', () => {
     upload_concurrency: 6,
     commit_max_pieces: 16,
     commit_max_wait: '5s',
-    removal_max_pieces: 100,
-    removal_max_wait: '30m',
+    removal_max_pieces: 101,
+    removal_max_wait: '45m',
     commit_seal_on_cache_pressure: true,
     commit_max_backlog: 64,
   })

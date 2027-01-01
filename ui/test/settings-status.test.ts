@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
 import {
   settingsRuntimeRestartBannerVisible,
   settingsSavedBannerVisible,
   settingsSetupBannerVisible,
-} from '../src/lib/settings-status.ts'
+} from '../src/lib/settings-status'
 
 test('settings setup banner is visible when runtime availability is missing', () => {
   assert.equal(settingsSetupBannerVisible({ mode: 'setup' }), true)

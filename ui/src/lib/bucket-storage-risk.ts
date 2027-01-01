@@ -1,5 +1,5 @@
 import type { StorageDataSetSummary } from '@/api/client'
-import type { StatusTone } from '@/components/app/StatusBadge'
+import type { StatusTone } from '@/lib/status'
 
 type DataSetStorageAttention = Pick<StorageDataSetSummary, 'status' | 'storage_health'>
 type DataSetReferenceImpact = Pick<

@@ -45,11 +45,11 @@ docs-build:
 build: ui-build build-go
 
 build-go:
-	@test -f ui/dist/index.html || { echo "ui/dist/index.html not found; run make ui-build first"; exit 1; }
+	@test -f ui/dist/.embed/index.html || { echo "Embedded dashboard not found; run make ui-build first"; exit 1; }
 	$(CGO) go build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o bin/$(BINARY) $(PKG)
 
 build-systemtest-server:
-	@test -f ui/dist/index.html || { echo "ui/dist/index.html not found; run make ui-build first"; exit 1; }
+	@test -f ui/dist/.embed/index.html || { echo "Embedded dashboard not found; run make ui-build first"; exit 1; }
 	$(CGO) go build $(GOFLAGS) -tags=systemtest -o bin/$(SYSTEMTEST_BINARY) ./cmd/synaps3-systemtest
 
 build-integration-server:

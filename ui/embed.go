@@ -4,7 +4,7 @@ package ui
 
 import "embed"
 
-//go:embed dist/*
+//go:embed all:dist/.embed
 var distFS embed.FS
 
 // DistFS returns the embedded frontend assets.

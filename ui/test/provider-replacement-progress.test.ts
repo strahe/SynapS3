@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import type { ProviderReplacementProgress } from '../src/api/client.ts'
-import { providerReplacementProgressView } from '../src/lib/provider-replacement-progress.ts'
+import { test } from 'vitest'
+import type { ProviderReplacementProgress } from '../src/api/client'
+import { providerReplacementProgressView } from '../src/lib/provider-replacement-progress'
 
 function progress(overrides: Partial<ProviderReplacementProgress> = {}): ProviderReplacementProgress {
   return {

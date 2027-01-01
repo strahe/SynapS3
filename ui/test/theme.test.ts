@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test, vi } from 'vitest'
 
 import {
   getSystemThemeMediaQuery,
   normalizeThemePreference,
-  readSystemPrefersDark,
   readThemePreference,
   resolveThemeDark,
   themeStorageKey,
   writeThemePreference,
-} from '../src/lib/theme.ts'
+} from '../src/lib/theme'
 
 test('theme preference falls back to system for missing and invalid values', () => {
   assert.equal(normalizeThemePreference(null), 'system')
@@ -62,26 +61,9 @@ test('theme preference ignores unavailable browser storage', () => {
   assert.doesNotThrow(() => writeThemePreference('light', storage))
 })
 
-test('system theme detection handles missing and restricted media query APIs', () => {
-  assert.equal(readSystemPrefersDark(undefined), false)
-  assert.equal(readSystemPrefersDark({}), false)
-  assert.equal(
-    readSystemPrefersDark({
-      matchMedia() {
-        throw new Error('blocked')
-      },
-    }),
-    false
-  )
-  assert.equal(
-    readSystemPrefersDark({
-      matchMedia() {
-        return { matches: true }
-      },
-    }),
-    true
-  )
-})
+function mediaQuery(matches: boolean) {
+  return { matches, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+}
 
 test('system theme media query returns null when the API is unavailable', () => {
   assert.equal(getSystemThemeMediaQuery(undefined), null)
@@ -97,7 +79,7 @@ test('system theme media query returns null when the API is unavailable', () => 
   assert.equal(
     getSystemThemeMediaQuery({
       matchMedia() {
-        return { matches: false }
+        return mediaQuery(false)
       },
     })?.matches,
     false

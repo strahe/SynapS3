@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { SettingsEditableConfig, SettingsFieldMetadata } from '../src/api/client.ts'
+import type { SettingsFieldMetadata } from '../src/api/client'
 import {
   classifySettingsRisk,
   collectSettingsRiskChanges,
   confirmationMatches,
   settingsRiskNeedsStrongConfirmation,
-} from '../src/lib/risk-confirmation.ts'
+} from '../src/lib/risk-confirmation'
+import { baseConfig } from './fixtures'
 
 const metadata: Record<string, SettingsFieldMetadata> = {
   'server.tls.enabled': meta('TLS Enabled'),
@@ -40,65 +41,6 @@ const metadata: Record<string, SettingsFieldMetadata> = {
 
 function meta(label: string): SettingsFieldMetadata {
   return { label, description: label, editable: true, secret: false }
-}
-
-function baseConfig(): SettingsEditableConfig {
-  return {
-    server: {
-      port: ':8080',
-      max_connections: 4096,
-      max_requests: 512,
-      read_stall_timeout: '1m0s',
-      write_stall_timeout: '1m0s',
-      tls: {
-        enabled: true,
-        cert_file: '/certs/current.pem',
-        key_file: '/certs/current.key',
-      },
-    },
-    s3: {
-      region: 'us-east-1',
-      max_buckets_per_user: 10,
-      encrypt_new_buckets: false,
-    },
-    filecoin: {
-      network: 'calibration',
-      rpc_url: 'https://api.calibration.node.glif.io/rpc/v1',
-      with_cdn: false,
-      allow_private_networks: false,
-      default_copies: 2,
-      observability: { interval: '5m0s', timeout: '5s', concurrency: 8 },
-    },
-    cache: {
-      dir: '/var/lib/synaps3/cache',
-      max_size_gb: 100,
-      eviction_policy: 'lru',
-      lru_high_watermark_percent: 90,
-      lru_low_watermark_percent: 80,
-    },
-    worker: {
-      tasks: {
-        concurrency: 12,
-        poll_interval: '5s',
-        lease_duration: '5m0s',
-        upload_concurrency: 4,
-        commit_max_pieces: 32,
-        commit_max_wait: '30s',
-        removal_max_pieces: 100,
-        removal_max_wait: '30m',
-        commit_seal_on_cache_pressure: false,
-        commit_max_backlog: 256,
-      },
-    },
-    logging: {
-      level: 'info',
-      format: 'text',
-      s3_access: {
-        enabled: true,
-        level: 'info',
-      },
-    },
-  }
 }
 
 test('confirmation matching is exact', () => {

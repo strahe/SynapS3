@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { FilecoinReadinessData, FilecoinReadinessStatus } from '../src/api/client.ts'
+import type { FilecoinReadinessData, FilecoinReadinessStatus } from '../src/api/client'
 import {
-  filecoinRuntimeReadinessEnabled,
+  fullRuntimeAvailable,
   globalFilecoinReadinessAlertState,
   rootContentKind,
   rootUsesSetupShell,
-} from '../src/routes/-root-content.ts'
+} from '../src/app/root-content'
 
 test('root content renders outlet while settings are loading', () => {
   assert.equal(rootContentKind(undefined, '/wallet'), 'outlet')
@@ -36,12 +36,12 @@ test('root setup shell uses setup mode or explicit unavailable runtime', () => {
 })
 
 test('filecoin runtime readiness only runs in full runtime with valid settings', () => {
-  assert.equal(filecoinRuntimeReadinessEnabled(undefined, true), false)
-  assert.equal(filecoinRuntimeReadinessEnabled({ mode: 'ready', runtime_available: true }, true), false)
-  assert.equal(filecoinRuntimeReadinessEnabled({ mode: 'ready', runtime_available: false }, false), false)
-  assert.equal(filecoinRuntimeReadinessEnabled({ mode: 'setup', runtime_available: true }, false), false)
-  assert.equal(filecoinRuntimeReadinessEnabled({ mode: 'ready', runtime_available: true }, false), true)
-  assert.equal(filecoinRuntimeReadinessEnabled({ mode: 'ready' }, false), true)
+  assert.equal(fullRuntimeAvailable(undefined, true), false)
+  assert.equal(fullRuntimeAvailable({ mode: 'ready', runtime_available: true }, true), false)
+  assert.equal(fullRuntimeAvailable({ mode: 'ready', runtime_available: false }, false), false)
+  assert.equal(fullRuntimeAvailable({ mode: 'setup', runtime_available: true }, false), false)
+  assert.equal(fullRuntimeAvailable({ mode: 'ready', runtime_available: true }, false), true)
+  assert.equal(fullRuntimeAvailable({ mode: 'ready' }, false), true)
 })
 
 test('global filecoin readiness alert stays quiet for ready and warning states', () => {
@@ -118,12 +118,12 @@ test('global filecoin readiness alert ignores provider selection and its depende
 test('global filecoin readiness alert shows query failures and respects disabled state', () => {
   const errorAlert = globalFilecoinReadinessAlertState({
     enabled: true,
-    error: new Error('readiness unavailable'),
+    error: new Error('HTTP 503 from internal backend'),
   })
 
   assert.equal(errorAlert.show, true)
   assert.equal(errorAlert.title, 'Filecoin readiness could not be checked')
-  assert.equal(errorAlert.summary, 'readiness unavailable')
+  assert.equal(errorAlert.summary, 'Please try again.')
 
   assert.equal(
     globalFilecoinReadinessAlertState({

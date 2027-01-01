@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient } from '@tanstack/svelte-query'
+import { test } from 'vitest'
 
-import type { BucketDetail, ObjectProvenance } from '../src/api/client.ts'
-import { applyProviderIdentityEventData } from '../src/lib/provider-identity-events.ts'
+import { type BucketDetail, maxFOCUploadSize, type ObjectProvenance } from '../src/api/client'
+import { applyProviderIdentityEventData } from '../src/lib/provider-identity-events'
+import { bucketHealth, dataSet } from './fixtures'
 
-test('provider identity events invalidate matching bucket detail', () => {
-  const qc = new QueryClient()
-  qc.setQueryData<BucketDetail>(['bucket', 'photos'], {
+function bucket(...providers: string[]): BucketDetail {
+  return {
     id: 1,
     name: 'photos',
     owner_access_key: null,
+    default_copies: providers.length,
+    minimum_durable_copies: 1,
+    provider_selection_strategy: 'distribution',
+    encrypted: false,
+    max_object_size: maxFOCUploadSize,
     status: 'ready',
     object_count: 1,
     total_size_bytes: 1,
@@ -18,8 +23,17 @@ test('provider identity events invalidate matching bucket detail', () => {
     updated_at: '2026-05-06T00:00:00Z',
     versioning_status: 'disabled',
     versioning_enforced: false,
-    data_sets: [dataSet('101'), dataSet('202')],
-  })
+    storage_health: bucketHealth(),
+    data_sets: providers.map((provider_id, copy_index) =>
+      dataSet({ id: Number(provider_id), copy_index, provider_id })
+    ),
+    replacements: [],
+  }
+}
+
+test('provider identity events invalidate matching bucket detail', () => {
+  const qc = new QueryClient()
+  qc.setQueryData(['bucket', 'photos'], bucket('101', '202'))
 
   applyProviderIdentityEventData(
     qc,
@@ -42,8 +56,26 @@ test('provider identity events invalidate matching provenance', () => {
     status: 'success',
     requested_copies: 2,
     success_copies: 1,
+    copy_health: {
+      status: 'degraded',
+      stale: false,
+      reason_codes: [],
+      total_objects: 1,
+      unhealthy_objects: 1,
+      requested_copies: 2,
+      readable_copies: 1,
+      pending_copies: 0,
+      failed_copies: 1,
+      unknown_copies: 0,
+    },
     copies: [
       {
+        copy_id: 1,
+        tx_hash: null,
+        confirmed_tx_hash: null,
+        retryable: false,
+        retry_task_id: null,
+        health: { status: 'available', stale: false, reason_codes: [] },
         copy_index: 0,
         status: 'committed',
         provider_id: '101',
@@ -53,6 +85,12 @@ test('provider identity events invalidate matching provenance', () => {
         is_new_data_set: true,
       },
       {
+        copy_id: 2,
+        tx_hash: null,
+        confirmed_tx_hash: null,
+        retryable: false,
+        retry_task_id: null,
+        health: { status: 'unavailable', stale: false, reason_codes: [] },
         copy_index: 1,
         status: 'failed',
         provider_id: '202',
@@ -81,19 +119,7 @@ test('provider identity events invalidate matching provenance', () => {
 
 test('provider identity events ignore unrelated providers', () => {
   const qc = new QueryClient()
-  qc.setQueryData<BucketDetail>(['bucket', 'photos'], {
-    id: 1,
-    name: 'photos',
-    owner_access_key: null,
-    status: 'ready',
-    object_count: 1,
-    total_size_bytes: 1,
-    created_at: '2026-05-06T00:00:00Z',
-    updated_at: '2026-05-06T00:00:00Z',
-    versioning_status: 'disabled',
-    versioning_enforced: false,
-    data_sets: [dataSet('202')],
-  })
+  qc.setQueryData(['bucket', 'photos'], bucket('202'))
 
   const before = qc.getQueryData<BucketDetail>(['bucket', 'photos'])
   applyProviderIdentityEventData(
@@ -113,7 +139,7 @@ test('provider identity events refresh providers referenced only by replacement 
   for (const side of ['source', 'target'] as const) {
     const qc = new QueryClient()
     qc.setQueryData(['bucket', 'photos'], {
-      data_sets: [dataSet('202')],
+      data_sets: [dataSet({ provider_id: '202' })],
       replacements: [
         {
           source: { provider_id: side === 'source' ? '101' : '303' },
@@ -170,15 +196,3 @@ test('provider identity events invalidate only matching replacement choices', ()
   assert.equal(qc.getQueryState(['replacement-providers', 'photos', 1])?.isInvalidated, true)
   assert.equal(qc.getQueryState(['replacement-providers', 'other', 2])?.isInvalidated, false)
 })
-
-function dataSet(providerID: string) {
-  return {
-    id: Number(providerID),
-    bucket_id: 1,
-    copy_index: 0,
-    provider_id: providerID,
-    status: 'ready',
-    created_at: '2026-05-06T00:00:00Z',
-    updated_at: '2026-05-06T00:00:00Z',
-  }
-}

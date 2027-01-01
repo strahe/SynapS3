@@ -2,13 +2,13 @@ import { Buffer } from 'node:buffer'
 import type { Page, Request } from '@playwright/test'
 import type {
   BucketDetail,
+  ObservabilityListResponse,
   ObservabilityProviderObservation,
   ReplacementProviderCandidate,
   TaskItem,
 } from '../src/api/client'
-import { expect, test } from './fixtures'
-
-test.describe.configure({ mode: 'serial' })
+import { expect, signIn, test } from './fixtures'
+import { mockTaskList, retryTask } from './task-fixtures'
 
 test('a stopped batch shows its identity and offers Retry instead of a release', async ({ page, systemServer }) => {
   const transaction = `0x${'12'.repeat(32)}`
@@ -16,6 +16,9 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
     id: 9001,
     type: 'storage_commit',
     operation: 'Commit batch',
+    subject_type: 'storage_commit_request',
+    subject_key: 'request-1',
+    failure_reason: 'submission_mismatch',
     status: 'failed',
     presentation_status: 'failed',
     retryable: true,
@@ -26,7 +29,8 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
     max_attempts: null,
     available_at: '2026-10-01T00:00:00Z',
     created_at: '2026-10-01T00:00:00Z',
-    updated_at: '2026-10-01T00:00:00Z',
+    updated_at: '2026-10-01T00:00:01Z',
+    finished_at: '2026-10-01T00:00:01Z',
     last_error: 'Storage confirmation failed',
     storage_confirmation: {
       request_id: 'request-1',
@@ -42,21 +46,20 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
     },
   }
   let retries = 0
-  await page.route('**/api/v1/tasks?*', (route) => route.fulfill({ json: { tasks: [task] } }))
+  const rows = [task]
+  await mockTaskList(page, rows)
   await page.route('**/api/v1/tasks/9001/retry', async (route) => {
     expect(route.request().method()).toBe('POST')
     expect(route.request().postData()).toBeNull()
     retries++
-    task.retryable = false
-    task.retry_task_id = null
-    task.superseded_at = '2026-10-01T00:00:02Z'
+    const next = retryTask(task, 9002, 6)
+    next.storage_confirmation = task.storage_confirmation
+    task.storage_confirmation = undefined
+    task.acknowledgeable = true
+    rows.push(next)
     await route.fulfill({ status: 202, json: { task_id: 9002 } })
   })
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+  await signIn(page, systemServer.adminURL)
   await page.getByRole('link', { name: 'Tasks', exact: true }).click()
   await expect(page.getByText('Storage confirmation failed', { exact: true })).toBeVisible()
   await expect(page.getByText('Confirmation does not match')).toBeVisible()
@@ -74,30 +77,23 @@ test('a stopped batch shows its identity and offers Retry instead of a release',
   await expect(page.getByRole('button', { name: 'Acknowledge', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+  const original = page.getByRole('button', { name: 'Details for task 9001', exact: true })
+  const successor = page.getByRole('button', { name: 'Details for task 9002', exact: true })
+  await expect(successor).toBeVisible()
+  await expect(original).toHaveCount(0)
+  await expect(page.getByText('Queued', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: 'Closed', exact: true }).click()
+  await expect(original).toBeVisible()
+  await expect(successor).toHaveCount(0)
   await expect(page.getByText('Storage confirmation failed', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
   expect(retries).toBe(1)
 })
-
-type AuthRefreshTestState = {
-  requests: number
-  completed: number
-  aborted: number
-  offsetMs: number
-}
-
-function readAuthRefreshTestState(page: Page) {
-  return page.evaluate(
-    () => (window as typeof window & { authRefreshTestState: AuthRefreshTestState }).authRefreshTestState
-  )
-}
 
 test('bucket creation waits for the encryption default and lets the user retry', async ({ page, systemServer }) => {
   const settings = '**/api/v1/settings'
   await page.route(settings, (route) => route.fulfill({ status: 502, json: { error: 'upstream connection failed' } }))
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await signIn(page, systemServer.adminURL)
   await page.getByRole('link', { name: 'Buckets', exact: true }).click()
   await page.getByRole('button', { name: 'Create bucket' }).first().click()
   const dialog = page.getByRole('dialog', { name: 'Create bucket' })
@@ -131,8 +127,9 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   expect(adminSessionCookie).toBeDefined()
   expect(adminSessionCookie?.expires ?? 0).toBeGreaterThan(Math.floor(Date.now() / 1000) + 29 * 24 * 60 * 60)
   await expect(page.getByText('Setup required')).toHaveCount(0)
+  const navigationItems = page.getByRole('listitem')
   for (const navigation of ['Overview', 'Buckets', 'Storage', 'Batches', 'Tasks', 'Wallet', 'S3 users', 'Settings']) {
-    await expect(page.getByRole('link', { name: navigation, exact: true })).toBeVisible()
+    await expect(navigationItems.getByRole('link', { name: navigation, exact: true })).toBeVisible()
   }
 
   await page.getByRole('link', { name: 'Buckets', exact: true }).click()
@@ -207,21 +204,24 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   const replacement = page.getByRole('alertdialog', { name: 'Replace provider' })
   await replacement.getByRole('combobox', { name: 'New provider' }).click()
   await page.getByRole('option', { name: 'Choose a provider' }).click()
-  const providerPicker = replacement.locator('#replacement-provider')
+  const providerPicker = replacement.getByRole('combobox', { name: 'Provider to review' })
   await providerPicker.click()
-  await page.getByRole('button', { name: new RegExp(`System provider ${target.provider_id}`) }).click()
+  await page.getByRole('button', { name: new RegExp(`^System provider ${target.provider_id}\\b`) }).click()
   await replacement.getByRole('button', { name: 'Select this provider' }).click()
   await expect(replacement.getByText(/Storage rate:/)).toBeVisible()
   const confirmation = replacement.getByRole('textbox', { name: /Type to confirm/ })
   await confirmation.fill('replace')
   await expect(replacement.getByRole('button', { name: 'Replace provider' })).toBeEnabled()
   const refreshURL = `**/api/v1/observability/providers/${target.provider_id}/refresh`
-  await page.route(refreshURL, (route) => route.fulfill({ status: 503, body: '{"error":"unavailable"}' }))
+  await page.route(refreshURL, (route) => {
+    expect(route.request().method()).toBe('POST')
+    return route.fulfill({ status: 503, json: { error: 'unavailable' } })
+  })
   await replacement.getByRole('button', { name: 'Check now' }).click()
   await expect(replacement.getByText('Could not check this provider. Try again.')).toBeVisible()
   await page.unroute(refreshURL)
   await providerPicker.click()
-  await page.getByRole('button', { name: new RegExp(`System provider ${otherTarget.provider_id}`) }).click()
+  await page.getByRole('button', { name: new RegExp(`^System provider ${otherTarget.provider_id}\\b`) }).click()
   await expect(providerPicker).toHaveText('Review a provider')
   await expect(confirmation).toHaveValue('')
   await expect(replacement.getByText('Could not check this provider. Try again.')).toHaveCount(0)
@@ -245,7 +245,8 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await objectRow.getByRole('button', { name: 'Actions for dashboard.bin' }).click()
   await page.getByRole('menuitem', { name: 'Versions' }).click()
   const versionsDialog = page.getByRole('dialog', { name: 'Object versions' })
-  await expect(versionsDialog.locator('tbody tr')).toHaveCount(2)
+  const versionRows = versionsDialog.getByRole('row').filter({ has: page.getByRole('button', { name: /Actions for/ }) })
+  await expect(versionRows).toHaveCount(2)
   const currentVersionAction = versionsDialog
     .getByRole('row')
     .filter({ hasText: 'Current' })
@@ -254,10 +255,7 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await expect(page.getByRole('menuitem', { name: 'Restore as new version' })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
-  const sourceVersionAction = versionsDialog
-    .locator('tbody tr')
-    .nth(1)
-    .getByRole('button', { name: /Actions for/ })
+  const sourceVersionAction = versionRows.filter({ hasNotText: 'Current' }).getByRole('button', { name: /Actions for/ })
   const sourceVersionActionName = await sourceVersionAction.getAttribute('aria-label')
   expect(sourceVersionActionName).toBeTruthy()
   await sourceVersionAction.click()
@@ -266,7 +264,7 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await expect(restoreDialog.getByText('Current version', { exact: true })).toBeVisible()
   await restoreDialog.getByRole('button', { name: 'Restore as new version' }).click()
   await expect(restoreDialog).toBeHidden()
-  await expect(versionsDialog.locator('tbody tr')).toHaveCount(3)
+  await expect(versionRows).toHaveCount(3)
   await expect(versionsDialog.getByRole('row').filter({ hasText: 'Current' })).toHaveCount(1)
   const retainedSourceAction = versionsDialog.getByRole('button', { name: sourceVersionActionName ?? '' })
   await expect(retainedSourceAction).toBeVisible()
@@ -280,11 +278,11 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await expect(restoreDialog.getByRole('button', { name: 'Restore as new version' })).toBeDisabled()
   await restoreDialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(restoreDialog).toBeHidden()
-  await expect(versionsDialog.locator('tbody tr')).toHaveCount(3)
+  await expect(versionRows).toHaveCount(3)
   await page.keyboard.press('Escape')
   await expect(versionsDialog).toBeHidden()
 
-  await page.getByRole('link', { name: 'Storage', exact: true }).click()
+  await navigationItems.getByRole('link', { name: 'Storage', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Storage', exact: true })).toBeVisible()
   await page.getByRole('tab', { name: 'Providers' }).click()
   for (const providerID of ['101', '102', '103']) {
@@ -308,6 +306,19 @@ test('admin dashboard manages and observes a stored object', async ({ page, syst
   await expect(page.getByText('FWSS approval is sufficient.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Approve FWSS' })).toHaveCount(0)
 })
+
+async function signInWithSystemProvider(page: Page, adminURL: string) {
+  await signIn(page, adminURL)
+  const url = new URL('/api/v1/observability/providers?provider_id=101', adminURL)
+  await expect
+    .poll(async () => {
+      const response = await page.request.get(url.href)
+      expect(response.ok()).toBe(true)
+      const providers: ObservabilityListResponse<ObservabilityProviderObservation> = await response.json()
+      return providers.items.some((item) => item.facts.provider_id === '101' && item.provider_profile)
+    })
+    .toBe(true)
+}
 
 test('provider details keep FWSS collection times independent and preserve the declared location', async ({
   page,
@@ -341,11 +352,7 @@ test('provider details keep FWSS collection times independent and preserve the d
     await route.fulfill({ response, json: body })
   })
 
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
+  await signInWithSystemProvider(page, systemServer.adminURL)
 
   for (const collectionTime of [olderCollection, undefined]) {
     endorsedCheckedAt = collectionTime
@@ -365,7 +372,7 @@ test('provider details keep FWSS collection times independent and preserve the d
       await expect(fwss.getByText('Endorsed: Unknown', { exact: true })).toBeVisible()
       await expect(fwss.getByText('Checked 7d ago', { exact: true })).toHaveCount(0)
     }
-    const location = details.getByText('Declared location', { exact: true }).locator('..')
+    const location = details.getByText('Declared location', { exact: true }).filter({ visible: true }).locator('..')
     await expect(location).toContainText('Austin, Texas, US')
     await details.getByRole('button', { name: 'Registry details', exact: true }).click()
     await expect(details.getByText(declaredLocation, { exact: true })).toBeVisible()
@@ -398,6 +405,7 @@ test('upload speed controls remain visible with keyboard reasons and use refresh
     await route.fulfill({ response, json: body })
   })
   await page.route('**/api/v1/observability/providers/101/refresh', (route) => {
+    expect(route.request().method()).toBe('POST')
     eligible = true
     return route.fulfill({
       json: {
@@ -413,11 +421,7 @@ test('upload speed controls remain visible with keyboard reasons and use refresh
     testing = true
     return route.fulfill({ status: 202, json: { task_id: 9901, state: 'testing' } })
   })
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
+  await signInWithSystemProvider(page, systemServer.adminURL)
   await page.goto(new URL('/storage-topology?tab=providers', systemServer.adminURL).toString())
   const providerRow = page.getByRole('row').filter({ hasText: 'Registry 101' })
   const action = providerRow.getByRole('button', { name: 'Test upload speed for System provider 101', exact: true })
@@ -437,181 +441,5 @@ test('upload speed controls remain visible with keyboard reasons and use refresh
   await expect(detailAction).toBeEnabled()
   await detailAction.click()
   await expect(details.getByRole('button', { name: 'Testing upload speed…', exact: true })).toBeDisabled()
-  expect(submitted).toBe(1)
-})
-
-test('S3 user name appears in user and owner flows while copying the full access key', async ({
-  page,
-  systemServer,
-}) => {
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await page.getByRole('link', { name: 'S3 users', exact: true }).click()
-  await page.getByRole('button', { name: 'Create S3 user' }).click()
-  const createDialog = page.getByRole('dialog', { name: 'Create S3 user' })
-  await createDialog.getByLabel('Name').fill('E2E backup client')
-  await createDialog.getByLabel('Role').click()
-  await page.getByRole('option', { name: 'User+', exact: true }).click()
-  const createdResponse = page.waitForResponse(
-    (response) => response.url().endsWith('/api/v1/s3-users') && response.request().method() === 'POST'
-  )
-  await createDialog.getByRole('button', { name: 'Create user' }).click()
-  const created = (await (await createdResponse).json()) as { access_key: string }
-  await page
-    .getByRole('dialog', { name: 'S3 credentials generated' })
-    .getByRole('button', { name: 'Close' })
-    .first()
-    .click()
-  const initialLabel = `E2E backup client (…${created.access_key.slice(-6)})`
-  const userRow = page.getByRole('row').filter({ hasText: 'E2E backup client' })
-  await expect(userRow).toContainText(initialLabel)
-  await userRow.getByRole('button', { name: /^Actions for / }).click()
-  await page.getByRole('menuitem', { name: 'Edit' }).click()
-  const editDialog = page.getByRole('dialog', { name: 'Edit S3 user' })
-  await editDialog.getByLabel('Name').fill('E2E archive client')
-  await editDialog.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByRole('row').filter({ hasText: 'E2E archive client' })).toBeVisible()
-
-  await page.getByRole('link', { name: 'Buckets', exact: true }).click()
-  await page.getByRole('button', { name: 'Create bucket' }).first().click()
-  await page.getByRole('dialog', { name: 'Create bucket' }).getByLabel('Owner').click()
-  await expect(
-    page.getByRole('option', { name: `E2E archive client (…${created.access_key.slice(-6)}) (User+)` })
-  ).toBeVisible()
-  await page.getByRole('option', { name: `E2E archive client (…${created.access_key.slice(-6)}) (User+)` }).click()
-  await page.getByRole('dialog', { name: 'Create bucket' }).getByLabel('Bucket name').fill('named-owner-e2e')
-  await page.getByRole('dialog', { name: 'Create bucket' }).getByRole('button', { name: 'Create', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'named-owner-e2e' })).toBeVisible()
-  await page.getByRole('tab', { name: 'Settings' }).click()
-  const ownerNote = page.getByRole('note', { name: `Owner: ${created.access_key}` }).first()
-  await expect(ownerNote).toContainText(`E2E archive client (…${created.access_key.slice(-6)})`)
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await ownerNote.locator('..').getByRole('button', { name: 'Copy Owner' }).click()
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(created.access_key)
-
-  await page.getByRole('link', { name: 'Buckets', exact: true }).first().click()
-  const bucketRow = page.getByRole('row').filter({ hasText: 'named-owner-e2e' })
-  await expect(bucketRow).toContainText(`E2E archive client (…${created.access_key.slice(-6)})`)
-  await bucketRow.getByRole('button', { name: 'Actions for named-owner-e2e' }).click()
-  await page.getByRole('menuitem', { name: 'Settings' }).click()
-  await page.getByRole('button', { name: 'Change owner' }).click()
-  await page.getByRole('dialog', { name: 'Change bucket owner' }).getByLabel('Owner').click()
-  await page.getByRole('option', { name: 'Internal root' }).click()
-  await page.getByRole('dialog', { name: 'Change bucket owner' }).getByRole('button', { name: 'Review' }).click()
-  await expect(page.getByRole('dialog', { name: 'Review bucket owner' })).toContainText(
-    `E2E archive client (…${created.access_key.slice(-6)})`
-  )
-  await page.getByRole('dialog', { name: 'Review bucket owner' }).getByRole('button', { name: 'Back' }).click()
-  await page.getByRole('dialog', { name: 'Change bucket owner' }).getByRole('button', { name: 'Cancel' }).click()
-
-  await page.getByRole('link', { name: 'Buckets', exact: true }).first().click()
-  await page.route('**/api/v1/s3-users', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify([
-        { access_key: created.access_key, name: 'L'.repeat(128), role: 'userplus', bucket_count: 1 },
-      ]),
-    })
-  )
-  await page.reload()
-  const longNameOwnerCell = page.getByRole('row').filter({ hasText: 'named-owner-e2e' }).getByRole('cell').nth(1)
-  await expect(longNameOwnerCell).toContainText(created.access_key.slice(-6))
-  await expect
-    .poll(() => longNameOwnerCell.evaluate((cell) => cell.getBoundingClientRect().width))
-    .toBeLessThanOrEqual(256)
-  await page.unroute('**/api/v1/s3-users')
-
-  await page.route('**/api/v1/s3-users', (route) =>
-    route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unavailable"}' })
-  )
-  await page.reload()
-  const fallbackRow = page.getByRole('row').filter({ hasText: 'named-owner-e2e' })
-  await expect(fallbackRow).toContainText(created.access_key)
-  await fallbackRow.getByRole('button', { name: 'Actions for named-owner-e2e' }).click()
-  await page.getByRole('menuitem', { name: 'Settings' }).click()
-  await page.getByRole('button', { name: 'Change owner' }).click()
-  await expect(page.getByRole('dialog', { name: 'Change bucket owner' }).getByLabel('Owner')).toContainText(
-    created.access_key
-  )
-})
-
-test('admin session renewal follows trusted activity and sign-out cancels an in-flight request', async ({
-  page,
-  systemServer,
-}) => {
-  await page.addInitScript(() => {
-    const state: AuthRefreshTestState = { requests: 0, completed: 0, aborted: 0, offsetMs: 0 }
-    const testWindow = window as typeof window & { authRefreshTestState: typeof state }
-    testWindow.authRefreshTestState = state
-    const currentTime = Date.now.bind(Date)
-    Date.now = () => currentTime() + state.offsetMs
-  })
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
-
-  await page.evaluate(() => {
-    const state = (window as typeof window & { authRefreshTestState: AuthRefreshTestState }).authRefreshTestState
-    state.offsetMs = 6 * 60 * 1000
-    const originalFetch = window.fetch.bind(window)
-    window.fetch = async (input, init) => {
-      const requestURL = input instanceof Request ? input.url : input.toString()
-      if (!requestURL.endsWith('/api/v1/auth/refresh')) {
-        return originalFetch(input, init)
-      }
-
-      state.requests += 1
-      if (state.requests === 1) {
-        const response = await originalFetch(input, init)
-        const session = (await response.json()) as { refresh_after: string }
-        session.refresh_after = new Date(Date.now() + 60_000).toISOString()
-        state.completed += 1
-        return new Response(JSON.stringify(session), {
-          status: response.status,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-
-      return new Promise<Response>((_resolve, reject) => {
-        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-        const abort = () => {
-          state.aborted += 1
-          reject(new DOMException('The operation was aborted.', 'AbortError'))
-        }
-        if (signal?.aborted) {
-          abort()
-          return
-        }
-        signal?.addEventListener('abort', abort, { once: true })
-      })
-    }
-  })
-
-  await page.evaluate(() => {
-    document.dispatchEvent(new Event('visibilitychange'))
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
-  })
-  expect((await readAuthRefreshTestState(page)).requests).toBe(0)
-
-  await page.keyboard.press('Tab')
-  await expect.poll(async () => (await readAuthRefreshTestState(page)).completed).toBe(1)
-  await page.keyboard.press('Tab')
-  expect((await readAuthRefreshTestState(page)).requests).toBe(1)
-
-  await page.evaluate(() => {
-    const state = (window as typeof window & { authRefreshTestState: AuthRefreshTestState }).authRefreshTestState
-    state.offsetMs += 61_000
-  })
-  await page.keyboard.press('Tab')
-  await page.keyboard.press('Tab')
-  expect((await readAuthRefreshTestState(page)).requests).toBe(2)
-
-  await page.getByRole('button', { name: 'Sign out' }).click()
-  await expect(page.getByRole('heading', { name: 'SynapS3 Admin' })).toBeVisible()
-  expect(await readAuthRefreshTestState(page)).toMatchObject({ requests: 2, completed: 1, aborted: 1 })
+  await expect.poll(() => submitted).toBe(1)
 })

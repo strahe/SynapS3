@@ -1,5 +1,7 @@
 permissions:
-  "@tanstack/react-router":
+  '@tanstack/svelte-query':
     skills: false
-  "@tanstack/router-plugin":
+  '@tanstack/router-core':
+    skills: false
+  '@tanstack/history':
     skills: false

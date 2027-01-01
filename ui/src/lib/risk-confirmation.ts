@@ -28,7 +28,8 @@ export function collectSettingsRiskChanges(
   initial: SettingsEditableConfig,
   next: SettingsEditableConfig,
   envManaged: Record<string, string>,
-  metadata: Record<string, SettingsFieldMetadata>
+  metadata: Record<string, SettingsFieldMetadata>,
+  conflicts: Pick<SettingsRiskChange, 'field' | 'from' | 'to'>[] = []
 ) {
   const changes: SettingsRiskChange[] = []
 
@@ -221,6 +222,18 @@ export function collectSettingsRiskChanges(
       'medium',
       'Groups more removals in each transaction; providers may refuse requests that are too large.'
     )
+  }
+
+  for (const { field, from, to } of conflicts) {
+    if (!changes.some((change) => change.field === field)) {
+      addChanged(
+        field,
+        from,
+        to,
+        'medium',
+        'This setting changed while you were editing. Saving replaces the current value.'
+      )
+    }
   }
 
   return changes

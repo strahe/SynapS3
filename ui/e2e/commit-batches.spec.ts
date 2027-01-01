@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import type { CommitBatch } from '../src/api/client'
-import { expect, test } from './fixtures'
+import { createOwnedBucket, expect, signIn, test } from './fixtures'
 
 test.use({ commitMaxWait: '30m' })
 
@@ -8,12 +8,18 @@ test('URL status changes reset batch pagination without reusing another status c
   page,
   systemServer,
 }) => {
-  const requests: URL[] = []
+  await signIn(page, systemServer.adminURL)
+  const requests: { status: string; cursor: string | null }[] = []
+  const nextCursors = new Map<string, string>()
   await page.route('**/api/v1/commit-batches?*', (route) => {
-    const url = new URL(route.request().url())
-    requests.push(url)
-    const status = url.searchParams.get('status') === 'confirmed' ? 'confirmed' : 'collecting'
-    const number = url.searchParams.has('cursor') ? 2 : 1
+    expect(route.request().method()).toBe('GET')
+    const params = new URL(route.request().url()).searchParams
+    const status = params.get('status')
+    if (status !== 'confirmed' && status !== 'collecting') throw new Error(`Unexpected batch status: ${status}`)
+    const cursor = params.get('cursor')
+    requests.push({ status, cursor })
+    if (cursor !== null) expect(cursor).toBe(nextCursors.get(status))
+    const number = cursor === null ? 1 : 2
     const batch: CommitBatch = {
       request_id: `${status}-${number}`,
       status,
@@ -40,28 +46,25 @@ test('URL status changes reset batch pagination without reusing another status c
       tx_hash: null,
       confirmed_tx_hash: null,
     }
-    const cursor = Buffer.from(JSON.stringify({ created_at: batch.created_at, request_id: batch.request_id })).toString(
-      'base64url'
-    )
-    return route.fulfill({ json: { batches: [batch], next_cursor: number === 1 ? cursor : undefined } })
+    const next =
+      number === 1
+        ? Buffer.from(JSON.stringify({ created_at: batch.created_at, request_id: batch.request_id })).toString(
+            'base64url'
+          )
+        : undefined
+    if (next) nextCursors.set(status, next)
+    return route.fulfill({ json: { batches: [batch], next_cursor: next } })
   })
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible()
   await page.goto(new URL('/commit-batches?status=confirmed', systemServer.adminURL).toString())
   await expect(page.getByRole('note', { name: 'Batch ID: confirmed-1', exact: true })).toBeVisible()
+  expect(requests[0]).toEqual({ status: 'confirmed', cursor: null })
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(page.getByRole('note', { name: 'Batch ID: confirmed-2', exact: true })).toBeVisible()
+  expect(requests.at(-1)).toEqual({ status: 'confirmed', cursor: nextCursors.get('confirmed') })
   await page.getByRole('link', { name: 'Batches', exact: true }).click()
   await expect(page.getByRole('note', { name: 'Batch ID: collecting-1', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Previous', exact: true })).toBeDisabled()
-  expect(
-    requests
-      .filter((url) => url.searchParams.get('status') === 'collecting')
-      .every((url) => !url.searchParams.has('cursor'))
-  ).toBe(true)
+  expect(requests.at(-1)).toEqual({ status: 'collecting', cursor: null })
   await page.getByRole('combobox', { name: 'Status', exact: true }).click()
   await page.getByRole('option', { name: 'Completed', exact: true }).click()
   await expect(page.getByRole('note', { name: 'Batch ID: confirmed-1', exact: true })).toBeVisible()
@@ -73,19 +76,7 @@ test('manual submission keeps the list open and exposes batch contents and confi
   systemServer,
 }) => {
   test.setTimeout(120_000)
-  await page.goto(systemServer.adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
-  await page.getByRole('link', { name: 'Buckets', exact: true }).click()
-  await page.getByRole('button', { name: 'Create bucket' }).first().click()
-  const create = page.getByRole('dialog', { name: 'Create bucket' })
-  await create.getByLabel('Bucket name').fill('manual-batches-e2e')
-  await create.getByLabel('Owner').click()
-  await page.getByRole('option', { name: 'SYSTEMTESTOWNER (User+)' }).click()
-  await create.getByRole('button', { name: 'Create', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'manual-batches-e2e' })).toBeVisible()
+  await createOwnedBucket(page, systemServer.adminURL, 'manual-batches-e2e')
   await page.getByRole('button', { name: 'Upload files', exact: true }).first().click()
   const upload = page.getByRole('dialog', { name: 'Upload files' })
   await upload

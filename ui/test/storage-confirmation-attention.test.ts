@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { storageConfirmationAttentionView } from '../src/lib/storage-confirmation-attention.ts'
+import { test } from 'vitest'
+import { storageConfirmationAttentionView } from '../src/lib/storage-confirmation-attention'
 
 test('known confirmation reasons use operator-facing labels', () => {
   const cases = [

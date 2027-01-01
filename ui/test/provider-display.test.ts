@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { providerDisplayName, providerLocationLabel } from '../src/lib/provider-display.ts'
+import { providerDisplayName, providerLocationLabel } from '../src/lib/provider-display'
 
 test('a provider without a name reads as its registry ID', () => {
   assert.equal(providerDisplayName('4', 'infrafolio-calib'), 'infrafolio-calib')

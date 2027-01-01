@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import type { TaskItem, TaskPolicy } from '../src/api/client.ts'
-import { APIError } from '../src/api/client.ts'
+import { test } from 'vitest'
+import type { TaskItem, TaskPolicy } from '../src/api/client'
+import { APIError } from '../src/api/client'
 import {
   taskDetailsView,
   taskRetryErrorMessage,
@@ -10,7 +10,7 @@ import {
   taskSubjectFields,
   taskSubjectLabel,
   taskTook,
-} from '../src/lib/tasks.ts'
+} from '../src/lib/tasks'
 
 test('Retry explains a rejected recovery without exposing server diagnostics', () => {
   assert.equal(taskRetryErrorMessage(new APIError('Object has been deleted.', 409)), 'Object has been deleted.')

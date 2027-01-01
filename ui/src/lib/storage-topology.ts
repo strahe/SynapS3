@@ -10,17 +10,20 @@ import type {
   ObservabilitySummary,
   ProviderUploadSpeedTest,
   StorageDataSetSummary,
-} from '../api/client.ts'
-import { storageHealthReasonLabel } from './data-set-storage-health.ts'
-import { providerDisplayName, providerLocationLabel, providerRegistryLabel } from './provider-display.ts'
-import { replicaLabel } from './storage-status-labels.ts'
-import { enumLabel, formatNumber, timeAgo } from './utils.ts'
+} from '../api/client'
+import { observabilityStatusTone } from './observability'
+import { providerDisplayName, providerLocationLabel, providerRegistryLabel } from './provider-display'
+import type { StatusTone } from './status'
+import { replicaLabel } from './storage-status-labels'
+import { enumLabel, formatNumber } from './utils'
+
+export { freshnessLabel, observabilityStatusTone } from './observability'
 
 export const observabilityStatusOptions = ['all', 'available', 'degraded', 'unavailable', 'unknown'] as const
 export const storageTopologyAllFilterValue = '__all__'
 
 export type ObservabilityStatusFilter = (typeof observabilityStatusOptions)[number]
-export type StorageTopologyTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
+export type StorageTopologyTone = StatusTone
 
 export interface StorageTopologyFilters {
   status: ObservabilityStatusFilter
@@ -106,13 +109,6 @@ export type StorageTopologySelection =
   | { type: 'provider'; providerID: string }
   | { type: 'data-set'; localDataSetID: number }
 
-export type StorageTopologySelectionSource = 'route' | 'local'
-
-export interface SourcedStorageTopologySelection {
-  source: StorageTopologySelectionSource
-  selection: StorageTopologySelection
-}
-
 export type StorageTopologyDetailTarget =
   | { kind: 'bucket'; node: StorageTopologyNode; dataSets: ObservabilityDataSetObservation[] }
   | { kind: 'data-set'; dataSet: ObservabilityDataSetObservation; provider?: ObservabilityProviderObservation }
@@ -137,7 +133,6 @@ export type ResolvedStorageTopologySelection =
 export interface StorageTopologyProviderRow {
   providerID: string
   provider?: ObservabilityProviderObservation
-  node?: StorageTopologyNode
   status: ObservabilityStatus
   freshness?: ObservabilityFreshness
   isSnapshotOnly: boolean
@@ -177,14 +172,6 @@ interface DataSetLayoutRow {
   y: number
 }
 
-interface ProviderLayoutRow {
-  providerID: string
-  provider?: ObservabilityProviderObservation
-  connectedYs: number[]
-  minY: number
-  averageY: number
-}
-
 type DataSetDisplaySource =
   ObservabilityDataSetObservation | { chainDataSetID?: string } | { chain_data_set_id?: string }
 
@@ -193,32 +180,10 @@ export const storageTopologyGraphLayout = {
   dataSetX: 460,
   providerX: 920,
   rowY: 124,
-  providerMinGap: 124,
 } as const
-
-export function observabilityStatusTone(status: ObservabilityStatus): StorageTopologyTone {
-  switch (status) {
-    case 'available':
-      return 'success'
-    case 'degraded':
-      return 'warning'
-    case 'unavailable':
-      return 'danger'
-    case 'unknown':
-      return 'neutral'
-  }
-}
 
 export function observabilityStatusLabel(status: ObservabilityStatus) {
   return enumLabel(status)
-}
-
-/** Why a signal is not healthy, in reading order: its reasons, then the last recorded error. */
-export function observabilitySignalDetails(signal?: ObservabilitySignal) {
-  if (!signal) return []
-  const details = Array.from(new Set(signal.reason_codes.map(storageHealthReasonLabel)))
-  if (signal.last_error) details.push(signal.last_error)
-  return details
 }
 
 export function localStatusLabel(status: string) {
@@ -237,17 +202,6 @@ export function localStatusTone(status: string): StorageTopologyTone {
     default:
       return 'neutral'
   }
-}
-
-export function freshnessLabel(freshness: ObservabilityFreshness): string {
-  if (freshness.warnings.includes('no_state_recorded')) {
-    return 'No state recorded'
-  }
-  if (!freshness.last_checked_at) {
-    return freshness.stale ? 'Stale' : 'No state recorded'
-  }
-  const checked = timeAgo(freshness.last_checked_at)
-  return freshness.stale ? `Stale · ${checked}` : checked
 }
 
 export function dataSetDisplayLabel(dataSet: DataSetDisplaySource) {
@@ -326,15 +280,6 @@ export function formatOptionalTopologyText(value: string | null | undefined) {
 
 export function formatOptionalTopologyID(value: string | number | null | undefined) {
   return formatOptionalTopologyText(value === undefined || value === null ? undefined : String(value))
-}
-
-export function reconcileStorageTopologySelectionSearch(
-  selection: SourcedStorageTopologySelection | null,
-  hasSearchSelection: boolean
-) {
-  if (!selection) return null
-  if (!hasSearchSelection && selection.source === 'route') return null
-  return selection
 }
 
 export function snapshotPageIsPartial(page: Pick<ObservabilityListResponse<unknown>, 'items' | 'offset' | 'total'>) {
@@ -466,7 +411,6 @@ export function providerRowsForTopologyContext(
       return {
         providerID,
         provider,
-        node,
         status: provider?.signal.status ?? node.data.status ?? 'unknown',
         freshness: provider?.signal.freshness,
         isSnapshotOnly: !provider,
@@ -475,11 +419,10 @@ export function providerRowsForTopologyContext(
     .filter((row) => statusFilter === 'all' || row.status === statusFilter)
 }
 
-export function providerRowsFromInventory(providers: ObservabilityProviderObservation[], graph: StorageTopologyGraph) {
+export function providerRowsFromInventory(providers: ObservabilityProviderObservation[]) {
   return providers.map<StorageTopologyProviderRow>((provider) => ({
     providerID: provider.facts.provider_id,
     provider,
-    node: findProviderTopologyNode(graph, provider.facts.provider_id),
     status: provider.signal.status,
     freshness: provider.signal.freshness,
     isSnapshotOnly: false,
@@ -510,7 +453,6 @@ export function buildStorageTopologyGraph(
     y: index * storageTopologyGraphLayout.rowY,
   }))
   const bucketGroups = buildBucketGraphGroups(dataSetRows)
-  const providerRows = buildProviderLayoutRows(dataSetRows, providerMap)
 
   const buckets = bucketGroups.map<StorageTopologyNode>((group) => {
     const summary = summaryFromStatuses(group.dataSets.map((dataSet) => dataSet.signal.status))
@@ -559,9 +501,14 @@ export function buildStorageTopologyGraph(
     },
   }))
 
-  const providerNodes = layoutProviderRows(providerRows).map<StorageTopologyNode>(({ row, y }) =>
-    providerNode(row.providerID, row.provider, y)
-  )
+  const providerNodes: StorageTopologyNode[] = []
+  const seenProviders = new Set<string>()
+  for (const { dataSet, y } of dataSetRows) {
+    const id = dataSet.facts.provider_id
+    if (seenProviders.has(id)) continue
+    seenProviders.add(id)
+    providerNodes.push(providerNode(id, providerMap.get(id), y))
+  }
 
   const edges = visibleDataSets.flatMap<StorageTopologyEdge>((dataSet) => {
     const chainPath = dataSetTopologyPath(dataSet, providerMap.get(dataSet.facts.provider_id)?.provider_profile?.name)
@@ -613,10 +560,6 @@ export function buildStorageTopologyGraph(
 
 export function findProviderTopologyNode(graph: StorageTopologyGraph, providerID: string) {
   return graph.providers.find((node) => node.data.providerID === providerID)
-}
-
-export function findDataSetTopologyNode(graph: StorageTopologyGraph, localDataSetID: number) {
-  return findDataSetTopologyNodeByLocalID(graph, localDataSetID)
 }
 
 export function findDataSetTopologyNodeByChainID(
@@ -876,42 +819,6 @@ function buildBucketGraphGroups(dataSetRows: DataSetLayoutRow[]) {
   }))
 }
 
-function buildProviderLayoutRows(
-  dataSetRows: DataSetLayoutRow[],
-  providerMap: Map<string, ObservabilityProviderObservation>
-) {
-  const connectedProviderYs = new Map<string, number[]>()
-  for (const row of dataSetRows) {
-    const values = connectedProviderYs.get(row.dataSet.facts.provider_id) ?? []
-    values.push(row.y)
-    connectedProviderYs.set(row.dataSet.facts.provider_id, values)
-  }
-
-  return Array.from(connectedProviderYs.keys())
-    .map<ProviderLayoutRow>((providerID) => {
-      const connectedYs = connectedProviderYs.get(providerID) ?? []
-      return {
-        providerID,
-        provider: providerMap.get(providerID),
-        connectedYs,
-        minY: connectedYs.length > 0 ? Math.min(...connectedYs) : Number.POSITIVE_INFINITY,
-        averageY: connectedYs.length > 0 ? average(connectedYs) : Number.POSITIVE_INFINITY,
-      }
-    })
-    .sort(compareProviderRows)
-}
-
-function layoutProviderRows(rows: ProviderLayoutRow[]) {
-  let previousY = -storageTopologyGraphLayout.providerMinGap
-
-  return rows.map((row) => {
-    const targetY = Number.isFinite(row.minY) ? row.minY : 0
-    const y = Math.max(targetY, previousY + storageTopologyGraphLayout.providerMinGap)
-    previousY = y
-    return { row, y }
-  })
-}
-
 function providerNode(
   providerID: string,
   provider: ObservabilityProviderObservation | undefined,
@@ -943,12 +850,6 @@ function providerNode(
       observation: provider,
     },
   }
-}
-
-function compareProviderRows(left: ProviderLayoutRow, right: ProviderLayoutRow) {
-  if (left.minY !== right.minY) return left.minY - right.minY
-  if (left.averageY !== right.averageY) return left.averageY - right.averageY
-  return left.providerID.localeCompare(right.providerID)
 }
 
 function providersForDataSets(

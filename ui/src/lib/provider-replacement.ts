@@ -1,13 +1,13 @@
-import type { StatusTone } from '@/components/app/StatusBadge'
+import type { StatusTone } from '@/lib/status'
 import type {
   ProviderReplacement,
   ProviderReplacementStatus,
   ReplacementProviderCandidate,
   StorageDataSetSummary,
 } from '../api/client'
-import { APIError } from '../api/client.ts'
-import { providerDisplayName, providerRegistryLabel } from './provider-display.ts'
-import { formatBytes, formatNumber, timeAgo } from './utils.ts'
+import { APIError } from '../api/client'
+import { providerDisplayName, providerRegistryLabel } from './provider-display'
+import { formatBytes, formatNumber, timeAgo } from './utils'
 
 const replacementStatusLabels: Record<ProviderReplacementStatus, string> = {
   preparing_target: 'Preparing new provider',
@@ -45,13 +45,6 @@ export function replacementInProgress(replacement: ProviderReplacement) {
   return ['preparing_target', 'migrating', 'waiting', 'retiring'].includes(replacement.status)
 }
 
-/** Only these states are resumed by the operator; the rest resume themselves. */
-export function replacementRetryable(replacement: ProviderReplacement) {
-  if (replacement.retryable !== undefined) return replacement.retryable
-  if (replacement.failure_reason === 'target_in_use') return false
-  return replacement.status === 'failed' || replacement.status === 'cleanup_attention'
-}
-
 /** A replacement worth showing above the table: still running, or waiting for a decision. */
 export function activeReplacements(replacements: ProviderReplacement[] | undefined) {
   if (!replacements?.length) return []
@@ -70,10 +63,6 @@ export function activeReplacements(replacements: ProviderReplacement[] | undefin
  */
 export function replacementConfirmationSummary(dataSet: StorageDataSetSummary) {
   return `${formatNumber(dataSet.referenced_version_count)} versions · ${formatBytes(dataSet.physical_bytes)}`
-}
-
-export function replacementGenerationLabel(dataSet: StorageDataSetSummary) {
-  return `Generation ${dataSet.generation}`
 }
 
 /** A generation that has no service yet is the incoming replacement target. */

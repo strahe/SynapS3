@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
 import type {
   ObservabilityDataSetListResponse,
   ObservabilityDataSetObservation,
   ObservabilityProviderObservation,
-} from '../src/api/client.ts'
+} from '../src/api/client'
+import { signalReasons } from '../src/features/storage/view'
 import {
   bucketIssueTone,
   bucketStorageDataSetTopologyLinkModel,
@@ -23,12 +24,10 @@ import {
   findStorageTopologySelection,
   formatOptionalTopologyID,
   formatOptionalTopologyText,
-  freshnessLabel,
   mergeTopologyDataSetSnapshots,
   mergeTopologyStorageConfirmationCounts,
   paginateItems,
   providerRowsForTopologyContext,
-  reconcileStorageTopologySelectionSearch,
   relatedDataSetsForProviderNode,
   resolveStorageTopologySelection,
   snapshotPageIsPartial,
@@ -38,13 +37,14 @@ import {
   topologyDetailTarget,
   topologyGraphSummary,
   topologySummaryLabel,
-} from '../src/lib/storage-topology.ts'
+} from '../src/lib/storage-topology'
 import {
   cleanStorageTopologySearch,
   clearStorageTopologySelectionSearch,
   nonNegativeStorageTopologySearchInteger,
   storageTopologySearchBoolean,
-} from '../src/lib/storage-topology-search.ts'
+} from '../src/lib/storage-topology-search'
+import { savedProfile } from './fixtures'
 
 const allEntityFilterValue = storageTopologyAllFilterValue
 
@@ -70,7 +70,7 @@ const provider202: ObservabilityProviderObservation = {
 
 const namedProvider202: ObservabilityProviderObservation = {
   ...provider202,
-  provider_profile: { name: 'Acme Storage' } as ObservabilityProviderObservation['provider_profile'],
+  provider_profile: savedProfile('202', 'Acme Storage'),
 }
 
 const provider606: ObservabilityProviderObservation = {
@@ -144,24 +144,14 @@ const missingChainDataSet: ObservabilityDataSetObservation = {
   signal: provider101.signal,
 }
 
-test('storage topology formats freshness without inventing new state', () => {
-  assert.equal(freshnessLabel({ stale: false, warnings: ['no_state_recorded'] }), 'No state recorded')
-  assert.equal(freshnessLabel({ stale: true, warnings: [] }), 'Stale')
-
-  const originalNow = Date.now
-  Date.now = () => new Date('2026-05-21T09:00:00Z').getTime()
-  try {
-    assert.equal(
-      freshnessLabel({
-        last_checked_at: '2026-05-21T08:00:00Z',
-        stale: true,
-        warnings: ['stale_state'],
-      }),
-      'Stale · 1h ago'
-    )
-  } finally {
-    Date.now = originalNow
+test('storage health explanations deduplicate reasons and leave diagnostics to the detail view', () => {
+  const signal = {
+    ...provider202.signal,
+    reason_codes: ['provider_http_unreachable', 'provider_missing_pdp', 'provider_http_unreachable'],
+    last_error: 'Provider request timed out',
   }
+  assert.deepEqual(signalReasons(signal), ['Provider health check failed', 'Provider does not offer PDP storage'])
+  assert.deepEqual(signalReasons({ ...signal, reason_codes: [] }), ['Latest health check failed'])
 })
 
 test('storage topology provider context rows keep graph-only providers without inventing facts', () => {
@@ -198,6 +188,15 @@ test('storage topology provider context rows keep graph-only providers without i
     ).map((row) => row.providerID),
     ['101']
   )
+
+  const observed = buildStorageTopologyGraph([provider202], [mediaReplicaDataSet], {
+    status: 'all',
+    provider: allEntityFilterValue,
+    bucket: 'media-prod',
+  })
+  const [row] = providerRowsForTopologyContext(observed, [], 'degraded')
+  assert.equal(row?.status, 'degraded')
+  assert.equal(row?.provider, undefined)
 })
 
 test('storage topology provider relationships come from the current graph context', () => {
@@ -380,18 +379,20 @@ test('storage topology merges scoped data sets only when scoped snapshot is enab
   assert.deepEqual(mergeTopologyDataSetSnapshots([mediaDataSet], [logsDataSet], true), [mediaDataSet, logsDataSet])
 })
 
+const mediaPage: ObservabilityDataSetListResponse = {
+  items: [mediaDataSet],
+  total: 1,
+  limit: 20,
+  offset: 0,
+  summary: { total: 1, available: 1, degraded: 0, unavailable: 0, unknown: 0 },
+  summary_signal: mediaDataSet.signal,
+}
+
 test('storage confirmation counts use the newest response, including zero counts', () => {
   const id = String(mediaDataSet.facts.local_data_set_id)
-  const oldPage: ObservabilityDataSetListResponse = {
-    items: [mediaDataSet],
-    total: 1,
-    limit: 20,
-    offset: 0,
-    storage_confirmations_by_data_set: { [id]: 1 },
-  }
-  const currentPage: ObservabilityDataSetListResponse = { items: [mediaDataSet], total: 1, limit: 20, offset: 0 }
+  const oldPage = { ...mediaPage, storage_confirmations_by_data_set: { [id]: 1 } }
   const oldSnapshot = { data: oldPage, dataUpdatedAt: 1 }
-  const currentSnapshot = { data: currentPage, dataUpdatedAt: 2 }
+  const currentSnapshot = { data: mediaPage, dataUpdatedAt: 2 }
   assert.equal(mergeTopologyStorageConfirmationCounts([currentSnapshot, oldSnapshot])[id], 0)
   assert.equal(mergeTopologyStorageConfirmationCounts([oldSnapshot, currentSnapshot])[id], 0)
   assert.equal(mergeTopologyStorageConfirmationCounts([currentSnapshot, { data: oldPage, dataUpdatedAt: 3 }])[id], 1)
@@ -401,17 +402,18 @@ test('storage confirmation counts retain other listed data sets and omit inactiv
   const mediaID = String(mediaDataSet.facts.local_data_set_id)
   const logsID = String(logsDataSet.facts.local_data_set_id)
   const page: ObservabilityDataSetListResponse = {
+    ...mediaPage,
     items: [mediaDataSet, logsDataSet],
     total: 2,
-    limit: 20,
-    offset: 0,
+    summary: { ...mediaPage.summary, total: 2, degraded: 1 },
+    summary_signal: logsDataSet.signal,
     storage_confirmations_by_data_set: { [mediaID]: 1, [logsID]: 2 },
   }
   assert.deepEqual(
     mergeTopologyStorageConfirmationCounts([
       { data: page, dataUpdatedAt: 1 },
       undefined,
-      { data: { items: [mediaDataSet], total: 1, limit: 20, offset: 0 }, dataUpdatedAt: 2 },
+      { data: mediaPage, dataUpdatedAt: 2 },
     ]),
     { [mediaID]: 0, [logsID]: 2 }
   )
@@ -578,21 +580,6 @@ test('storage topology parses local data set search ids without treating blanks 
   assert.equal(nonNegativeStorageTopologySearchInteger('-1'), undefined)
 })
 
-test('storage topology clears only route-owned selection when search selection disappears', () => {
-  const routeSelection = {
-    source: 'route' as const,
-    selection: { type: 'data-set' as const, localDataSetID: 11 },
-  }
-  const localSelection = {
-    source: 'local' as const,
-    selection: { type: 'node' as const, id: 'provider:101', kind: 'provider' as const },
-  }
-
-  assert.equal(reconcileStorageTopologySelectionSearch(routeSelection, false), null)
-  assert.deepEqual(reconcileStorageTopologySelectionSearch(localSelection, false), localSelection)
-  assert.deepEqual(reconcileStorageTopologySelectionSearch(routeSelection, true), routeSelection)
-})
-
 test('storage topology optional text formatter treats blank values as missing', () => {
   assert.equal(formatOptionalTopologyText(undefined), '—')
   assert.equal(formatOptionalTopologyText(null), '—')
@@ -647,7 +634,13 @@ test('storage topology graph builds unique bucket, replica, and used provider no
     ),
     '1 bucket · 1 data set · 1 provider'
   )
-  assert.deepEqual(graph.providers.map((node) => node.label).sort(), ['Acme Storage', 'Registry 101'])
+  assert.deepEqual(
+    graph.providers.map((node) => [node.label, node.y]),
+    [
+      ['Acme Storage', 0],
+      ['Registry 101', 124],
+    ]
+  )
   assert.deepEqual(
     buildTopologyProviderOptions([mediaDataSet, mediaReplicaDataSet, logsDataSet], [provider101, namedProvider202]),
     [
@@ -670,7 +663,9 @@ test('storage topology graph connects bucket to replicas and replicas to provide
   )
 
   assert.deepEqual(
-    graph.edges.map((edge) => [edge.id, edge.source, edge.target]).sort(([left], [right]) => left.localeCompare(right)),
+    graph.edges
+      .map((edge) => [edge.id, edge.source, edge.target] as const)
+      .sort(([left], [right]) => left.localeCompare(right)),
     [
       ['bucket-data-set:1:11', 'bucket:1', 'data-set:11'],
       ['bucket-data-set:1:12', 'bucket:1', 'data-set:12'],

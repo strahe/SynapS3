@@ -1,4 +1,4 @@
-import { type AuthSession, getAdminAuthEpoch } from '../api/client.ts'
+import { type AuthSession, getAdminAuthEpoch } from '../api/client'
 
 const refreshRetryDelayMs = 30_000
 
@@ -15,7 +15,14 @@ export function createAuthSessionRenewal(options: {
   let inFlight: Promise<void> | null = null
   let controller: AbortController | null = null
 
+  function cancelPending() {
+    if (!controller) return
+    controller.abort()
+    retryAfter = 0
+  }
+
   return {
+    cancelPending,
     activate() {
       active = true
       stopped = false
@@ -23,7 +30,7 @@ export function createAuthSessionRenewal(options: {
     deactivate() {
       active = false
       stopped = true
-      controller?.abort()
+      cancelPending()
     },
     attemptRefresh() {
       const currentTime = now()
@@ -59,7 +66,7 @@ export function createAuthSessionRenewal(options: {
     },
     async stop() {
       stopped = true
-      controller?.abort()
+      cancelPending()
       await inFlight
     },
     resume() {

@@ -1,16 +1,16 @@
-import { type ClassValue, clsx } from 'clsx'
-import { twMerge } from 'tailwind-merge'
+export { cn } from 'cn'
 
-export function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs))
-}
+export type WithoutChild<T> = T extends { child?: unknown } ? Omit<T, 'child'> : T
+export type WithoutChildren<T> = T extends { children?: unknown } ? Omit<T, 'children'> : T
+export type WithoutChildrenOrChild<T> = WithoutChildren<WithoutChild<T>>
+export type WithElementRef<T, U extends HTMLElement = HTMLElement> = T & { ref?: U | null }
 
 export function formatBytes(bytes: number): string {
-  if (bytes < 0) return '—'
+  if (!Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes === 0) return '0 B'
   const k = 1024
   const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1)
+  const i = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1))
   return `${parseFloat((bytes / k ** i).toFixed(1))} ${sizes[i]}`
 }
 
@@ -77,12 +77,4 @@ export function formatTokenAmount(raw: string | null | undefined, decimals: numb
   }
   const formatted = displayFrac.length > 0 ? `${intPart}.${displayFrac}` : intPart
   return suffix ? `${formatted} ${suffix}` : formatted
-}
-
-/**
- * Shorten a hex address for display: 0x1234...abcd
- */
-export function shortenAddress(addr: string): string {
-  if (addr.length <= 12) return addr
-  return `${addr.slice(0, 6)}...${addr.slice(-4)}`
 }

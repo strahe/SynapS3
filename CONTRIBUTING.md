@@ -19,7 +19,7 @@ Go tests start a PostgreSQL 18 container through testcontainers, so Docker must 
 - For a persisted value that may grow, put `//exhaustive:enforce` on the switch in its `Valid()` method and on every switch that decides behavior from it.
 - Cover a migration's constraints in the schema tests in `internal/db/migrations`. Give a migration its own test only when it rewrites existing rows or adds a constraint they must meet: apply the earlier migrations, insert rows, then run it.
 
-Without the `dev` build tag, Go builds, tests, and lint of packages that depend on `internal/admin` (including `internal/backend`) embed `ui/dist` and fail if it is missing. Run `make ui-build` first, or use the `dev` build tag.
+Without the `dev` build tag, Go builds, tests, and lint of packages that depend on `internal/admin` (including `internal/backend`) embed `ui/dist/.embed` and fail if it is missing. Run `make ui-build` first, or use the `dev` build tag.
 
 ### Integration tests
 

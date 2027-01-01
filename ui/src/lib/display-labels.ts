@@ -1,5 +1,5 @@
-import type { WalletOperationStatus, WalletOperationType } from '../api/client.ts'
-import { enumLabel } from './utils.ts'
+import type { WalletOperationStatus, WalletOperationType } from '../api/client'
+import { enumLabel } from './utils'
 
 const bucketStatusLabels: Record<string, string> = {
   ready: 'Ready',

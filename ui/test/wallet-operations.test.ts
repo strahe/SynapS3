@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { FilecoinReadinessData, WalletOperation } from '../src/api/client.ts'
+import type { FilecoinReadinessData, PaymentAccountData, WalletOperation } from '../src/api/client'
 import {
   buildWalletOperationConfirmation,
   createWalletOperationDraft,
@@ -12,9 +12,7 @@ import {
   walletFwssApprovalState,
   walletOperationDetail,
   walletOperationDialogShouldClearDraft,
-  walletOperationMutationError,
-  walletOperationPayload,
-} from '../src/lib/wallet-operations.ts'
+} from '../src/lib/wallet-operations'
 
 test('wallet fund action requires an explicit confirmation summary', () => {
   const confirmation = buildWalletOperationConfirmation({
@@ -28,6 +26,20 @@ test('wallet fund action requires an explicit confirmation summary', () => {
   assert.equal(confirmation.actionLabel, 'Confirm fund')
 })
 
+test.each([
+  { type: 'fund', decimals: 18, input: '2.000000000000000001', units: '2000000000000000001' },
+  { type: 'withdraw', decimals: 18, input: '0.000000000000000001', units: '1' },
+  { type: 'withdraw', decimals: 9, input: '9007199254740993.123456789', units: '9007199254740993123456789' },
+] as const)('wallet $type confirmation shows the exact amount of $input USDFC', ({ type, decimals, input, units }) => {
+  const parsed = decimalToBaseUnits(input, decimals)
+  assert.ok(parsed.ok)
+  const draft = createWalletOperationDraft({ type, decimals, amountBaseUnits: parsed.value.toString() })
+
+  assert.equal(draft.confirmation.amount, `${input} USDFC`)
+  assert.equal(draft.type, type)
+  assert.equal(draft.payload.amount, units)
+})
+
 test('wallet approve action has no transfer amount', () => {
   const draft = createWalletOperationDraft({
     type: 'approve',
@@ -38,7 +50,8 @@ test('wallet approve action has no transfer amount', () => {
 
   assert.equal(draft.confirmation.title, 'Confirm FWSS approval')
   assert.equal(draft.confirmation.amount, 'No USDFC transfer')
-  assert.deepEqual(walletOperationPayload(draft), { client_request_id: draft.clientRequestID })
+  assert.match(draft.payload.client_request_id, /^approve-fwss-/)
+  assert.deepEqual(Object.keys(draft.payload), ['client_request_id'])
 })
 
 test('wallet withdraw confirmation warns only above the withdrawable amount', () => {
@@ -55,35 +68,17 @@ test('wallet withdraw confirmation warns only above the withdrawable amount', ()
   )
 })
 
-test('wallet operation draft reuses the same client request id for retry', () => {
-  const draft = createWalletOperationDraft({
-    type: 'fund',
-    amountBaseUnits: '1000000000000000000',
-    decimals: 18,
-    requestPrefix: 'fund',
-  })
-
-  assert.equal(walletOperationPayload(draft).client_request_id, draft.clientRequestID)
-  assert.equal(walletOperationPayload(draft).client_request_id, walletOperationPayload(draft).client_request_id)
-  assert.equal(walletOperationPayload(draft).amount, '1000000000000000000')
+test('separate wallet operations with identical amounts have distinct request IDs', () => {
+  const input = { type: 'fund', amountBaseUnits: '1000000000000000000', decimals: 18 } as const
+  const first = createWalletOperationDraft(input)
+  const second = createWalletOperationDraft(input)
+  assert.notEqual(first.payload.client_request_id, second.payload.client_request_id)
 })
 
 test('wallet operation confirmation keeps the draft while submit is pending', () => {
   assert.equal(walletOperationDialogShouldClearDraft('dismiss', true), false)
   assert.equal(walletOperationDialogShouldClearDraft('dismiss', false), true)
   assert.equal(walletOperationDialogShouldClearDraft('success', false), true)
-})
-
-test('wallet operation mutation error follows the active operation type', () => {
-  const fundError = new Error('fund failed')
-  const withdrawError = new Error('withdraw failed')
-  const approveError = new Error('approve failed')
-
-  assert.equal(walletOperationMutationError('fund', fundError, withdrawError, approveError), 'fund failed')
-  assert.equal(walletOperationMutationError('withdraw', fundError, withdrawError, approveError), 'withdraw failed')
-  assert.equal(walletOperationMutationError('approve', fundError, withdrawError, approveError), 'approve failed')
-  assert.equal(walletOperationMutationError('withdraw', fundError, null, approveError), null)
-  assert.equal(walletOperationMutationError(null, fundError, withdrawError, approveError), null)
 })
 
 test('wallet FWSS approval action follows readiness state', () => {
@@ -198,50 +193,43 @@ test('wallet decimal input rejects more than 18 fractional digits', () => {
   assert.equal(parsed.ok, false)
 })
 
-test('wallet runway top-up uses target shortfall rather than a direct multiple', () => {
-  const account = {
-    funds: '100',
-    available_funds: '80000',
-    lockup_current: '20',
-    lockup_rate: '1',
-    lockup_last_settled_at: '1',
-    funded_until_epoch: '2',
-    lockup_rate_per_day: '2880',
-    lockup_rate_per_month: '86400',
-    no_active_spend: false,
-  }
+const account: PaymentAccountData = {
+  funds: '100',
+  available_funds: '80000',
+  withdrawable_funds: null,
+  lockup_current: '20',
+  lockup_rate: '1',
+  lockup_last_settled_at: '1',
+  funded_until_epoch: '2',
+  lockup_rate_per_day: '2880',
+  lockup_rate_per_month: '86400',
+  no_active_spend: false,
+}
 
+test('wallet runway top-up uses target shortfall rather than a direct multiple', () => {
   assert.equal(topUpNeeded(account, 86_400).toString(), '6400')
   assert.equal(topUpNeeded(account, 518_400).toString(), '438400')
 })
 
 test('wallet runway top-up is not needed when there is no active spend', () => {
-  const account = {
-    funds: '100',
+  const inactive = {
+    ...account,
     available_funds: '1',
-    lockup_current: '20',
-    lockup_rate: '1',
-    lockup_last_settled_at: '1',
     funded_until_epoch: '115792089237316195423570985008687907853269984665640564039457584007913129639935',
-    lockup_rate_per_day: '2880',
-    lockup_rate_per_month: '86400',
     no_active_spend: true,
   }
 
-  assert.equal(topUpNeeded(account, 86_400).toString(), '0')
+  assert.equal(topUpNeeded(inactive, 86_400).toString(), '0')
 })
 
 test('funded until tone highlights low runway ranges', () => {
   const base = {
-    funds: '100',
+    ...account,
     available_funds: '20',
     lockup_current: '80',
     lockup_rate: '2',
-    lockup_last_settled_at: '1',
-    funded_until_epoch: '2',
     lockup_rate_per_day: '5760',
     lockup_rate_per_month: '172800',
-    no_active_spend: false,
   }
 
   assert.equal(fundedUntilTone({ ...base, runway_seconds: 6 * 86_400 }), 'danger')

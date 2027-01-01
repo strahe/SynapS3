@@ -1,5 +1,5 @@
 import type { StorageDataSetSummary } from '../api/client'
-import { formatNumber, timeAgo } from './utils.ts'
+import { formatNumber, timeAgo } from './utils'
 
 interface ActivePieceFacts {
   active_piece_count?: number
@@ -69,8 +69,4 @@ export function storageHealthReasonLabel(reason: string) {
     default:
       return reason.replace(/_/g, ' ')
   }
-}
-
-export function dataSetStorageHealthRefreshErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : 'Could not check data set health'
 }

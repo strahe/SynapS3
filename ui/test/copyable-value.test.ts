@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { buildCopyableValueModel, middleTruncate } from '../src/lib/copyable-value.ts'
+import { buildCopyableValueModel, middleTruncate } from '../src/lib/copyable-value'
 
 test('middleTruncate keeps short values intact and shortens long values in the middle', () => {
   assert.equal(middleTruncate('short-value'), 'short-value')

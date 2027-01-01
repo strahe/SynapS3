@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient } from '@tanstack/svelte-query'
+import { test } from 'vitest'
 
-import type { WalletOperation, WalletOperationsResponse } from '../src/api/client.ts'
-import { applyWalletOperationEventData } from '../src/lib/wallet-operation-events.ts'
+import type { WalletOperation, WalletOperationsResponse } from '../src/api/client'
+import {
+  applyWalletOperationEventData,
+  maxWalletHistory,
+  refreshConfirmedApprovals,
+} from '../src/lib/wallet-operation-events'
 
 function walletOperation(id: number, createdAt: string, overrides: Partial<WalletOperation> = {}): WalletOperation {
   return {
@@ -95,4 +99,45 @@ test('confirmed approve events invalidate Filecoin readiness', () => {
     })
   )
   assert.equal(qc.getQueryState(readinessKey)?.isInvalidated, true)
+})
+
+function approval(id: number) {
+  return walletOperation(id, '2026-06-22T00:00:00Z', { type: 'approve', amount: '0', status: 'confirmed' })
+}
+
+test('approval events and history share operation IDs only for the lifetime of the readiness query', () => {
+  const client = new QueryClient()
+  const key = ['filecoinReadiness']
+  const event = JSON.stringify({ topic: 'wallet_operation_updated', operation: approval(3) })
+  client.setQueryData(key, { status: 'blocked' })
+  refreshConfirmedApprovals(client, [approval(3), approval(1)])
+  assert.equal(client.getQueryState(key)?.isInvalidated, true)
+
+  client.setQueryData(key, { status: 'ready' })
+  applyWalletOperationEventData(client, event)
+  applyWalletOperationEventData(client, event)
+  refreshConfirmedApprovals(client, [approval(1)])
+  assert.equal(client.getQueryState(key)?.isInvalidated, false)
+
+  refreshConfirmedApprovals(client, [approval(3), approval(2), approval(1)])
+  assert.equal(client.getQueryState(key)?.isInvalidated, true)
+  client.removeQueries({ queryKey: key })
+  client.setQueryData(key, { status: 'blocked' })
+  applyWalletOperationEventData(client, event)
+  assert.equal(client.getQueryState(key)?.isInvalidated, true)
+})
+
+test('a new approval displacing the oldest in a full history does not cause a second refresh', () => {
+  const client = new QueryClient()
+  const key = ['filecoinReadiness']
+  const history = Array.from({ length: maxWalletHistory }, (_, index) => approval(maxWalletHistory - index))
+  client.setQueryData(key, { status: 'ready' })
+  refreshConfirmedApprovals(client, history)
+  client.setQueryData(key, { status: 'ready' })
+  const latest = approval(maxWalletHistory + 1)
+  applyWalletOperationEventData(client, JSON.stringify({ topic: 'wallet_operation_updated', operation: latest }))
+  assert.equal(client.getQueryState(key)?.isInvalidated, true)
+  client.setQueryData(key, { status: 'ready' })
+  refreshConfirmedApprovals(client, [latest, ...history.slice(0, -1)])
+  assert.equal(client.getQueryState(key)?.isInvalidated, false)
 })

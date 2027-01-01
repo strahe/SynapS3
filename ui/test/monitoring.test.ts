@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import type { MonitoringPoint } from '../src/api/client.ts'
+import { test } from 'vitest'
+import type { MonitoringPoint } from '../src/api/client'
 import {
   formatMonitoringBytes,
   formatMonitoringCPU,
   formatMonitoringRate,
+  isolatedMonitoringPoints,
   monitoringChartPoints,
-  monitoringIsStale,
-} from '../src/lib/monitoring.ts'
+  monitoringExpiresAt,
+} from '../src/lib/monitoring'
 
 test('monitoring charts break every series at a sampling gap without changing measured values', () => {
   const first: MonitoringPoint = {
@@ -36,6 +37,25 @@ test('monitoring charts break every series at a sampling gap without changing me
   })
   assert.equal(rows[2]?.timestamp, Date.parse(second.at))
   assert.equal(rows[2]?.rss_bytes, 2048)
+  assert.deepEqual(isolatedMonitoringPoints(rows, 'rss_bytes'), [
+    { timestamp: Date.parse(first.at), value: 1024 },
+    { timestamp: Date.parse(second.at), value: 2048 },
+  ])
+})
+
+test('isolated monitoring markers include zero and omit missing values and connected runs per series', () => {
+  const rows = [null, 0, null, 3, 4].map((cpu, timestamp) => ({
+    timestamp,
+    cpu_cores: cpu,
+    rss_bytes: 1024,
+    client_upload_bytes_per_second: null,
+    client_download_bytes_per_second: null,
+    storage_upload_bytes_per_second: null,
+    storage_download_bytes_per_second: null,
+  }))
+  assert.deepEqual(isolatedMonitoringPoints(rows, 'cpu_cores'), [{ timestamp: 1, value: 0 }])
+  assert.deepEqual(isolatedMonitoringPoints(rows, 'rss_bytes'), [])
+  assert.deepEqual(isolatedMonitoringPoints(rows.slice(0, 1), 'rss_bytes'), [{ timestamp: 0, value: 1024 }])
 })
 
 test('monitoring rate and CPU formatting distinguishes missing values, idle, and small positive activity', () => {
@@ -68,13 +88,13 @@ test('monitoring freshness uses the last sample rather than a successful history
   const sampledAt = '2026-10-14T12:00:00Z'
   const baseline = Date.parse(sampledAt)
   const data = { sampled_at: sampledAt, snapshot_at: sampledAt }
-  assert.equal(monitoringIsStale(data, baseline, baseline + 45_000), false)
-  assert.equal(monitoringIsStale(data, baseline, baseline + 45_001), true)
-  assert.equal(monitoringIsStale({ ...data, sampled_at: null }, baseline, baseline + 60_000), false)
+  assert.equal(baseline + 45_000 > monitoringExpiresAt(data, baseline), false)
+  assert.equal(baseline + 45_001 > monitoringExpiresAt(data, baseline), true)
+  assert.equal(baseline + 60_000 > monitoringExpiresAt({ ...data, sampled_at: null }, baseline), false)
 
   const receivedAt = baseline + 3 * 60 * 60 * 1000
   const delayed = { ...data, snapshot_at: '2026-10-14T12:00:30Z' }
-  assert.equal(monitoringIsStale(delayed, receivedAt, receivedAt + 10_000), false)
-  assert.equal(monitoringIsStale(delayed, receivedAt, receivedAt + 15_001), true)
-  assert.equal(monitoringIsStale(delayed, receivedAt, receivedAt - 10_000), false)
+  assert.equal(receivedAt + 10_000 > monitoringExpiresAt(delayed, receivedAt), false)
+  assert.equal(receivedAt + 15_001 > monitoringExpiresAt(delayed, receivedAt), true)
+  assert.equal(receivedAt - 10_000 > monitoringExpiresAt(delayed, receivedAt), false)
 })

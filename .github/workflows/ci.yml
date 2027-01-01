@@ -120,6 +120,10 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.verify == 'true' && steps.node.outcome == 'success' }}
         run: make ui-build
 
+      - name: Check embedded dashboard when Go tests are skipped
+        if: ${{ !cancelled() && steps.plan.outputs.go_tests != 'true' && steps.go.outcome == 'success' && steps.ui.outcome == 'success' }}
+        run: go test -trimpath -count=1 -run '^TestEmbeddedDashboard$' ./internal/admin
+
       - name: Validate lint configuration
         id: lint_config
         if: ${{ !cancelled() && steps.plan.outputs.verify == 'true' && steps.lint_tool.outcome == 'success' }}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import type { UploadSpeedSummary } from '../src/api/client.ts'
-import { providerSpeedNoticeState } from '../src/lib/upload-speed-setup.ts'
+import { test } from 'vitest'
+import type { UploadSpeedSummary } from '../src/api/client'
+import { providerSpeedNoticeState } from '../src/lib/upload-speed-setup'
 
 function summary(updates: Partial<UploadSpeedSummary> = {}): UploadSpeedSummary {
   return {
@@ -44,8 +44,8 @@ test('provider notice follows trusted tests through shortage and optional testin
     [otherTesting, 'other_testing', true],
   ] as const) {
     const notice = providerSpeedNoticeState({ enabled: true, summary: data })
-    assert.equal(notice.kind, kind)
     if (notice.kind === 'hidden') assert.fail('notice must be visible')
+    assert.equal(notice.kind, kind)
     assert.equal(notice.dismissible, dismissible)
     assert.equal(
       providerSpeedNoticeState({ enabled: true, summary: data, dismissed: true }).kind,
