@@ -1,4 +1,4 @@
-import type { UploadSpeedSummary } from '../api/client.ts'
+import type { UploadSpeedSummary } from '../api/client'
 
 type VisibleNotice = {
   kind: 'trusted_testing' | 'shortage' | 'remaining' | 'other_testing'

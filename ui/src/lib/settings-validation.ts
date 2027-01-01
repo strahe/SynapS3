@@ -1,33 +1,17 @@
-import type { SettingsFieldError, SettingsUpdatePayload } from '@/api/client'
+import type { SettingsEditableConfig, SettingsFieldError, SettingsUpdatePayload } from '@/api/client'
 
 export type SettingsValidationDraft = {
   payloadKey: string
   validation_errors: SettingsFieldError[]
 }
 
-export function settingsValidationPayloadKey(payload: SettingsUpdatePayload) {
-  return JSON.stringify(payload)
-}
-
-type SettingsDraftValidationInput = {
-  writable: boolean | undefined
-  formDirty: boolean
-  payload: SettingsUpdatePayload | null | undefined
-  payloadKey: string | null | undefined
-}
-
-type EnabledSettingsDraftValidationInput = SettingsDraftValidationInput & {
-  writable: true
-  formDirty: true
-  payload: SettingsUpdatePayload
-  payloadKey: string
-}
-
-export function settingsDraftValidationEnabled(
-  input: SettingsDraftValidationInput
-): input is EnabledSettingsDraftValidationInput {
-  const { writable, formDirty, payload, payloadKey } = input
-  return Boolean(writable && formDirty && payload && payloadKey)
+export function settingsValidationKey(
+  writable: boolean | undefined,
+  form: SettingsEditableConfig | undefined,
+  payload: SettingsUpdatePayload | null
+) {
+  if (!writable || !form || !payload || !Object.keys(payload).length) return null
+  return JSON.stringify([form, payload])
 }
 
 export function activeSettingsValidationErrors(

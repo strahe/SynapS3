@@ -5,7 +5,6 @@ import type {
   WalletOperation,
   WalletOperationType,
 } from '@/api/client'
-import { formatTokenAmount } from './utils.ts'
 
 export type WalletRunwayTone = 'danger' | 'warning' | 'neutral'
 
@@ -22,13 +21,6 @@ export interface WalletOperationConfirmation {
   actionLabel: string
   amount: string
   warning?: string
-}
-
-export interface WalletOperationDraft {
-  type: WalletOperationType
-  amount: string
-  clientRequestID: string
-  confirmation: WalletOperationConfirmation
 }
 
 export type WalletOperationDialogCloseReason = 'dismiss' | 'success'
@@ -50,38 +42,16 @@ export function createWalletOperationDraft({
   decimals: number
   requestPrefix?: string
   withdrawableBaseUnits?: string | null
-}): WalletOperationDraft {
-  return {
-    type,
-    amount: amountBaseUnits,
-    clientRequestID: requestID(requestPrefix),
-    confirmation: buildWalletOperationConfirmation({ type, amountBaseUnits, decimals, withdrawableBaseUnits }),
+}) {
+  const clientRequestID = requestID(requestPrefix)
+  const confirmation = buildWalletOperationConfirmation({ type, amountBaseUnits, decimals, withdrawableBaseUnits })
+  if (type === 'approve') {
+    return { type, payload: { client_request_id: clientRequestID }, confirmation } as const
   }
+  return { type, payload: { client_request_id: clientRequestID, amount: amountBaseUnits }, confirmation } as const
 }
 
-export function walletOperationPayload(draft: WalletOperationDraft) {
-  if (draft.type === 'approve') {
-    return {
-      client_request_id: draft.clientRequestID,
-    }
-  }
-  return {
-    client_request_id: draft.clientRequestID,
-    amount: draft.amount,
-  }
-}
-
-export function walletOperationMutationError(
-  activeType: WalletOperationType | null | undefined,
-  fundError: unknown,
-  withdrawError: unknown,
-  approveError: unknown
-) {
-  if (activeType === 'fund') return errorMessage(fundError)
-  if (activeType === 'withdraw') return errorMessage(withdrawError)
-  if (activeType === 'approve') return errorMessage(approveError)
-  return null
-}
+export type WalletOperationDraft = ReturnType<typeof createWalletOperationDraft>
 
 export function walletFwssApprovalState({
   readiness,
@@ -162,7 +132,7 @@ export function buildWalletOperationConfirmation({
     title: `Confirm ${verb}`,
     description: 'This will broadcast an on-chain transaction from the configured wallet.',
     actionLabel: `Confirm ${verb}`,
-    amount: formatTokenAmount(amountBaseUnits, decimals, 'USDFC'),
+    amount: `${baseUnitsToDecimal(amountBaseUnits, decimals)} USDFC`,
     ...(withdrawable != null && amount != null && amount > withdrawable
       ? {
           warning:
@@ -243,8 +213,4 @@ export function requestID(prefix: string) {
 function parseBaseUnitBigInt(raw: string | null | undefined) {
   if (!raw || !/^\d+$/.test(raw)) return null
   return BigInt(raw)
-}
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : null
 }

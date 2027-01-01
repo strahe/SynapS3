@@ -5,7 +5,7 @@ import type {
   FilecoinReadinessStatus,
   SettingsFilecoinConfig,
 } from '@/api/client'
-import type { StatusTone } from '@/components/app/StatusBadge'
+import type { StatusTone } from '@/lib/status'
 
 interface BrowserStorage {
   getItem(key: string): string | null
@@ -54,24 +54,9 @@ const filecoinPayloadKeys = [
   'anchor_provider_tier',
 ] as const satisfies Array<keyof SettingsFilecoinConfig>
 
-const filecoinPayloadFieldPaths: Record<(typeof filecoinPayloadKeys)[number], string> = {
-  network: 'filecoin.network',
-  rpc_url: 'filecoin.rpc_url',
-  with_cdn: 'filecoin.with_cdn',
-  allow_private_networks: 'filecoin.allow_private_networks',
-  default_copies: 'filecoin.default_copies',
-  anchor_provider_tier: 'filecoin.anchor_provider_tier',
-}
-
 const filecoinObservabilityPayloadKeys = ['interval', 'timeout', 'concurrency'] as const satisfies Array<
   keyof SettingsFilecoinConfig['observability']
 >
-
-const filecoinObservabilityPayloadFieldPaths: Record<(typeof filecoinObservabilityPayloadKeys)[number], string> = {
-  interval: 'filecoin.observability.interval',
-  timeout: 'filecoin.observability.timeout',
-  concurrency: 'filecoin.observability.concurrency',
-}
 
 const checkTitles: Record<string, string> = {
   config_private_key: 'Private key',
@@ -171,7 +156,7 @@ export function buildFilecoinPreflightPayload(
   const out: FilecoinReadinessPreflightPayload['filecoin'] = {}
   const source = filecoin as Record<string, unknown>
   for (const key of filecoinPayloadKeys) {
-    if (Object.keys(envManaged).includes(filecoinPayloadFieldPaths[key])) continue
+    if (Object.hasOwn(envManaged, `filecoin.${key}`)) continue
     const value = source[key]
     if (value !== undefined) {
       Object.assign(out, { [key]: value })
@@ -182,7 +167,7 @@ export function buildFilecoinPreflightPayload(
     const observability: NonNullable<FilecoinReadinessPreflightPayload['filecoin']['observability']> = {}
     const observabilityRecord = observabilitySource as Record<string, unknown>
     for (const key of filecoinObservabilityPayloadKeys) {
-      if (Object.keys(envManaged).includes(filecoinObservabilityPayloadFieldPaths[key])) continue
+      if (Object.hasOwn(envManaged, `filecoin.observability.${key}`)) continue
       const value = observabilityRecord[key]
       if (value !== undefined) {
         Object.assign(observability, { [key]: value })

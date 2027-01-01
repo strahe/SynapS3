@@ -1,6 +1,7 @@
-import type { MonitoringData, MonitoringPoint, MonitoringStatus } from '../api/client.ts'
+import type { MonitoringData, MonitoringPoint, MonitoringStatus } from '../api/client'
 
 export type MonitoringChartPoint = Omit<MonitoringPoint, 'at' | 'gap_before'> & { timestamp: number }
+export type MonitoringSeriesKey = Exclude<keyof MonitoringChartPoint, 'timestamp'>
 
 const byteUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
 
@@ -25,6 +26,17 @@ export function monitoringChartPoints(points: MonitoringPoint[]): MonitoringChar
     previousTimestamp = timestamp
   }
   return rows
+}
+
+export function isolatedMonitoringPoints(rows: MonitoringChartPoint[], key: MonitoringSeriesKey) {
+  const points: { timestamp: number; value: number }[] = []
+  for (const [index, row] of rows.entries()) {
+    const value = row[key]
+    if (value != null && rows[index - 1]?.[key] == null && rows[index + 1]?.[key] == null) {
+      points.push({ timestamp: row.timestamp, value })
+    }
+  }
+  return points
 }
 
 export function formatMonitoringBytes(value: string): string {
@@ -62,14 +74,10 @@ export function monitoringStatusLabel(status: MonitoringStatus): string {
   return status === 'unavailable' ? 'Unavailable' : '—'
 }
 
-export function monitoringIsStale(
-  data: Pick<MonitoringData, 'sampled_at' | 'snapshot_at'>,
-  receivedAt: number,
-  now: number
-): boolean {
-  if (data.sampled_at === null) return false
+export function monitoringExpiresAt(data: Pick<MonitoringData, 'sampled_at' | 'snapshot_at'>, receivedAt: number) {
+  if (data.sampled_at === null) return Infinity
   const sampleAge = Math.max(0, Date.parse(data.snapshot_at) - Date.parse(data.sampled_at))
-  return sampleAge + Math.max(0, now - receivedAt) > 45_000
+  return receivedAt + 45_000 - sampleAge
 }
 
 export function formatMonitoringTime(value: string | number, seconds = false): string {

@@ -4,21 +4,19 @@
     "ignoreUnknown": true,
     "includes": [
       "**",
-      "!dist",
-      "!node_modules",
-      "!playwright-report",
-      "!test-results",
-      "!src/components/ui",
-      "!src/hooks/use-mobile.ts",
-      "!src/routeTree.gen.ts",
-      "!tsconfig.tsbuildinfo"
+      "!!dist",
+      "!!node_modules",
+      "!!coverage",
+      "!!playwright-report",
+      "!!test-results",
+      "!!src/lib/components/ui",
+      "!!src/lib/hooks/is-mobile.svelte.ts",
+      "!!pnpm-lock.yaml",
+      "!!public"
     ]
   },
   "formatter": {
-    "enabled": true,
     "indentStyle": "space",
-    "indentWidth": 2,
-    "lineEnding": "lf",
     "lineWidth": 120
   },
   "assist": {
@@ -32,21 +30,53 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "style": {
+        "useImportType": "error"
+      }
     }
   },
   "javascript": {
     "formatter": {
       "quoteStyle": "single",
-      "jsxQuoteStyle": "double",
       "semicolons": "asNeeded",
       "trailingCommas": "es5"
-    },
-    "globals": ["document", "navigator", "window"]
+    }
   },
   "css": {
     "parser": {
       "tailwindDirectives": true
+    },
+    "formatter": {
+      "quoteStyle": "single"
+    }
+  },
+  "html": {
+    "experimentalFullSupportEnabled": true,
+    "formatter": {
+      "enabled": true,
+      "indentScriptAndStyle": true,
+      "selfCloseVoidElements": "always"
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.svelte"],
+      "linter": {
+        "rules": {
+          "style": {
+            "useConst": {
+              "level": "warn",
+              "fix": "none"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "yaml": {
+    "formatter": {
+      "quoteStyle": "single"
     }
   }
 }

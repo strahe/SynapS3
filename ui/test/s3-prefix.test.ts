@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { bucketPrefixCrumbs, duplicateObjectUploadKeys, objectUploadKey } from '../src/lib/s3-prefix.ts'
+import { bucketPrefixCrumbs, duplicateObjectUploadKeys, objectUploadKey } from '../src/lib/s3-prefix'
 
 test('bucketPrefixCrumbs preserves slash-only path segments', () => {
   assert.deepEqual(bucketPrefixCrumbs('a//'), [

@@ -1,38 +1,20 @@
-import path from 'node:path'
+import { fileURLToPath, URL } from 'node:url'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
 import tailwindcss from '@tailwindcss/vite'
-import { TanStackRouterVite } from '@tanstack/router-plugin/vite'
-import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
+
+const admin = process.env.SYNAPS3_ADMIN_URL ?? 'http://localhost:9090'
 
 export default defineConfig({
-  plugins: [TanStackRouterVite({ quoteStyle: 'single' }), react(), tailwindcss()],
+  plugins: [svelte(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(import.meta.dirname, './src'),
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      $lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
     },
   },
   server: {
-    proxy: {
-      '/api': 'http://localhost:9090',
-      '/healthz': 'http://localhost:9090',
-      '/metrics': 'http://localhost:9090',
-    },
+    proxy: { '/api': admin, '/healthz': admin, '/metrics': admin },
   },
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-    chunkSizeWarningLimit: 700,
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            { name: 'tanstack', test: /node_modules[\\/]@tanstack/ },
-            { name: 'react-flow', test: /node_modules[\\/]@xyflow/ },
-            { name: 'charts', test: /node_modules[\\/](?:recharts|victory-vendor)/ },
-            { name: 'vendor', test: /node_modules/ },
-          ],
-        },
-      },
-    },
-  },
+  test: { include: ['test/**/*.test.ts'] },
 })

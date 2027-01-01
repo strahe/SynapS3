@@ -47,10 +47,6 @@ export function resolveThemeDark(preference: ThemePreference, systemPrefersDark:
   return systemPrefersDark
 }
 
-export function readSystemPrefersDark(source: SystemThemeSource | null | undefined = browserWindow()) {
-  return getSystemThemeMediaQuery(source)?.matches ?? false
-}
-
 export function getSystemThemeMediaQuery(source: SystemThemeSource | null | undefined = browserWindow()) {
   if (!source || typeof source.matchMedia !== 'function') return null
 

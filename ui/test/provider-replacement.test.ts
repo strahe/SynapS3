@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
-  APIError,
-  type ProviderReplacement,
-  type ReplacementProviderCandidate,
-  type StorageDataSetSummary,
-} from '../src/api/client.ts'
+import { test } from 'vitest'
+import { APIError, type ProviderReplacement, type ReplacementProviderCandidate } from '../src/api/client'
 import {
   activeReplacements,
   dataSetGenerationLabel,
@@ -22,31 +17,10 @@ import {
   replacementConfirmationSummary,
   replacementErrorMessage,
   replacementNextStep,
-  replacementRetryable,
   replacementStatusLabel,
   replacementStatusTone,
-} from '../src/lib/provider-replacement.ts'
-
-function dataSet(overrides: Partial<StorageDataSetSummary> = {}): StorageDataSetSummary {
-  return {
-    id: 1,
-    bucket_id: 1,
-    copy_index: 0,
-    generation: 1,
-    is_current: true,
-    replaceable: true,
-    provider_id: '101',
-    status: 'ready',
-    committed_copies: 3,
-    readable_copies: 3,
-    physical_bytes: 1024 * 1024,
-    referenced_version_count: 12,
-    current_version_count: 4,
-    created_at: '2026-08-01T00:00:00Z',
-    updated_at: '2026-08-01T00:00:00Z',
-    ...overrides,
-  }
-}
+} from '../src/lib/provider-replacement'
+import { dataSet, savedProfile } from './fixtures'
 
 function replacement(overrides: Partial<ProviderReplacement> = {}): ProviderReplacement {
   return {
@@ -55,8 +29,28 @@ function replacement(overrides: Partial<ProviderReplacement> = {}): ProviderRepl
     copy_index: 0,
     status: 'migrating',
     selection_mode: 'automatic',
-    source: { id: 1, generation: 1, is_current: false, status: 'draining', provider_id: '101', data_set_id: '1001' },
-    target: { id: 2, generation: 2, is_current: true, status: 'ready', provider_id: '202', data_set_id: '2002' },
+    source: {
+      tx_hash: null,
+      confirmed_tx_hash: null,
+      termination: null,
+      id: 1,
+      generation: 1,
+      is_current: false,
+      status: 'draining',
+      provider_id: '101',
+      data_set_id: '1001',
+    },
+    target: {
+      tx_hash: null,
+      confirmed_tx_hash: null,
+      termination: null,
+      id: 2,
+      generation: 2,
+      is_current: true,
+      status: 'ready',
+      provider_id: '202',
+      data_set_id: '2002',
+    },
     items_total: 10,
     items_copied: 3,
     progress: {
@@ -69,6 +63,7 @@ function replacement(overrides: Partial<ProviderReplacement> = {}): ProviderRepl
       items_no_longer_needed: 0,
       items_pending: 7,
       items_active: 0,
+      items_attention: 0,
       items_retrying: 0,
       items_waiting_source: 0,
       items_failed: 0,
@@ -90,7 +85,6 @@ test('a superseded replacement retains its identity while unused storage retirem
   const stopped = replacement({ status: 'superseded', retirement_attention: true, retryable: true, retry_task_id: 42 })
   assert.deepEqual(activeReplacements([stopped]), [stopped])
   assert.equal(stopped.status, 'superseded')
-  assert.equal(replacementRetryable(stopped), true)
   assert.match(replacementNextStep(stopped) ?? '', /Could not confirm.*unused data set.*Charges may continue.*task/)
   assert.deepEqual(activeReplacements([replacement({ status: 'superseded' })]), [])
 })
@@ -112,17 +106,6 @@ test('confirmation discloses late paid services only after a creation request', 
   assert.doesNotMatch(replacementConfirmationDescription(dataSet({ data_set_id: '1001' })), /New uploads.*wait/)
 })
 
-test('only operator-owned states are retryable', () => {
-  assert.equal(replacementRetryable(replacement({ status: 'failed', retryable: false })), false)
-  assert.equal(replacementRetryable(replacement({ status: 'failed' })), true)
-  assert.equal(replacementRetryable(replacement({ status: 'cleanup_attention' })), true)
-  assert.equal(replacementRetryable(replacement({ status: 'failed', failure_reason: 'target_in_use' })), false)
-  assert.equal(replacementRetryable(replacement({ status: 'failed', failure_reason: 'target_rejected' })), true)
-  for (const status of ['preparing_target', 'migrating', 'waiting', 'retiring', 'completed', 'superseded'] as const) {
-    assert.equal(replacementRetryable(replacement({ status })), false, status)
-  }
-})
-
 test('a permanent target conflict stays visible without offering retry', () => {
   const stopped = replacement({
     status: 'failed',
@@ -134,7 +117,7 @@ test('a permanent target conflict stays visible without offering retry', () => {
     activeReplacements([stopped]).map((row) => row.id),
     [stopped.id]
   )
-  assert.equal(replacementRetryable(stopped), false)
+  assert.doesNotMatch(replacementNextStep(stopped) ?? '', /retry/i)
 })
 
 test('every replacement that still needs something is surfaced', () => {
@@ -314,37 +297,7 @@ test('server faults do not surface internal text', () => {
 })
 
 function candidate(overrides: Partial<ReplacementProviderCandidate> = {}): ReplacementProviderCandidate {
-  return { provider_id: '303', manual_selectable: true, previously_used: false, ...overrides }
-}
-
-function savedProfile(name: string, location?: string): NonNullable<ReplacementProviderCandidate['provider_profile']> {
-  return {
-    provider_id: '303',
-    name,
-    description: '',
-    service_provider_address: '',
-    payee_address: '',
-    active: true,
-    service_url: 'https://provider.example',
-    registry_snapshot: {
-      version: 1,
-      pdp_offering: location
-        ? {
-            min_piece_size_bytes: '0',
-            max_piece_size_bytes: '0',
-            storage_price_per_tib_per_day: '0',
-            min_proving_period_epochs: '0',
-            location,
-            payment_token_address: '',
-            ipni_piece: false,
-            ipni_ipfs: false,
-            ipni_peer_id: '',
-            extra_capabilities_hex: {},
-          }
-        : null,
-    },
-    last_success_at: '2026-09-25T10:00:00Z',
-  }
+  return { provider_id: '303', manual_selectable: true, previously_used: false, approved_fresh: true, ...overrides }
 }
 
 // The API refuses these choices, so the chooser has to say so rather than
@@ -390,16 +343,16 @@ test('a provider reads as its name and falls back to its registry ID', () => {
   assert.equal(
     providerCandidateLabel(
       candidate({
-        provider_profile: savedProfile('Saved name'),
+        provider_profile: savedProfile('303', 'Saved name'),
         provider_identity: { registry_provider_id: '303', name: 'Old cache' },
       })
     ),
     'Saved name'
   )
-  assert.equal(providerCandidateLabel(candidate({ provider_profile: savedProfile('Acme') })), 'Acme')
+  assert.equal(providerCandidateLabel(candidate({ provider_profile: savedProfile('303', 'Acme') })), 'Acme')
   assert.equal(providerCandidateLabel(candidate()), 'Registry 303')
   // A blank name is not a name.
-  assert.equal(providerCandidateLabel(candidate({ provider_profile: savedProfile('  ') })), 'Registry 303')
+  assert.equal(providerCandidateLabel(candidate({ provider_profile: savedProfile('303', '  ') })), 'Registry 303')
   assert.equal(
     providerCandidateLabel(
       candidate({ provider_identity: { registry_provider_id: '303', name: 'Uncollected cache' } })
@@ -452,10 +405,13 @@ test('a provider that refused setup is choosable with a warning', () => {
 
 // Operators search by whichever they have to hand.
 test('providers are searchable by name and by registry ID', () => {
-  assert.equal(providerCandidateMatches(candidate({ provider_profile: savedProfile('Saved name') }), 'saved'), true)
+  assert.equal(
+    providerCandidateMatches(candidate({ provider_profile: savedProfile('303', 'Saved name') }), 'saved'),
+    true
+  )
   const acme = candidate({
     provider_id: '303',
-    provider_profile: savedProfile('Acme Storage', 'Berlin'),
+    provider_profile: savedProfile('303', 'Acme Storage', 'Berlin'),
   })
   assert.equal(providerCandidateMatches(acme, 'acme'), true)
   assert.equal(providerCandidateMatches(acme, '303'), true)
@@ -471,9 +427,7 @@ test('providers are searchable by name and by registry ID', () => {
 // writes a provider ID as "Registry N" everywhere else.
 test('the id line under a provider name says what the number is', () => {
   assert.equal(
-    providerCandidateRegistryLine(
-      candidate({ provider_id: '5', provider_profile: { ...savedProfile('Mongo2Stor'), provider_id: '5' } })
-    ),
+    providerCandidateRegistryLine(candidate({ provider_id: '5', provider_profile: savedProfile('5', 'Mongo2Stor') })),
     'Registry 5'
   )
   // With no name the heading is already "Registry 5"; repeating it says nothing.

@@ -4,10 +4,6 @@ type BucketCopyPolicy = Pick<BucketItem, 'default_copies' | 'minimum_durable_cop
 
 export const copyPolicyOptions = Array.from({ length: 8 }, (_, index) => index + 1)
 
-export function bucketCopyPolicyValue(bucket: Pick<BucketItem, 'default_copies'>) {
-  return bucket.default_copies.toString()
-}
-
 export function bucketCopyPolicyLabel(bucket: Pick<BucketItem, 'default_copies'>) {
   return replicaCountLabel(bucket.default_copies)
 }
@@ -40,8 +36,8 @@ export function minimumDurableCopiesFixedCountNote() {
   return 'Keeps this count if Replicas later increases.'
 }
 
-export function minimumDurableCopiesValue(bucket: BucketCopyPolicy) {
-  return Math.min(bucket.minimum_durable_copies, bucket.default_copies).toString()
+export function minimumDurableCopiesChoice(copies: number, target: number): 'all' | number {
+  return copies >= target ? 'all' : copies
 }
 
 export function minimumDurableCopiesLabel(bucket: BucketCopyPolicy) {

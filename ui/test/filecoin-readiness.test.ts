@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { FilecoinReadinessCheck, FilecoinReadinessData } from '../src/api/client.ts'
+import type { FilecoinReadinessCheck, FilecoinReadinessData } from '../src/api/client'
 import {
   buildFilecoinPreflightPayload,
   filecoinReadinessCheckTitle,
@@ -12,7 +12,7 @@ import {
   importantFilecoinReadinessChecks,
   readDismissedFilecoinReadinessChecks,
   writeDismissedFilecoinReadinessCheck,
-} from '../src/lib/filecoin-readiness.ts'
+} from '../src/lib/filecoin-readiness'
 
 test('filecoin readiness status labels and tones are stable', () => {
   for (const [status, label, tone] of [

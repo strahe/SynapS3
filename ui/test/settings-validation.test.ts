@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { SettingsFieldError } from '../src/api/client.ts'
-import {
-  activeSettingsValidationErrors,
-  settingsDraftValidationEnabled,
-  settingsValidationPayloadKey,
-} from '../src/lib/settings-validation.ts'
+import type { SettingsFieldError } from '../src/api/client'
+import { activeSettingsValidationErrors, settingsValidationKey } from '../src/lib/settings-validation'
+import { baseConfig } from './fixtures'
 
 test('settings validation draft errors replace matching base errors', () => {
   const baseErrors: SettingsFieldError[] = [{ field: 'server.port', message: 'port must be between 1 and 65535' }]
-  const payloadKey = settingsValidationPayloadKey({ server: { port: ':8080' } })
+  const payloadKey = settingsValidationKey(true, baseConfig(), { server: { port: ':8080' } })
 
+  assert.ok(payloadKey)
   const errors = activeSettingsValidationErrors(baseErrors, { payloadKey, validation_errors: [] }, payloadKey)
 
   assert.deepEqual(errors, [])
@@ -19,9 +17,10 @@ test('settings validation draft errors replace matching base errors', () => {
 
 test('settings validation ignores stale draft errors', () => {
   const baseErrors: SettingsFieldError[] = [{ field: 'server.port', message: 'port must be between 1 and 65535' }]
-  const stalePayloadKey = settingsValidationPayloadKey({ server: { port: ':8080' } })
-  const currentPayloadKey = settingsValidationPayloadKey({ server: { port: ':80801' } })
+  const stalePayloadKey = settingsValidationKey(true, baseConfig(), { server: { port: ':8080' } })
+  const currentPayloadKey = settingsValidationKey(true, baseConfig(), { server: { port: ':80801' } })
 
+  assert.ok(stalePayloadKey)
   const errors = activeSettingsValidationErrors(
     baseErrors,
     {
@@ -34,13 +33,15 @@ test('settings validation ignores stale draft errors', () => {
   assert.deepEqual(errors, baseErrors)
 })
 
-test('settings draft validation is skipped until the form is dirty', () => {
-  const payload = { server: { port: ':8080' } }
-  const payloadKey = settingsValidationPayloadKey(payload)
+test('settings validation needs a writable edit and follows server values that affect the draft', () => {
+  const form = baseConfig()
+  const payload = { server: { max_requests: 1024 } }
+  assert.equal(settingsValidationKey(true, form, {}), null)
+  assert.equal(settingsValidationKey(true, form, null), null)
+  assert.equal(settingsValidationKey(false, form, payload), null)
 
-  assert.equal(settingsDraftValidationEnabled({ writable: true, formDirty: false, payload, payloadKey }), false)
-  assert.equal(settingsDraftValidationEnabled({ writable: true, formDirty: true, payload, payloadKey }), true)
-  assert.equal(settingsDraftValidationEnabled({ writable: false, formDirty: true, payload, payloadKey }), false)
-  assert.equal(settingsDraftValidationEnabled({ writable: true, formDirty: true, payload: null, payloadKey }), false)
-  assert.equal(settingsDraftValidationEnabled({ writable: true, formDirty: true, payload, payloadKey: null }), false)
+  const original = settingsValidationKey(true, form, payload)
+  assert.ok(original)
+  form.server.max_connections = 512
+  assert.notEqual(settingsValidationKey(true, form, payload), original)
 })

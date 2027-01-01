@@ -21,7 +21,7 @@ SOURCE_PATHS = (
 UI_PATHS = (
     "ui/src/", "ui/public/", "ui/index.html", "ui/package.json",
     "ui/pnpm-lock.yaml", "ui/pnpm-workspace.yaml",
-    ":(glob)ui/vite.config.*", ":(glob)ui/tsconfig*.json",
+    ":(glob)ui/vite.config.*", ":(glob)ui/svelte.config.*", ":(glob)ui/tsconfig*.json",
     ":(glob)ui/tsconfig*.jsonc",
 )
 GO_ENV_NAMES = (

@@ -1,21 +1,15 @@
-import type { Page } from '@playwright/test'
-import type { BucketDetail, ProviderReplacement } from '../src/api/client'
-import { expect, test } from './fixtures'
+import type { Page, Route } from '@playwright/test'
+import type {
+  api,
+  BucketDetail,
+  ProviderReplacement,
+  ReplacementProviderCandidate,
+  WarmStoragePriceList,
+} from '../src/api/client'
+import { createOwnedBucket, expect, test } from './fixtures'
 
 async function createBucket(page: Page, adminURL: string, name: string) {
-  await page.goto(adminURL)
-  await page.getByLabel('Username').fill('admin')
-  await page.getByLabel('Password').fill('system-test-admin-password')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
-  await page.getByRole('link', { name: 'Buckets', exact: true }).click()
-  await page.getByRole('button', { name: 'Create bucket' }).first().click()
-  const create = page.getByRole('dialog', { name: 'Create bucket' })
-  await create.getByLabel('Bucket name').fill(name)
-  await create.getByLabel('Owner').click()
-  await page.getByRole('option', { name: 'SYSTEMTESTOWNER (User+)' }).click()
-  await create.getByRole('button', { name: 'Create', exact: true }).click()
-  await expect(page.getByRole('heading', { name })).toBeVisible()
+  await createOwnedBucket(page, adminURL, name)
   const endpoint = new URL(`/api/v1/buckets/${name}`, page.url()).toString()
   let bucket: BucketDetail | undefined
   await expect
@@ -29,6 +23,18 @@ async function createBucket(page: Page, adminURL: string, name: string) {
   const source = baseline.data_sets.find((row) => row.is_current && row.copy_index === 0)
   if (!source) throw new Error('Replica is missing')
   return { baseline, source, endpoint }
+}
+
+const priceListURL = '**/api/v1/filecoin/warm-storage/price-list'
+
+async function openReplacement(page: Page) {
+  await page.getByRole('tab', { name: 'Storage', exact: true }).click()
+  await page.getByRole('button', { name: 'Actions for Replica 1' }).click()
+  await page.getByRole('menuitem', { name: 'Replace provider' }).click()
+  const review = page.getByRole('alertdialog', { name: 'Replace provider' })
+  const confirmation = review.getByRole('textbox', { name: /Type to confirm/ })
+  const replace = review.getByRole('button', { name: 'Replace provider' })
+  return { review, confirmation, replace }
 }
 
 test('Storage shows a fee warning only when the retirement retry carries one', async ({ page, systemServer }) => {
@@ -161,4 +167,165 @@ test('provider replacement renders mocked setup eligibility and confirmations', 
     }
     await page.unroute(endpoint)
   }
+})
+
+test('manual replacement retries the chosen provider with the reviewed price and the same request ID', async ({
+  page,
+  systemServer,
+}) => {
+  const { source, endpoint } = await createBucket(page, systemServer.adminURL, 'manual-replacement')
+  const replacementURL = `${endpoint}/data-sets/${source.id}/replacement`
+  const prices = page.waitForResponse(priceListURL)
+  const { review, confirmation, replace } = await openReplacement(page)
+  const { fingerprint }: WarmStoragePriceList = await (await prices).json()
+  const providers = page.waitForResponse(`${replacementURL}/providers`)
+  await review.getByRole('combobox', { name: 'New provider' }).click()
+  await page.getByRole('option', { name: 'Choose a provider' }).click()
+  const choices: { providers: ReplacementProviderCandidate[] } = await (await providers).json()
+  const target = choices.providers.find((candidate) => candidate.manual_selectable)
+  if (!target) throw new Error('Missing an eligible provider')
+  await review.getByRole('combobox', { name: 'Provider to review' }).click()
+  await page.getByRole('button', { name: new RegExp(`^System provider ${target.provider_id}\\b`) }).click()
+  await review.getByRole('button', { name: 'Select this provider' }).click()
+  await confirmation.fill('replace')
+  await page.route(replacementURL, (route) => route.fulfill({ status: 503, json: { error: 'unavailable' } }), {
+    times: 1,
+  })
+  const failed = page.waitForResponse(replacementURL)
+  await replace.click()
+  const first: Parameters<typeof api.startProviderReplacement>[2] = (await failed).request().postDataJSON()
+  expect(first).toEqual({
+    mode: 'manual',
+    provider_id: target.provider_id,
+    price_list_fingerprint: fingerprint,
+    client_request_id: expect.stringMatching(/^\S{1,128}$/),
+  })
+  await expect(review.getByText(/Filecoin storage is unavailable/)).toBeVisible()
+  const retried = page.waitForResponse(replacementURL)
+  await replace.click()
+  const response = await retried
+  expect(response.request().method()).toBe('POST')
+  expect(response.request().postDataJSON()).toEqual(first)
+  expect(response.status()).toBe(201)
+  expect(await response.json()).toMatchObject({
+    selection_mode: 'manual',
+    source: { id: source.id },
+    target: { provider_id: target.provider_id },
+  })
+  await expect(review).toBeHidden()
+})
+
+for (const action of ['dismiss', 'navigate back and forward']) {
+  test(`a pending provider replacement cannot be submitted again after trying to ${action}`, async ({
+    page,
+    systemServer,
+  }) => {
+    const { source, endpoint } = await createBucket(page, systemServer.adminURL, 'pending-replacement')
+    const replacementURL = `${endpoint}/data-sets/${source.id}/replacement`
+    const pending = Promise.withResolvers<Route>()
+    await page.route(replacementURL, (route) => pending.resolve(route), { times: 1 })
+    let attempts = 0
+    page.on('request', (request) => {
+      if (request.url() === replacementURL) attempts++
+    })
+    const { review, confirmation, replace } = await openReplacement(page)
+    await confirmation.fill('replace')
+    await expect(replace).toBeEnabled()
+    await replace.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    const route = await pending.promise
+    if (action === 'dismiss') {
+      const cancel = review.getByRole('button', { name: 'Cancel' })
+      await expect(cancel).toBeDisabled()
+      await cancel.click({ force: true })
+      await page.keyboard.press('Escape')
+      await page.mouse.click(2, 2)
+      await expect(review).toBeVisible()
+      await expect(replace).toBeDisabled()
+      await replace.click({ force: true })
+    } else {
+      await page.goBack()
+      await expect(review).toBeHidden()
+      await page.goForward()
+      await page.getByRole('button', { name: 'Actions for Replica 1' }).click()
+      const reopen = page.getByRole('menuitem', { name: 'Replace provider' })
+      await expect(reopen).toBeDisabled()
+      await reopen.click({ force: true })
+      await expect(review).toBeHidden()
+      await page.keyboard.press('Escape')
+    }
+    const result = page.waitForResponse(replacementURL)
+    await route.continue()
+    const response = await result
+    expect(response.status()).toBe(201)
+    const replacement: ProviderReplacement = await response.json()
+    expect(replacement.selection_mode).toBe('automatic')
+    expect(response.request().postDataJSON()).not.toHaveProperty('provider_id')
+    await expect(review).toBeHidden()
+    await expect(
+      page.getByText(`System provider ${replacement.target.provider_id}`, { exact: true }).first()
+    ).toBeVisible()
+    expect(attempts).toBe(1)
+  })
+}
+
+test('a changed price list requires a new review and a fresh replacement ID', async ({ page, systemServer }) => {
+  const { source, endpoint } = await createBucket(page, systemServer.adminURL, 'price-review-e2e')
+  const replacementURL = `${endpoint}/data-sets/${source.id}/replacement`
+  const original = 'a'.repeat(64)
+  await page.route(
+    priceListURL,
+    async (route) => {
+      const response = await route.fetch()
+      const prices: WarmStoragePriceList = await response.json()
+      prices.fingerprint = original
+      prices.rates.storage_per_tib_per_month = '1000000000000000000'
+      await route.fulfill({ response, json: prices })
+    },
+    { times: 1 }
+  )
+  let attempts = 0
+  page.on('request', (request) => {
+    if (request.url() === replacementURL) attempts++
+  })
+  const { review, confirmation, replace } = await openReplacement(page)
+  const submit = async (fingerprint: string, status: number) => {
+    await confirmation.fill('replace')
+    const result = page.waitForResponse(replacementURL)
+    await replace.click()
+    const response = await result
+    expect(response.request().method()).toBe('POST')
+    const request: Parameters<typeof api.startProviderReplacement>[2] = response.request().postDataJSON()
+    expect(request).toEqual({
+      mode: 'automatic',
+      client_request_id: expect.stringMatching(/^\S{1,128}$/),
+      price_list_fingerprint: fingerprint,
+    })
+    expect(response.status()).toBe(status)
+    if (status === 409) expect(await response.json()).toMatchObject({ code: 'price_list_changed' })
+    return request.client_request_id
+  }
+  await expect(review.getByText(/Storage rate: 1 USDFC/)).toBeVisible()
+  const pending = Promise.withResolvers<Route>()
+  await page.route(priceListURL, (route) => pending.resolve(route), { times: 1 })
+  const firstID = await submit(original, 409)
+  const priceRequest = await pending.promise
+  await expect(confirmation).toHaveValue('')
+  await confirmation.fill('replace')
+  await expect(replace).toBeDisabled()
+  const refresh = page.waitForResponse(priceListURL)
+  await priceRequest.continue()
+  const updated: WarmStoragePriceList = await (await refresh).json()
+  expect(updated.fingerprint).toMatch(/^[0-9a-f]{64}$/)
+  expect(updated.fingerprint).not.toBe(original)
+  await expect(review.getByText(/Storage rate: < 0\.00000001 USDFC/)).toBeVisible()
+  await expect(confirmation).toHaveValue('')
+  await expect(replace).toBeDisabled()
+  expect(attempts).toBe(1)
+  const secondID = await submit(updated.fingerprint, 201)
+  expect(secondID).not.toBe(firstID)
+  await expect(review).toBeHidden()
+  expect(attempts).toBe(2)
 })

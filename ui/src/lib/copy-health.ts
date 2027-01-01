@@ -1,6 +1,6 @@
 import type { CopyHealthInfo, CopyHealthStatus, CopyHealthSummary } from '@/api/client'
-import type { StatusTone } from '@/components/app/StatusBadge'
-import { formatNumber, timeAgo } from './utils.ts'
+import { observabilityStatusTone } from './observability'
+import { formatNumber, timeAgo } from './utils'
 
 export function copyHealthSummaryLabel(health: CopyHealthSummary) {
   if (health.status === 'unknown') return 'Not verified'
@@ -56,19 +56,9 @@ export function copyHealthInfoTitle(health: CopyHealthInfo) {
   return parts.join(' · ') || copyHealthStatusLabel(health.status)
 }
 
-export function copyHealthStatusTone(health: Pick<CopyHealthInfo, 'status' | 'stale'>): StatusTone {
+export function copyHealthStatusTone(health: Pick<CopyHealthInfo, 'status' | 'stale'>) {
   if (health.status === 'available' && health.stale) return 'warning'
-
-  switch (health.status) {
-    case 'available':
-      return 'success'
-    case 'degraded':
-      return 'warning'
-    case 'unavailable':
-      return 'danger'
-    case 'unknown':
-      return 'neutral'
-  }
+  return observabilityStatusTone(health.status)
 }
 
 function copyHealthReasonLabels(reasons: string[]) {

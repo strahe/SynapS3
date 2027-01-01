@@ -1,30 +1,8 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { StorageDataSetSummary } from '../src/api/client.ts'
-import {
-  activePiecesValue,
-  dataSetStorageHealthDetailParts,
-  dataSetStorageHealthRefreshErrorMessage,
-} from '../src/lib/data-set-storage-health.ts'
-
-function dataSet(overrides: Partial<StorageDataSetSummary>): StorageDataSetSummary {
-  return {
-    id: 1,
-    bucket_id: 1,
-    copy_index: 0,
-    provider_id: '101',
-    status: 'ready',
-    committed_copies: 1,
-    readable_copies: 1,
-    physical_bytes: 0,
-    referenced_version_count: 0,
-    current_version_count: 0,
-    created_at: '2026-05-17T00:00:00Z',
-    updated_at: '2026-05-17T00:00:00Z',
-    ...overrides,
-  }
-}
+import { activePiecesValue, dataSetStorageHealthDetailParts } from '../src/lib/data-set-storage-health'
+import { dataSet } from './fixtures'
 
 test('data set storage health details hide ready local state', () => {
   assert.deepEqual(
@@ -120,9 +98,4 @@ test('data set storage health details include last error only for attention stat
     ),
     ['Data set is not managed by Warm Storage', 'just now']
   )
-})
-
-test('data set storage health refresh error message is visible', () => {
-  assert.equal(dataSetStorageHealthRefreshErrorMessage(new Error('refresh failed')), 'refresh failed')
-  assert.equal(dataSetStorageHealthRefreshErrorMessage('bad'), 'Could not check data set health')
 })

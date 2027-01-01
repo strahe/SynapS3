@@ -1,4 +1,4 @@
-import { internalRootOwnerAccessKey, type S3User } from '../api/client.ts'
+import { internalRootOwnerAccessKey, type S3User } from '../api/client'
 
 type NamedS3User = Pick<S3User, 'access_key' | 'name'>
 

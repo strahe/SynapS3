@@ -1,26 +1,13 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { BucketStorageHealthSummary } from '../src/api/client.ts'
 import {
   bucketStorageHealthAffectedVersionsLabel,
   bucketStorageHealthLabel,
   bucketStorageHealthObservationLabel,
   bucketStorageHealthStatusTone,
-} from '../src/lib/bucket-storage-health.ts'
-
-function health(overrides: Partial<BucketStorageHealthSummary>): BucketStorageHealthSummary {
-  return {
-    status: 'available',
-    reason_codes: [],
-    stale: false,
-    abnormal_data_sets: 0,
-    affected_versions_capped: 0,
-    affected_versions_cap: 200,
-    affected_versions_exceeds_cap: false,
-    ...overrides,
-  }
-}
+} from '../src/lib/bucket-storage-health'
+import { bucketHealth as health } from './fixtures'
 
 test('bucket storage health affected versions shows unknown on query failure', () => {
   assert.equal(

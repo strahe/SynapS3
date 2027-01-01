@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { bucketEncryptionChoice } from '../src/lib/bucket-encryption.ts'
+import { test } from 'vitest'
+import { bucketEncryptionChoice } from '../src/lib/bucket-encryption'
 
 test('the create dialog has no encryption choice until the running default is known', () => {
   assert.equal(bucketEncryptionChoice(null, undefined), undefined)

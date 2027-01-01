@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { internalRootOwnerAccessKey } from '../src/api/client.ts'
-import { ownerLabel, s3UserLabel } from '../src/lib/s3-owner.ts'
+import { internalRootOwnerAccessKey } from '../src/api/client'
+import { ownerLabel, s3UserLabel } from '../src/lib/s3-owner'
 
 test('S3 user labels prefer the name and keep a short access key', () => {
   const user = { access_key: 'access-key-abcdef', name: '备份客户端' }

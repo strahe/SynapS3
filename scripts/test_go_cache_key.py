@@ -23,11 +23,12 @@ class GoCacheKeyTest(unittest.TestCase):
             "internal/server/testdata/example.bin": "binary fixture\x00\n",
             "tests/systemtest/fixture.json": '{"value":1}\n',
             "ui/embed.go": "package ui\n",
-            "ui/src/app.tsx": "export const app = 1;\n",
+            "ui/src/App.svelte": "<main>Dashboard</main>\n",
             "ui/public/icon.svg": "<svg/>\n",
             "ui/package.json": '{"private":true}\n',
             "ui/pnpm-lock.yaml": "lockfileVersion: 9\n",
             "ui/pnpm-workspace.yaml": "packages: []\n",
+            "ui/svelte.config.js": "export default {};\n",
             "ui/vite.config.ts": "export default {};\n",
             "ui/tsconfig.node.json": "{}\n",
             "Makefile": "test:\n\tgo test -trimpath ./...\n",
@@ -96,8 +97,8 @@ class GoCacheKeyTest(unittest.TestCase):
 
     def test_ui_inputs_only_change_production_ui_keys(self):
         for relative in (
-            "ui/src/app.tsx", "ui/public/icon.svg", "ui/package.json", "ui/pnpm-lock.yaml",
-            "ui/pnpm-workspace.yaml", "ui/vite.config.ts", "ui/tsconfig.node.json",
+            "ui/src/App.svelte", "ui/public/icon.svg", "ui/package.json", "ui/pnpm-lock.yaml",
+            "ui/pnpm-workspace.yaml", "ui/vite.config.ts", "ui/svelte.config.js", "ui/tsconfig.node.json",
         ):
             with self.subTest(path=relative):
                 normal, production = self.keys(), self.keys(production_ui=True)

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import type { ObservabilityProviderObservation } from '../src/api/client.ts'
+import type { ObservabilityProviderObservation } from '../src/api/client'
 import {
   canTestProviderUploadSpeed,
   providerUploadSampleSize,
   providerUploadSpeedLabel,
   providerUploadSpeedShortLabel,
   providerUploadSpeedUnavailableReason,
-} from '../src/lib/provider-upload-speed.ts'
+} from '../src/lib/provider-upload-speed'
 
 const available: ObservabilityProviderObservation = {
   upload_speed_testable: true,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { objectFeeRange } from '../src/lib/storage-cost.ts'
+import { objectFeeRange } from '../src/lib/storage-cost'
 
 const fees = { add_pieces_per_piece: '3000', add_pieces_base: '6400' }
 

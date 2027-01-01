@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 
-import { normalizeBucketRouteSearch } from '../src/lib/bucket-route-search.ts'
+import { normalizeBucketRouteSearch } from '../src/lib/bucket-route-search'
 
 test('storage risk prefix keeps raw S3 prefix semantics', () => {
   const search = normalizeBucketRouteSearch({

@@ -1,4 +1,4 @@
-import { APIError, type ProviderUploadSpeedEligibility, type ProviderUploadSpeedTest } from '../api/client.ts'
+import { APIError, type ProviderUploadSpeedEligibility, type ProviderUploadSpeedTest } from '../api/client'
 
 type UploadSpeedProvider = ProviderUploadSpeedEligibility & { upload_speed_test?: ProviderUploadSpeedTest }
 

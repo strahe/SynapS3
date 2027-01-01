@@ -11,6 +11,7 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     ...devices['Desktop Chrome'],
+    deviceScaleFactor: 2,
     screenshot: 'only-on-failure',
     trace: 'off',
   },
