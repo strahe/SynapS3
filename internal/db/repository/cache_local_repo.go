@@ -27,6 +27,8 @@ type CacheLocalState struct {
 }
 
 type CacheLocalRepository interface {
+	UnstartedUploadBucket(ctx context.Context, contentID int64) (string, error)
+	RecordUploadLoss(ctx context.Context, contentID int64) error
 	ListStates(context.Context, []int64) (map[int64]CacheLocalState, error)
 	RestorePresence(context.Context, CacheLocalState) (bool, error)
 	DeleteQuarantinedIfSafe(context.Context, int64, func() error) (bool, error)

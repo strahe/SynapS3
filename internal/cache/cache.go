@@ -67,6 +67,10 @@ func (s CapacitySnapshot) OccupiedBytes() int64 { return s.UsedBytes + s.Reserve
 // Cache defines the interface for local object caching.
 // Implementations must be safe for concurrent use.
 type Cache interface {
+	// VerifyIdentity checks that the original cache is still accessible before
+	// treating missing files as permanent loss.
+	VerifyIdentity() error
+
 	// Put writes data to the cache under the given bucket/key and returns
 	// the resulting metadata (path, size, etag, checksum).
 	// The data is fsync'd before returning to guarantee durability.

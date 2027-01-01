@@ -1,9 +1,11 @@
 package app
 
 import (
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,13 @@ import (
 	"github.com/strahe/synaps3/internal/testutil"
 	"github.com/uptrace/bun"
 )
+
+func bindTestCache(t *testing.T, repos *repository.Repositories, dir string) error {
+	t.Helper()
+	identity := testutil.DefaultContextIdentity
+	_, err := bindCacheDirectory(t.Context(), repos.DeploymentIdentity, dir, identity.Payer.Hex(), int64(identity.ChainID), slog.Default())
+	return err
+}
 
 func TestBindCacheDirectoryCompletesBinding(t *testing.T) {
 	payer, chainID := testutil.DefaultContextIdentity.Payer.Hex(), int64(testutil.DefaultContextIdentity.ChainID)
@@ -67,7 +76,7 @@ func TestBindCacheDirectoryCompletesBinding(t *testing.T) {
 			keep := tt.setup(t, database, repos, dir)
 			before := cacheDirSizes(t, dir)
 
-			if err := bindCacheDirectory(t.Context(), repos.DeploymentIdentity, dir, payer, chainID); err != nil {
+			if err := bindTestCache(t, repos, dir); err != nil {
 				t.Fatal(err)
 			}
 			rows := deploymentIdentityRows(t, database)
@@ -82,7 +91,7 @@ func TestBindCacheDirectoryCompletesBinding(t *testing.T) {
 			if !maps.Equal(before, after) {
 				t.Fatalf("cache directory after binding = %v, want %v", after, before)
 			}
-			if err := bindCacheDirectory(t.Context(), repos.DeploymentIdentity, dir, payer, chainID); err != nil {
+			if err := bindTestCache(t, repos, dir); err != nil {
 				t.Fatalf("binding again: %v", err)
 			}
 		})
@@ -91,15 +100,25 @@ func TestBindCacheDirectoryCompletesBinding(t *testing.T) {
 
 func TestBindCacheDirectoryConfirmsWrittenIdentity(t *testing.T) {
 	database := testutil.NewTestDB(t)
-	repos := repository.NewRepositories(database)
-	payer, chainID := testutil.DefaultContextIdentity.Payer.Hex(), int64(testutil.DefaultContextIdentity.ChainID)
-	pending, err := repos.DeploymentIdentity.BindOrVerify(t.Context(), repository.BindDeploymentIdentityInput{Payer: payer, ChainID: chainID})
-	if err != nil {
-		t.Fatal(err)
-	}
+	repos := bindDatabaseWithCachedContent(t, database, t.TempDir())
 	dir := filepath.Join(t.TempDir(), "cache")
-	if err := cache.WriteIdentity(dir, pending.CacheID); err != nil {
-		t.Fatal(err)
+	var log strings.Builder
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	bind := func() error {
+		identity := testutil.DefaultContextIdentity
+		_, err := bindCacheDirectory(t.Context(), repos.DeploymentIdentity, dir, identity.Payer.Hex(), int64(identity.ChainID), logger)
+		return err
+	}
+	restore := testutil.FailWrites(t, database, "deployment_identity", "UPDATE", "NEW.cache_bound_at IS NOT NULL", "confirmation failed")
+	err := bind()
+	restore()
+	if !strings.Contains(log.String(), dir) || !strings.Contains(log.String(), "incomplete multipart uploads cancelled") {
+		t.Fatalf("missing warning after committed replacement: %s", log.String())
+	}
+	log.Reset()
+	pending := deploymentIdentityRows(t, database)[0]
+	if err == nil || pending.CacheBoundAt != nil || cacheMarker(t, dir) != pending.CacheID {
+		t.Fatalf("binding after failed confirmation = %+v, %v", pending, err)
 	}
 	path := filepath.Join(dir, ".synaps3-cache-id")
 	before, err := os.Stat(path)
@@ -107,8 +126,11 @@ func TestBindCacheDirectoryConfirmsWrittenIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := bindCacheDirectory(t.Context(), repos.DeploymentIdentity, dir, payer, chainID); err != nil {
+	if err := bind(); err != nil {
 		t.Fatal(err)
+	}
+	if log.Len() != 0 {
+		t.Fatalf("resuming the binding reported a second replacement: %s", log.String())
 	}
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {

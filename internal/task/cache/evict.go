@@ -107,7 +107,7 @@ func (h *EvictHandler) runCacheEviction(
 	if _, _, checkpointErr := taskengine.DecodeCheckpoint[cacheEvictionCheckpoint](execution); checkpointErr != nil {
 		return taskengine.Fail(checkpointErr, "invalid_checkpoint", nil)
 	}
-	if input.AccessedAt != nil {
+	if input.AccessedAt != nil && allowDelete {
 		if h.deps.EvictionPolicy != cache.EvictionPolicyLRU || !h.deps.CacheTracker.SafeForLRU() {
 			return h.cancelCacheEviction(input, execution.ID(), "Cache removal is no longer needed")
 		}

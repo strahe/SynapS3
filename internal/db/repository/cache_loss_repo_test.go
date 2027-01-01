@@ -14,13 +14,13 @@ import (
 	"github.com/uptrace/bun"
 )
 
-const takeoverPayer = "0x00000000000000000000000000000000000000a1"
+const cachePayer = "0x00000000000000000000000000000000000000a1"
 
-func takeoverRepositories(t *testing.T, db *bun.DB) *repository.Repositories {
+func boundRepositories(t *testing.T, db *bun.DB) *repository.Repositories {
 	t.Helper()
 	repos := repository.NewRepositories(db)
 	identity, err := repos.DeploymentIdentity.BindOrVerify(t.Context(), repository.BindDeploymentIdentityInput{
-		Payer: takeoverPayer, ChainID: 314159,
+		Payer: cachePayer, ChainID: 314159,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -31,10 +31,10 @@ func takeoverRepositories(t *testing.T, db *bun.DB) *repository.Repositories {
 	return repos
 }
 
-func TestCacheTakeoverReportsLossAndRebinds(t *testing.T) {
+func TestReplaceCacheClearsPresenceAndAbortsIncompleteUploads(t *testing.T) {
 	ctx := t.Context()
 	database := testDB(t)
-	repos := takeoverRepositories(t, database)
+	repos := boundRepositories(t, database)
 	bucket := seedBucket(t, database, "takeover")
 
 	stored := newObjectVersion(bucket.ID, "stored.bin", model.NewVersionID(), 10)
@@ -102,45 +102,12 @@ func TestCacheTakeoverReportsLossAndRebinds(t *testing.T) {
 		}
 	}
 
-	report, err := repos.CacheTakeover.LossReport(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Payer != takeoverPayer || report.ChainID != 314159 {
-		t.Fatalf("report identity = %s/%d", report.Payer, report.ChainID)
-	}
-	var versions []string
-	for _, version := range report.Versions {
-		if version.CreatedAt.IsZero() {
-			t.Fatalf("lost version without a creation time: %+v", version)
-		}
-		versions = append(versions, fmt.Sprintf("%s/%s/%s/%d/%t", version.Bucket, version.Key, version.VersionID, version.Size, version.AtProvider))
-	}
-	wantVersions := []string{
-		fmt.Sprintf("takeover/lost.bin/%s/11/false", lost.VersionID),
-		fmt.Sprintf("takeover/parked.bin/%s/12/true", parked.VersionID),
-	}
-	if !slices.Equal(versions, wantVersions) {
-		t.Fatalf("lost versions = %v, want %v", versions, wantVersions)
-	}
-	var uploads []string
-	for _, upload := range report.Uploads {
-		if upload.CreatedAt.IsZero() {
-			t.Fatalf("upload without a creation time: %+v", upload)
-		}
-		uploads = append(uploads, fmt.Sprintf("%s/%s/%s/%d/%d", upload.Bucket, upload.Key, upload.UploadID, upload.Parts, upload.Bytes))
-	}
-	wantUploads := []string{"takeover/upload-a/upload-initiated/2/12", "takeover/upload-b/upload-completing/1/11"}
-	if !slices.Equal(uploads, wantUploads) {
-		t.Fatalf("uploads in progress = %v, want %v", uploads, wantUploads)
-	}
-
-	before := readTakeoverState(t, database)
+	before := readCacheState(t, database)
 	cacheID := uuid.NewString()
-	if err := repos.CacheTakeover.Rebind(ctx, cacheID); err != nil {
+	if err := repos.DeploymentIdentity.ReplaceCache(ctx, before.identity.cacheID, cacheID); err != nil {
 		t.Fatal(err)
 	}
-	after := readTakeoverState(t, database)
+	after := readCacheState(t, database)
 	if after.identity.cacheID != cacheID || after.identity.boundAt != nil {
 		t.Fatalf("identity after rebind = %+v, want pending %s", after.identity, cacheID)
 	}
@@ -162,33 +129,26 @@ func TestCacheTakeoverReportsLossAndRebinds(t *testing.T) {
 		t.Fatalf("uploads after rebind = %v, parts = %v", after.uploads, after.parts)
 	}
 
-	if err := repos.CacheTakeover.Rebind(ctx, cacheID); err != nil {
-		t.Fatalf("second rebind: %v", err)
+	if err := repos.DeploymentIdentity.ReplaceCache(ctx, before.identity.cacheID, cacheID); !errors.Is(err, repository.ErrConflict) {
+		t.Fatalf("stale cache replacement = %v, want conflict", err)
 	}
-	if again := readTakeoverState(t, database); !again.equal(after) {
-		t.Fatalf("state after a second rebind = %+v, want %+v", again, after)
-	}
-	again, err := repos.CacheTakeover.LossReport(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(again.Versions) != 0 || len(again.Uploads) != 0 {
-		t.Fatalf("loss report after the takeover = %+v, want nothing left to lose", again)
+	if again := readCacheState(t, database); !again.equal(after) {
+		t.Fatalf("state after a stale replacement = %+v, want %+v", again, after)
 	}
 
 	if err := repos.DeploymentIdentity.ConfirmCacheBinding(ctx, cacheID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repos.DeploymentIdentity.BindOrVerify(ctx, repository.BindDeploymentIdentityInput{Payer: takeoverPayer, ChainID: 314159, CacheMarker: cacheID}); err != nil {
-		t.Fatalf("starting with the empty directory after the takeover: %v", err)
+	if _, err := repos.DeploymentIdentity.BindOrVerify(ctx, repository.BindDeploymentIdentityInput{Payer: cachePayer, ChainID: 314159, CacheMarker: cacheID}); err != nil {
+		t.Fatalf("starting with the empty directory after replacement: %v", err)
 	}
 }
 
-func encryptedTakeover(t *testing.T) commitFixture {
+func encryptedCacheFixture(t *testing.T) commitFixture {
 	t.Helper()
 	ctx := t.Context()
 	db := testDB(t)
-	repos := takeoverRepositories(t, db)
+	repos := boundRepositories(t, db)
 	key, err := testutil.ObjectCrypt().NewBucketKey()
 	if err != nil {
 		t.Fatal(err)
@@ -236,14 +196,86 @@ func (f commitFixture) pendingEncryptedCopy(t *testing.T, name string) *model.St
 	return row
 }
 
-func TestCacheTakeoverMarksOnlyLostEncryptedContent(t *testing.T) {
+func TestRecordUploadLossClosesUnownedCopies(t *testing.T) {
 	ctx := t.Context()
-	f := encryptedTakeover(t)
+	f := encryptedCacheFixture(t)
+	row := f.pendingEncryptedCopy(t, "lost")
+	markSourceReady(t, f.repos, f.dataSetID)
+	ready, err := f.repos.Contents.ListIncompleteCopiesForDataSet(ctx, f.dataSetID)
+	if err != nil || len(ready) != 1 || ready[0].ID != row.ID {
+		t.Fatalf("copies awaiting transfer = %+v, err=%v", ready, err)
+	}
+	before := readCacheState(t, f.db).cacheEntry(row.ContentID)
+	for _, alreadyLost := range []bool{false, true} {
+		if alreadyLost {
+			if err := f.repos.Contents.ReopenFailedUploadCopy(ctx, row.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.repos.WithTx(ctx, func(tx *repository.Repositories) error {
+			return tx.CacheLocal.RecordUploadLoss(ctx, row.ContentID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.repos.Contents.NextCopyWorkGeneration(ctx, ready[0].ID); !errors.Is(err, repository.ErrConflict) {
+			t.Fatalf("starting a transfer from a stale ready notification = %v, want conflict", err)
+		}
+		got := f.copy(t, row.ID)
+		if got.Status != model.StorageCopyStatusFailed || got.ActiveTaskID != nil ||
+			got.LastError == nil || *got.LastError != repository.CacheLossMessage {
+			t.Fatalf("copy after loss = %+v", got)
+		}
+		if after := readCacheState(t, f.db).cacheEntry(row.ContentID); !after.LostOnTakeover || after.CachePresenceGeneration != before.CachePresenceGeneration+1 {
+			t.Fatalf("cache after loss = %+v, already lost = %t", after, alreadyLost)
+		}
+	}
+}
+
+func TestRecordUploadLossWaitsForCopyBinding(t *testing.T) {
+	ctx := t.Context()
+	f := encryptedCacheFixture(t)
+	row := f.pendingEncryptedCopy(t, "binding")
+	markSourceReady(t, f.repos, f.dataSetID)
+	settled := make(chan error, 1)
+	backendPID := make(chan int, 1)
+	var owner *model.Task
+	if err := f.repos.WithTx(ctx, func(ready *repository.Repositories) error {
+		if _, err := ready.Contents.NextCopyWorkGeneration(ctx, row.ID); err != nil {
+			return err
+		}
+		go func() {
+			settled <- runPostgresRaceTx(ctx, f.db, backendPID, func(tx *repository.Repositories) error {
+				return tx.CacheLocal.RecordUploadLoss(ctx, row.ContentID)
+			})
+		}()
+		waitForPostgresLockWait(t, f.db, "storage_copies", backendPID)
+		owner = (commitFixture{repos: ready}).bindWrite(t, row, model.TaskTypeStorageTransferPlan)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitPostgresResult(t, settled, "loss settlement"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.copy(t, row.ID); got.Status != model.StorageCopyStatusPending || got.ActiveTaskID == nil || *got.ActiveTaskID != owner.ID {
+		t.Fatalf("copy after concurrent binding = %+v, want pending with owner %d", got, owner.ID)
+	}
+}
+
+func TestReplaceCacheMarksOnlyLostEncryptedContent(t *testing.T) {
+	ctx := t.Context()
+	f := encryptedCacheFixture(t)
 	db, repos := f.db, f.repos
 
 	lost := f.pendingEncryptedCopy(t, "lost")
-	evicted := f.pendingEncryptedCopy(t, "evicted")
-	if err := repos.Objects.ClearContentCachePresence(ctx, evicted.ContentID); err != nil {
+	missed := f.pendingEncryptedCopy(t, "missed")
+	if err := repos.Objects.ClearContentCachePresence(ctx, missed.ContentID); err != nil {
+		t.Fatal(err)
+	}
+	marked := f.pendingEncryptedCopy(t, "marked")
+	if err := repos.WithTx(ctx, func(tx *repository.Repositories) error {
+		return tx.CacheLocal.RecordUploadLoss(ctx, marked.ContentID)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	parked := f.pendingEncryptedCopy(t, "parked")
@@ -256,10 +288,10 @@ func TestCacheTakeoverMarksOnlyLostEncryptedContent(t *testing.T) {
 	waiting := f.bindWrite(t, queued, model.TaskTypeStorageStore)
 
 	cacheID := uuid.NewString()
-	if err := repos.CacheTakeover.Rebind(ctx, cacheID); err != nil {
+	if err := repos.DeploymentIdentity.ReplaceCache(ctx, readIdentityRow(t, db).cacheID, cacheID); err != nil {
 		t.Fatal(err)
 	}
-	after := readTakeoverState(t, db)
+	after := readCacheState(t, db)
 	check := func(row *model.StorageCopy, wantLost bool, status model.StorageCopyStatus, owner *int64) {
 		t.Helper()
 		entry := after.cacheEntry(row.ContentID)
@@ -271,27 +303,21 @@ func TestCacheTakeoverMarksOnlyLostEncryptedContent(t *testing.T) {
 	}
 	check(lost, true, model.StorageCopyStatusFailed, nil)
 	check(queued, true, model.StorageCopyStatusPending, &waiting.ID)
-	check(evicted, false, model.StorageCopyStatusPending, nil)
+	check(missed, true, model.StorageCopyStatusFailed, nil)
+	check(marked, true, model.StorageCopyStatusFailed, nil)
 	check(parked, false, model.StorageCopyStatusPieceReady, nil)
 	check(started, false, model.StorageCopyStatusPending, &store.ID)
 
-	if err := repos.CacheTakeover.Rebind(ctx, cacheID); err != nil {
-		t.Fatal(err)
-	}
-	if !readTakeoverState(t, db).equal(after) {
-		t.Fatal("second takeover changed the cache records")
-	}
-
-	lockLost := func(contentID int64) error {
+	recordLoss := func(contentID int64) error {
 		return repos.WithTx(ctx, func(tx *repository.Repositories) error {
-			return tx.CacheTakeover.LockLostUpload(ctx, contentID)
+			return tx.CacheLocal.RecordUploadLoss(ctx, contentID)
 		})
 	}
-	if err := lockLost(queued.ContentID); err != nil {
+	if err := recordLoss(queued.ContentID); err != nil {
 		t.Fatal(err)
 	}
 	mustExecRaw(t, db, recordAttempt, waiting.ID)
-	if err := lockLost(queued.ContentID); !errors.Is(err, repository.ErrConflict) {
+	if err := recordLoss(queued.ContentID); !errors.Is(err, repository.ErrConflict) {
 		t.Fatalf("cancellation after a store attempt: %v, want conflict", err)
 	}
 
@@ -302,46 +328,77 @@ func TestCacheTakeoverMarksOnlyLostEncryptedContent(t *testing.T) {
 	if restored, err := repos.CacheLocal.RestorePresence(ctx, states[lost.ContentID]); err != nil || !restored {
 		t.Fatalf("restoring original cached data = %t, err=%v", restored, err)
 	}
-	if entry := readTakeoverState(t, db).cacheEntry(lost.ContentID); !entry.InCache || entry.LostOnTakeover {
+	if entry := readCacheState(t, db).cacheEntry(lost.ContentID); !entry.InCache || entry.LostOnTakeover {
 		t.Fatalf("restored entry = %+v", entry)
 	}
-	if err := lockLost(lost.ContentID); !errors.Is(err, repository.ErrConflict) {
-		t.Fatalf("cancellation after cache restoration: %v, want conflict", err)
+}
+
+func TestReplacementSkipsLostEncryptedContent(t *testing.T) {
+	for _, swap := range []bool{false, true} {
+		t.Run(fmt.Sprintf("swap=%t", swap), func(t *testing.T) {
+			ctx := t.Context()
+			f := encryptedCacheFixture(t)
+			markSourceReady(t, f.repos, f.dataSetID)
+			lost := f.pendingEncryptedCopy(t, "lost")
+			f.bindWrite(t, lost, model.TaskTypeStorageStore)
+			restored := f.pendingEncryptedCopy(t, "restored")
+			if swap {
+				if err := f.repos.DeploymentIdentity.ReplaceCache(ctx, readIdentityRow(t, f.db).cacheID, uuid.NewString()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, id := range []int64{lost.ContentID, restored.ContentID} {
+					if err := f.repos.WithTx(ctx, func(tx *repository.Repositories) error {
+						return tx.CacheLocal.RecordUploadLoss(ctx, id)
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			states, err := f.repos.CacheLocal.ListStates(ctx, []int64{restored.ContentID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := f.repos.CacheLocal.RestorePresence(ctx, states[restored.ContentID]); err != nil || !ok {
+				t.Fatalf("restore = %v, err=%v", ok, err)
+			}
+			row, coordinator := f.activateReplacement(t)
+			targets, done, err := f.repos.Replacements.HandOverSourceWritesBatch(ctx, row.ID, row.TaskGeneration, coordinator.ID, 128)
+			if err != nil || !done {
+				t.Fatalf("handover targets=%v done=%t err=%v", targets, done, err)
+			}
+			for _, target := range targets {
+				if target.ContentID == lost.ContentID {
+					t.Fatal("handed over lost content")
+				}
+			}
+			if _, done, err := f.repos.Replacements.SeedMigrationBatch(ctx, row.ID, 128); err != nil || !done {
+				t.Fatalf("seed migration: done=%t err=%v", done, err)
+			}
+			if target, err := f.repos.Contents.GetUploadCopyForDataSet(ctx, lost.ContentID, row.TargetDataSetID); err != nil || target != nil {
+				t.Fatalf("replacement copy for lost content = %+v, err=%v", target, err)
+			}
+			if target, err := f.repos.Contents.GetUploadCopyForDataSet(ctx, restored.ContentID, row.TargetDataSetID); err != nil || target == nil {
+				t.Fatalf("replacement copy for restored content = %+v, err=%v", target, err)
+			}
+			var count int
+			if err := f.db.NewRaw("SELECT count(*) FROM storage_replacement_items WHERE content_id = ?", lost.ContentID).Scan(ctx, &count); err != nil || count != 0 {
+				t.Fatalf("migration items for lost content = %d, err=%v", count, err)
+			}
+		})
 	}
 }
 
-func TestReplacementSkipsContentLostOnTakeover(t *testing.T) {
-	ctx := t.Context()
-	f := encryptedTakeover(t)
-	markSourceReady(t, f.repos, f.dataSetID)
-	lost := f.pendingEncryptedCopy(t, "lost")
-	f.bindWrite(t, lost, model.TaskTypeStorageStore)
-	if err := f.repos.CacheTakeover.Rebind(ctx, uuid.NewString()); err != nil {
-		t.Fatal(err)
-	}
-	row, coordinator := f.activateReplacement(t)
-	targets, done, err := f.repos.Replacements.HandOverSourceWritesBatch(ctx, row.ID, row.TaskGeneration, coordinator.ID, 128)
-	if err != nil || !done || len(targets) != 0 {
-		t.Errorf("handed over lost content: targets=%v done=%t err=%v", len(targets), done, err)
-	}
-	if n, done, err := f.repos.Replacements.SeedMigrationBatch(ctx, row.ID, 128); err != nil || !done || n != 0 {
-		t.Errorf("seeded lost content: items=%d done=%t err=%v", n, done, err)
-	}
-	if target, err := f.repos.Contents.GetUploadCopyForDataSet(ctx, lost.ContentID, row.TargetDataSetID); err != nil || target != nil {
-		t.Fatalf("replacement copy for lost content = %+v, err=%v", target, err)
-	}
-}
-
-type takeoverState struct {
+type cacheState struct {
 	identity identityRow
 	cache    []model.ObjectCache
 	uploads  []string
 	parts    []string
 }
 
-func readTakeoverState(t *testing.T, database *bun.DB) takeoverState {
+func readCacheState(t *testing.T, database *bun.DB) cacheState {
 	t.Helper()
-	state := takeoverState{identity: readIdentityRow(t, database)}
+	state := cacheState{identity: readIdentityRow(t, database)}
 	if err := database.NewSelect().Model(&state.cache).Order("content_id").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +411,7 @@ func readTakeoverState(t *testing.T, database *bun.DB) takeoverState {
 	return state
 }
 
-func (s takeoverState) cacheEntry(contentID int64) model.ObjectCache {
+func (s cacheState) cacheEntry(contentID int64) model.ObjectCache {
 	for _, entry := range s.cache {
 		if entry.ContentID == contentID {
 			return entry
@@ -363,7 +420,7 @@ func (s takeoverState) cacheEntry(contentID int64) model.ObjectCache {
 	return model.ObjectCache{}
 }
 
-func (s takeoverState) equal(other takeoverState) bool {
+func (s cacheState) equal(other cacheState) bool {
 	return s.identity.equal(other.identity) &&
 		slices.EqualFunc(s.cache, other.cache, func(a, b model.ObjectCache) bool {
 			return a.ContentID == b.ContentID && a.InCache == b.InCache && a.LostOnTakeover == b.LostOnTakeover &&

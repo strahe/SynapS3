@@ -228,6 +228,7 @@ type Settlement func(context.Context, *repository.Repositories) error
 
 // Result is a closed set constructed through the helpers below.
 type Result struct {
+	release              func()
 	kind                 ResultKind
 	waitUntil            *time.Time
 	observationWait      bool
@@ -249,6 +250,12 @@ type observationWindow struct {
 	stageKey         string
 	timeoutErr       error
 	timeoutRetryMode model.TaskResumeMode
+}
+
+// WithRelease holds a handler's permit until its result is settled or discarded.
+func (r Result) WithRelease(release func()) Result {
+	r.release = release
+	return r
 }
 
 // WithDiagnostic preserves an observation failure without consuming a retry.

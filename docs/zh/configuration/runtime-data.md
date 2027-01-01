@@ -5,7 +5,7 @@ description: 了解 SynapS3 的数据存放位置，以及如何备份和恢复�
 
 # 运行数据
 
-SynapS3 把配置和缓存对象放在本地磁盘上，把元数据放在 PostgreSQL 中。缓存里可能有尚未存到 Filecoin 的对象，数据库则记录每个对象存在哪里。两者都要放在持久存储上，并按[备份](#备份)一节的方法备份。缓存目录和存放 `config.toml` 的目录所在的文件系统必须支持对目录执行 `fsync`（例如本地磁盘），否则 SynapS3 无法启动，也无法保存配置。
+SynapS3 把配置和缓存对象放在本地磁盘上，把元数据放在 PostgreSQL 中。缓存里可能有尚未存到 Filecoin 的对象，数据库则记录每个对象存在哪里。两者都要放在持久存储上，并按[备份](#备份)一节的方法备份。缓存目录和存放 `config.toml` 的目录所在的文件系统都必须支持对目录执行 `fsync`。缓存所在的文件系统还必须支持硬链接。
 
 ## 存放位置
 
@@ -23,24 +23,19 @@ Docker 部署中，这些文件位于 `synaps3-data` 卷的 `/var/lib/synaps3/`�
 
 ## 缓存标识
 
-标识文件把缓存目录和它的数据库绑定在一起。缓存目录属于另一个数据库，或缺少该数据库的缓存数据时，SynapS3 拒绝启动，见[启动失败](../operations/troubleshooting.md#启动失败)。归档或移动缓存目录时要保留这个文件。缓存数据完好但文件丢失或损坏时，从原目录，或从最近一次缓存接管之后打包的缓存归档中复制该文件，再启动 SynapS3。
+隐藏文件 `.synaps3-cache-id` 把缓存目录和数据库绑定在一起。归档或移动目录时要保留这个文件。数据库绑定缓存后，SynapS3 每次启动都会检查 `cache.dir`。
 
-没有副本时，从数据库重建该文件，不要接管缓存，否则只存在于缓存中的数据会被丢弃。停止 SynapS3，确认该目录就是本部署的缓存，然后以运行 SynapS3 的账户执行下面的命令；`SYNAPS3_DATABASE_DSN` 设为 `database.dsn` 的值，`cache.dir` 不是 `~/.synaps3/cache` 时替换该路径：
+| 缓存目录 | 启动行为 |
+| --- | --- |
+| 标识匹配，即使只剩标识文件 | 沿用原缓存 ID，恢复中断的任务。 |
+| 目录不存在，或目录为空且没有标识文件 | 自动分配新 ID，旧 ID 失效。见[缓存磁盘丢失时](../operations/backup-recovery.md#缓存磁盘丢失时)。 |
+| 标识不匹配、标识文件损坏，或有缓存数据但缺少标识文件 | 拒绝启动。见[启动失败](../operations/troubleshooting.md#启动失败)。 |
 
-```bash
-cache_id=$(psql "$SYNAPS3_DATABASE_DSN" --tuples-only --no-align --command='SELECT cache_id FROM deployment_identity') &&
-  test -n "$cache_id" &&
-  printf '%s\n' "$cache_id" > ~/.synaps3/cache/.synaps3-cache-id
-```
+**每次启动前都要确认缓存盘已正确挂载。** 即使只是暂时挂载失败，空挂载点也可能触发自动换盘。不要在 SynapS3 运行时把旧盘挂回缓存目录，否则会遮住新写入的文件。
 
-然后启动 SynapS3。Docker 命令见[重建缓存标识文件](../getting-started/docker.md#重建缓存标识文件)。
+缓存数据完好但标识文件丢失或损坏时，停止 SynapS3，只能从本部署中缓存 ID 匹配的归档恢复该文件。换盘后，不要把旧盘的标识改成新盘的 ID。
 
-数据库备份早于缓存目录的标识文件时，启动会拒绝并报告 `the cache directory belongs to another database`：
-
-- 备份取自最近一次缓存接管之前时，把 `cache.dir` 指向空目录，再执行[缓存接管](../operations/backup-recovery.md#缓存磁盘丢失时)。
-- 备份取自缓存目录有这个文件之前时，从本部署的缓存目录中删除该文件，再启动 SynapS3。SynapS3 会把该目录绑定到恢复的数据库，并按[数据库丢失时](../operations/backup-recovery.md#数据库丢失时)所述处理缓存。改用空的缓存目录时，SynapS3 直接启动；启动报告 `the cache directory does not hold this database's cache` 时，需要执行缓存接管。
-
-文件一出现就要备份数据库，每次缓存接管之后也要备份。
+首次绑定和每次换盘后，都要一起备份数据库和缓存。
 
 ## 备份
 
@@ -59,7 +54,7 @@ cache_id=$(psql "$SYNAPS3_DATABASE_DSN" --tuples-only --no-align --command='SELE
 2. 用服务管理器停止 SynapS3。SynapS3 运行期间打包的数据不一致。
 3. 用 `pg_dump` 或数据库快照备份数据库。
 4. 打包配置文件和缓存目录，包括隐藏文件。
-5. 给数据库备份和打包文件标记同一个恢复点，记录校验和，并逐一验证。
+5. 给数据库备份和打包文件标记同一个恢复点和缓存 ID，记录校验和，并逐一验证。
 6. 启动 SynapS3，确认 `/healthz` 的状态为 `ok` 或 `warning`。
 
 ## 恢复顺序

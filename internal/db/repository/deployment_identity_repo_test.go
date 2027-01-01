@@ -129,28 +129,21 @@ func TestDeploymentIdentityCacheBindingRefusalsChangeNothing(t *testing.T) {
 		boundIdentity
 	)
 	tests := []struct {
-		name          string
-		state         identityState
-		records       bool
-		cachedContent bool
-		uploadPart    model.MultipartStatus
-		ownMarker     bool
-		marker        string
-		content       bool
-		wantErr       error
+		name    string
+		state   identityState
+		records bool
+		marker  string
+		content bool
+		wantErr error
 	}{
 		{name: "new database, directory with content", content: true, wantErr: repository.ErrCacheNotEmpty},
 		{name: "new database, empty directory with another marker", marker: otherCacheID, wantErr: repository.ErrCacheClaimed},
 		{name: "records without identity", records: true, content: true, wantErr: repository.ErrDeploymentIdentityMissing},
 		{name: "pending, still new, directory with content", state: pendingIdentity, content: true, wantErr: repository.ErrCacheNotEmpty},
 		{name: "pending, directory with content and another marker", state: pendingIdentity, records: true, marker: otherCacheID, content: true, wantErr: repository.ErrCacheMismatch},
-		{name: "pending, empty directory, cached content recorded", state: pendingIdentity, cachedContent: true, wantErr: repository.ErrCacheMissing},
-		{name: "pending, empty directory, part of an initiated upload recorded", state: pendingIdentity, uploadPart: model.MultipartStatusInitiated, wantErr: repository.ErrCacheMissing},
 		{name: "pending, empty directory with another marker", state: pendingIdentity, records: true, marker: otherCacheID, wantErr: repository.ErrCacheClaimed},
 		{name: "bound, no marker", state: boundIdentity, records: true, content: true, wantErr: repository.ErrCacheMissing},
 		{name: "bound, another marker", state: boundIdentity, records: true, marker: otherCacheID, content: true, wantErr: repository.ErrCacheMismatch},
-		{name: "bound, own marker, empty directory, cached content recorded", state: boundIdentity, cachedContent: true, ownMarker: true, wantErr: repository.ErrCacheMissing},
-		{name: "bound, own marker, empty directory, part of a completing upload recorded", state: boundIdentity, uploadPart: model.MultipartStatusCompleting, ownMarker: true, wantErr: repository.ErrCacheMissing},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -162,9 +155,6 @@ func TestDeploymentIdentityCacheBindingRefusalsChangeNothing(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tt.ownMarker {
-					input.CacheMarker = identity.CacheID
-				}
 				if tt.state == boundIdentity {
 					if err := repos.DeploymentIdentity.ConfirmCacheBinding(t.Context(), identity.CacheID); err != nil {
 						t.Fatal(err)
@@ -175,17 +165,6 @@ func TestDeploymentIdentityCacheBindingRefusalsChangeNothing(t *testing.T) {
 				if _, err := database.NewInsert().Model(&model.S3Account{AccessKey: "records", SecretKey: "secret", Role: "user"}).Exec(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if tt.cachedContent {
-				bucket := seedBucket(t, database, "cached-content")
-				now := time.Now().UTC()
-				cached := &model.ObjectCache{ContentID: seedContent(t, repos, bucket.ID, "cached", 1), InCache: true, CreatedAt: now, UpdatedAt: now}
-				if _, err := database.NewInsert().Model(cached).Exec(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tt.uploadPart != "" {
-				seedMultipartUpload(t, repos, seedBucket(t, database, "upload-part").ID, tt.uploadPart, 1)
 			}
 			if tt.marker != "" {
 				input.CacheMarker = tt.marker
@@ -227,7 +206,7 @@ func TestDeploymentIdentityCacheBindingIgnoresEvictedCacheRecords(t *testing.T) 
 	}
 }
 
-func TestDeploymentIdentityCacheBindingIgnoresUploadsWithoutCachedParts(t *testing.T) {
+func TestDeploymentIdentityCacheBindingDoesNotDependOnUploads(t *testing.T) {
 	tests := []struct {
 		name   string
 		status model.MultipartStatus
@@ -236,6 +215,8 @@ func TestDeploymentIdentityCacheBindingIgnoresUploadsWithoutCachedParts(t *testi
 		{name: "aborted upload with parts left", status: model.MultipartStatusAborted, parts: 1},
 		{name: "completed upload with its parts", status: model.MultipartStatusCompleted, parts: 1},
 		{name: "initiated upload without parts", status: model.MultipartStatusInitiated},
+		{name: "initiated upload with parts", status: model.MultipartStatusInitiated, parts: 1},
+		{name: "completing upload with parts", status: model.MultipartStatusCompleting, parts: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -300,6 +281,9 @@ func TestDeploymentIdentityCacheBindingConfirmsOnce(t *testing.T) {
 
 	input.CacheMarker = pending.CacheID
 	input.CacheHasContent = true
+	if err := repos.DeploymentIdentity.ConfirmCacheBinding(t.Context(), pending.CacheID); err != nil {
+		t.Fatal(err)
+	}
 	bound, err := repos.DeploymentIdentity.BindOrVerify(t.Context(), input)
 	if err != nil || bound.CacheID != pending.CacheID || bound.CacheBoundAt == nil {
 		t.Fatalf("confirming through the marker = %#v, %v", bound, err)

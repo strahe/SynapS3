@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/db/repository"
 	"github.com/strahe/synaps3/internal/model"
+	"github.com/strahe/synaps3/internal/storagepipeline"
 	"github.com/strahe/synaps3/internal/testutil"
 	taskengine "github.com/strahe/synaps3/internal/worker"
 )
@@ -91,11 +93,7 @@ func TestCacheLocalRemovesOnlyInactiveMultipartFiles(t *testing.T) {
 		{"busy", model.MultipartStatusInitiated},
 	} {
 		if upload.status != "" {
-			if err := runtime.repos.Multiparts.Create(ctx, &model.MultipartUpload{
-				UploadID: upload.id, BucketID: bucket.ID, Key: upload.id, Status: upload.status,
-			}); err != nil {
-				t.Fatal(err)
-			}
+			seedLocalUpload(t, runtime, bucket.ID, upload.id, upload.status)
 		}
 		staged, err := files.PutPartStaged(ctx, upload.id, 1, strings.NewReader("part"), 4)
 		if err != nil {
@@ -126,6 +124,313 @@ func TestCacheLocalRemovesOnlyInactiveMultipartFiles(t *testing.T) {
 			t.Fatalf("active upload %s was removed: %v", id, err)
 		}
 	}
+}
+
+func seedLocalUpload(t *testing.T, runtime handlerTestRuntime, bucketID int64, id string, status model.MultipartStatus, parts ...model.MultipartPart) {
+	t.Helper()
+	if err := runtime.repos.Multiparts.Create(t.Context(), &model.MultipartUpload{
+		UploadID: id, BucketID: bucketID, Key: id, Status: status,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range parts {
+		part.UploadID, part.ETag = id, "etag"
+		if err := runtime.repos.Multiparts.CreatePart(t.Context(), &part); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertLocalUpload(t *testing.T, runtime handlerTestRuntime, id string, status model.MultipartStatus, partCount int) {
+	t.Helper()
+	upload, err := runtime.repos.Multiparts.GetByUploadID(t.Context(), id)
+	if err != nil || upload == nil || upload.Status != status {
+		t.Fatalf("upload %s = %#v, err=%v, want %s", id, upload, err, status)
+	}
+	parts, err := runtime.repos.Multiparts.GetParts(t.Context(), id, 0, 0)
+	if err != nil || len(parts) != partCount {
+		t.Fatalf("upload %s has %d parts, err=%v, want %d", id, len(parts), err, partCount)
+	}
+}
+
+func newBoundTestFilesystem(t *testing.T) *cache.Filesystem {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "cache")
+	id := uuid.NewString()
+	if err := cache.WriteIdentity(root, id); err != nil {
+		t.Fatal(err)
+	}
+	files, err := (cache.BoundDirectory{Root: root, ID: id}).Open(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestCacheLossWaitsForOriginalDirectory(t *testing.T) {
+	ctx := t.Context()
+	files := newBoundTestFilesystem(t)
+	root, base := files.RootDir(), t.TempDir()
+	saved := filepath.Join(base, "saved")
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+	content, _ := seedEncryptedUpload(t, runtime)
+	seedLocalUpload(t, runtime, content.BucketID, "active", model.MultipartStatusInitiated, model.MultipartPart{PartNumber: 1, Size: 4})
+	part, err := files.PutPartStaged(ctx, "active", 1, strings.NewReader("part"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := part.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	sweep, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
+		Type: model.TaskTypeCacheLocalReconcile, Input: taskengine.CycleInput{Cycle: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
+		Type: model.TaskTypeUploadPlan, Input: storagepipeline.UploadPlanInput{ContentID: content.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(root, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"", uuid.NewString(), "damaged"} {
+		if marker != "" {
+			if err := os.WriteFile(filepath.Join(root, ".synaps3-cache-id"), []byte(marker), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, row := range []*model.Task{sweep, plan} {
+			wakeTask(t, runtime, row.ID)
+			runOneStorageTask(t, runtime, row, model.TaskStatusPending)
+		}
+		assertLocalUpload(t, runtime, "active", model.MultipartStatusInitiated, 1)
+		assertEncryptedCacheState(t, runtime, content.ID, true, false)
+	}
+
+	if err := os.Rename(root, filepath.Join(base, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, root); err != nil {
+		t.Fatal(err)
+	}
+	wakeTask(t, runtime, sweep.ID)
+	runOneStorageTask(t, runtime, sweep, model.TaskStatusCompleted)
+	assertLocalUpload(t, runtime, "active", model.MultipartStatusInitiated, 1)
+	if ok, err := files.PartExists(ctx, "active", 1); err != nil || !ok {
+		t.Fatalf("restored part exists = %t, err=%v", ok, err)
+	}
+	wakeTask(t, runtime, plan.ID)
+	runOneStorageTask(t, runtime, plan, model.TaskStatusCancelled)
+	assertEncryptedCacheState(t, runtime, content.ID, false, true)
+}
+
+type restoringFilesystem struct {
+	*cache.Filesystem
+	saved string
+}
+
+func (f *restoringFilesystem) hide(t *testing.T) {
+	t.Helper()
+	f.saved = filepath.Join(t.TempDir(), "saved")
+	if err := os.Rename(f.RootDir(), f.saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.RootDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *restoringFilesystem) VerifyIdentity() error {
+	if f.saved != "" {
+		if err := os.Remove(f.RootDir()); err != nil {
+			return err
+		}
+		if err := os.Rename(f.saved, f.RootDir()); err != nil {
+			return err
+		}
+		f.saved = ""
+	}
+	return f.Filesystem.VerifyIdentity()
+}
+
+func TestCacheLossRechecksRestoredDirectory(t *testing.T) {
+	t.Run("multipart", func(t *testing.T) {
+		ctx := t.Context()
+		files := &restoringFilesystem{Filesystem: newBoundTestFilesystem(t)}
+		runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+		bucket := testutil.SeedBucket(t, runtime.db, "restored-parts")
+		seedLocalUpload(t, runtime, bucket.ID, "active", model.MultipartStatusInitiated, model.MultipartPart{PartNumber: 1, Size: 4})
+		part, err := files.PutPartStaged(ctx, "active", 1, strings.NewReader("part"), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := part.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		files.hide(t)
+		cancel, done := runHandlerEngine(t, runtime)
+		defer stopHandlerEngine(t, cancel, done)
+		completeLocalCycle(t, runtime, 1)
+		if ok, err := files.PartExists(ctx, "active", 1); err != nil || !ok {
+			t.Errorf("restored part exists = %t, err=%v", ok, err)
+		}
+		assertLocalUpload(t, runtime, "active", model.MultipartStatusInitiated, 1)
+	})
+	t.Run("encrypted", func(t *testing.T) {
+		ctx := t.Context()
+		files := &restoringFilesystem{Filesystem: newBoundTestFilesystem(t)}
+		runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+		content, _ := seedEncryptedUpload(t, runtime)
+		seedProviderSelection(t, runtime, testOnChainID(t, 101).SDK(), testOnChainID(t, 102).SDK())
+		key := model.ContentCacheKey(content.ID)
+		if _, err := files.Put(ctx, "lost-encrypted", key, strings.NewReader(strings.Repeat("e", 400)), 400); err != nil {
+			t.Fatal(err)
+		}
+		plan, _, err := runtime.service.Enqueue(ctx, taskengine.EnqueueRequest{
+			Type: model.TaskTypeUploadPlan, Input: storagepipeline.UploadPlanInput{ContentID: content.ID},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files.hide(t)
+		if got := stepTask(t, runtime, plan, 1); got.Status != model.TaskStatusCompleted {
+			t.Errorf("upload after restoration = %s", describeTask(got))
+		}
+		if !files.Exists(ctx, "lost-encrypted", key) {
+			t.Error("restored encrypted file is missing")
+		}
+		assertEncryptedCacheState(t, runtime, content.ID, true, false)
+	})
+}
+
+func TestCacheLocalAbortsOnlyUploadsMissingAllRecordedParts(t *testing.T) {
+	ctx := t.Context()
+	files := newLocalTestFilesystem(t)
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+	bucket := testutil.SeedBucket(t, runtime.db, "local-lost-parts")
+	parts := []model.MultipartPart{{PartNumber: 2}, {PartNumber: 5, Size: 3}}
+	seedLocalUpload(t, runtime, bucket.ID, "empty", model.MultipartStatusInitiated)
+	seedLocalUpload(t, runtime, bucket.ID, "completing", model.MultipartStatusCompleting, parts...)
+	seedLocalUpload(t, runtime, bucket.ID, "completed", model.MultipartStatusCompleted, parts...)
+	for _, id := range []string{"lost", "unrelated", "partial", "zero", "busy", "unreadable"} {
+		seedLocalUpload(t, runtime, bucket.ID, id, model.MultipartStatusInitiated, parts...)
+	}
+	for _, file := range []struct {
+		id     string
+		number int
+		body   string
+	}{
+		{"lost", 5, "abc"},
+		{"unrelated", 1, "abc"},
+		{"partial", 5, "abc"},
+		{"zero", 2, ""},
+	} {
+		part, err := files.PutPartStaged(ctx, file.id, file.number, strings.NewReader(file.body), int64(len(file.body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := part.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(files.RootDir(), ".multipart", "unreadable"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := runtime.gate.HoldUpload(ctx, "busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	completeLocalCycle(t, runtime, 1)
+	assertLocalUpload(t, runtime, "busy", model.MultipartStatusInitiated, 2)
+	assertLocalUpload(t, runtime, "lost", model.MultipartStatusInitiated, 2)
+	assertLocalUpload(t, runtime, "unrelated", model.MultipartStatusAborted, 0)
+	if _, err := os.Stat(filepath.Join(files.RootDir(), ".multipart", "unrelated")); !os.IsNotExist(err) {
+		t.Fatalf("unused upload directory remains: %v", err)
+	}
+	release()
+	if err := files.DeleteUpload(ctx, "lost"); err != nil {
+		t.Fatal(err)
+	}
+	completeLocalCycle(t, runtime, 2)
+	assertLocalUpload(t, runtime, "lost", model.MultipartStatusAborted, 0)
+	assertLocalUpload(t, runtime, "busy", model.MultipartStatusAborted, 0)
+	assertLocalUpload(t, runtime, "empty", model.MultipartStatusInitiated, 0)
+	for _, id := range []string{"partial", "zero", "unreadable"} {
+		assertLocalUpload(t, runtime, id, model.MultipartStatusInitiated, 2)
+	}
+	assertLocalUpload(t, runtime, "completing", model.MultipartStatusCompleting, 2)
+	assertLocalUpload(t, runtime, "completed", model.MultipartStatusCompleted, 2)
+}
+
+func TestCacheLocalRechecksUploadsChangedAfterListing(t *testing.T) {
+	files := &testutil.MockCache{}
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: files})
+	bucket := testutil.SeedBucket(t, runtime.db, "local-upload-race")
+	for _, id := range []string{"a-first", "completed", "new-part", "z-lost"} {
+		seedLocalUpload(t, runtime, bucket.ID, id, model.MultipartStatusInitiated, model.MultipartPart{PartNumber: 1})
+	}
+	for i := range 200 {
+		seedLocalUpload(t, runtime, bucket.ID, "present-"+strconv.Itoa(i), model.MultipartStatusInitiated, model.MultipartPart{PartNumber: 1})
+	}
+	files.PartExistsFunc = func(ctx context.Context, id string, number int) (bool, error) {
+		if id == "a-first" {
+			if err := runtime.repos.Multiparts.SetStatus(ctx, "completed", model.MultipartStatusInitiated, model.MultipartStatusCompleted); err != nil {
+				t.Error(err)
+			}
+			if err := runtime.repos.Multiparts.CreatePart(ctx, &model.MultipartPart{
+				UploadID: "new-part", PartNumber: 2, ETag: "etag",
+			}); err != nil {
+				t.Error(err)
+			}
+			return true, nil
+		}
+		if release, held := runtime.gate.TryHoldUpload(id); held {
+			release()
+			t.Errorf("checking %s without the upload gate", id)
+		}
+		return strings.HasPrefix(id, "present-") || (id == "new-part" && number == 2), nil
+	}
+	cancel, done := runHandlerEngine(t, runtime)
+	defer stopHandlerEngine(t, cancel, done)
+	completeLocalCycle(t, runtime, 1)
+	assertLocalUpload(t, runtime, "completed", model.MultipartStatusCompleted, 1)
+	assertLocalUpload(t, runtime, "new-part", model.MultipartStatusInitiated, 2)
+	assertLocalUpload(t, runtime, "z-lost", model.MultipartStatusAborted, 0)
+}
+
+func TestCacheLocalRollsBackAbortWhenDeletingPartsFails(t *testing.T) {
+	runtime := newHandlerTestRuntime(t, handlerRuntimeOptions{cache: newLocalTestFilesystem(t)})
+	bucket := testutil.SeedBucket(t, runtime.db, "local-abort-retry")
+	seedLocalUpload(t, runtime, bucket.ID, "lost", model.MultipartStatusInitiated, model.MultipartPart{PartNumber: 1})
+	row, _, err := runtime.service.Enqueue(t.Context(), taskengine.EnqueueRequest{
+		Type: model.TaskTypeCacheLocalReconcile, Input: taskengine.CycleInput{Cycle: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := testutil.FailWrites(t, runtime.db, "multipart_parts", "DELETE", "", "injected part deletion failure")
+	retry := stepTask(t, runtime, row, 1)
+	restore()
+	if retry.Status != model.TaskStatusPending || retry.RetryCount != 1 {
+		t.Fatalf("abort after part deletion failure: %s", describeTask(retry))
+	}
+	assertLocalUpload(t, runtime, "lost", model.MultipartStatusInitiated, 1)
+	wakeTask(t, runtime, row.ID)
+	if got := stepTask(t, runtime, row, 1); got.Status != model.TaskStatusCompleted {
+		t.Fatalf("abort recovery: %s", describeTask(got))
+	}
+	assertLocalUpload(t, runtime, "lost", model.MultipartStatusAborted, 0)
 }
 
 func TestCacheLocalRestoresVerifiedFilesAndContinuesPastQuarantineFailure(t *testing.T) {

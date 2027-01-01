@@ -178,8 +178,8 @@ type StorageCopy struct {
 
 	DataSetID *types.OnChainID `bun:"type:text,scanonly"`
 
-	// LostOnTakeover is projected when authorizing a transfer task.
-	LostOnTakeover bool `bun:",scanonly"`
+	// UnstartedUploadBucket identifies encrypted uploads without transfer evidence.
+	UnstartedUploadBucket string `bun:",scanonly"`
 
 	// The copy's commit request is projected by repository reads. These fields
 	// are not columns on the copy table.

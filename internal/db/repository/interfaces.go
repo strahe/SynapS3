@@ -1052,6 +1052,7 @@ type BucketStatusCount struct {
 type MultipartUploadRepository interface {
 	Create(ctx context.Context, upload *model.MultipartUpload) error
 	GetByUploadID(ctx context.Context, uploadID string) (*model.MultipartUpload, error)
+	ListFirstPartsOfInitiatedUploads(ctx context.Context, afterUploadID string, limit int) ([]model.MultipartPart, error)
 	ListByBucket(ctx context.Context, bucketID int64, prefix, keyMarker, contentIDMarker string, maxUploads int) ([]model.MultipartUpload, error)
 	// CountActiveByBucket returns initiated/completing multipart uploads for the given bucket.
 	CountActiveByBucket(ctx context.Context, bucketID int64) (int64, error)

@@ -203,6 +203,8 @@ test('settings risk collection reports review-level infrastructure changes', () 
       ['worker.tasks.removal_max_pieces', 'Removal batch size', '100', '200', 'medium'],
     ]
   )
+  const cacheDirectory = changes.find((change) => change.field === 'cache.dir')
+  assert.match(cacheDirectory?.reason ?? '', /cancels all incomplete multipart uploads/i)
   assert.deepEqual([...new Set(changes.map(classifySettingsRisk))], ['review'])
   assert.equal(settingsRiskNeedsStrongConfirmation(changes), false)
 })

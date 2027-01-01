@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/strahe/synaps3/internal/admin"
+	"github.com/strahe/synaps3/internal/cache"
 	"github.com/strahe/synaps3/internal/config"
 	"github.com/strahe/synaps3/internal/db/migrations"
 	"github.com/strahe/synaps3/internal/db/repository"
@@ -125,7 +126,8 @@ func TestRuntimeRefusesUnboundCacheDirectory(t *testing.T) {
 			files:    map[string]string{".synaps3-cache-id": otherCacheID + "\n", "bucket/.contents/1": "content", ".multipart/u/1": "part"},
 			wantErr:  repository.ErrCacheMismatch,
 		},
-		{name: "bound database, emptied directory", database: boundDatabase, wantErr: repository.ErrCacheMissing},
+		{name: "bound database, populated unmarked directory", database: boundDatabase, files: populated, wantErr: repository.ErrCacheMissing},
+		{name: "bound database, damaged identity", database: boundDatabase, files: map[string]string{".synaps3-cache-id": "damaged"}, wantErr: cache.ErrInvalidIdentity},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -140,8 +142,8 @@ func TestRuntimeRefusesUnboundCacheDirectory(t *testing.T) {
 					t.Fatal(err)
 				}
 			case boundDatabase:
-				if err := bindCacheDirectory(t.Context(), identities,
-					filepath.Join(t.TempDir(), "original"), identity.Payer.Hex(), int64(identity.ChainID)); err != nil {
+				if _, err := bindCacheDirectory(t.Context(), identities,
+					filepath.Join(t.TempDir(), "original"), identity.Payer.Hex(), int64(identity.ChainID), slog.Default()); err != nil {
 					t.Fatal(err)
 				}
 			}

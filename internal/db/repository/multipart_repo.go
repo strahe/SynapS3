@@ -52,6 +52,22 @@ func (r *BunMultipartRepo) GetByUploadID(ctx context.Context, uploadID string) (
 	return upload, nil
 }
 
+func (r *BunMultipartRepo) ListFirstPartsOfInitiatedUploads(ctx context.Context, afterUploadID string, limit int) ([]model.MultipartPart, error) {
+	var parts []model.MultipartPart
+	err := r.db.NewRaw(`SELECT part.*
+		FROM multipart_uploads AS upload
+		CROSS JOIN LATERAL (
+			SELECT * FROM multipart_parts WHERE upload_id = upload.upload_id
+			ORDER BY part_number LIMIT 1
+		) AS part
+		WHERE upload.status = ? AND upload.upload_id > ?
+		ORDER BY upload.upload_id LIMIT ?`, model.MultipartStatusInitiated, afterUploadID, limit).Scan(ctx, &parts)
+	if err != nil {
+		return nil, fmt.Errorf("listing first parts of initiated uploads: %w", err)
+	}
+	return parts, nil
+}
+
 func (r *BunMultipartRepo) ListByBucket(
 	ctx context.Context,
 	bucketID int64,

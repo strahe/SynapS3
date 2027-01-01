@@ -27,6 +27,7 @@ const (
 // state. The boolean selects quarantined files.
 type LocalFilesystem interface {
 	ListUploadIDs(context.Context) ([]string, error)
+	PartExists(context.Context, string, int) (bool, error)
 	WalkContentFiles(context.Context, bool, func(bucket string, contentID int64) error) error
 	Quarantine(context.Context, string, int64) error
 	DeleteQuarantined(context.Context, string, int64) error
@@ -49,7 +50,7 @@ type LocalHandler struct {
 }
 
 func NewLocalHandler(deps LocalDependencies) (*LocalHandler, error) {
-	if deps.Repositories == nil || deps.Repositories.CacheLocal == nil || deps.Repositories.Tasks == nil ||
+	if deps.Repositories == nil || deps.Repositories.CacheLocal == nil || deps.Repositories.Multiparts == nil || deps.Repositories.Tasks == nil ||
 		deps.Cache == nil || deps.CacheGate == nil || deps.CacheTracker == nil || deps.Scheduler == nil {
 		return nil, errors.New("local cache handler requires repositories, cache, gate, tracker, and scheduler")
 	}
@@ -75,6 +76,9 @@ func (h *LocalHandler) run(ctx context.Context, execution taskengine.Execution) 
 	if _, err := taskengine.DecodeInput[taskengine.CycleInput](execution); err != nil {
 		return decodeFailure(string(model.TaskTypeCacheLocalReconcile), err)
 	}
+	if err := h.abortLostUploads(ctx, execution); err != nil {
+		return retryTask(err, "cache_local_reconcile_failed")
+	}
 	if err := h.reconcileUploads(ctx); err != nil {
 		return retryTask(err, "cache_local_scan_failed")
 	}
@@ -84,6 +88,75 @@ func (h *LocalHandler) run(ctx context.Context, execution taskengine.Execution) 
 		}
 	}
 	return taskengine.CompleteCycle("Local cache checked", nil)
+}
+
+func (h *LocalHandler) abortLostUploads(ctx context.Context, execution taskengine.Execution) error {
+	var after string
+	for {
+		parts, err := h.deps.Repositories.Multiparts.ListFirstPartsOfInitiatedUploads(ctx, after, localBatchSize)
+		if err != nil {
+			return err
+		}
+		for _, part := range parts {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := h.abortIfAllPartsMissing(ctx, execution, part); err != nil {
+				return err
+			}
+		}
+		if len(parts) < localBatchSize {
+			return ctx.Err()
+		}
+		after = parts[len(parts)-1].UploadID
+	}
+}
+
+func (h *LocalHandler) partMissing(ctx context.Context, part model.MultipartPart) bool {
+	exists, err := h.files.PartExists(ctx, part.UploadID, part.PartNumber)
+	if err != nil {
+		h.deps.Logger.Warn("could not check multipart file", "uploadID", part.UploadID, "part", part.PartNumber, "error", err)
+		return false
+	}
+	return !exists
+}
+
+func (h *LocalHandler) abortIfAllPartsMissing(ctx context.Context, execution taskengine.Execution, first model.MultipartPart) error {
+	uploadID := first.UploadID
+	release, held := h.deps.CacheGate.TryHoldUpload(uploadID)
+	if !held {
+		return nil
+	}
+	defer release()
+	if !h.partMissing(ctx, first) {
+		return ctx.Err()
+	}
+	uploads := h.deps.Repositories.Multiparts
+	upload, err := uploads.GetByUploadID(ctx, uploadID)
+	if err != nil || upload == nil || upload.Status != model.MultipartStatusInitiated {
+		return err
+	}
+	parts, err := uploads.GetParts(ctx, uploadID, 0, 0)
+	if err != nil || len(parts) == 0 {
+		return err
+	}
+	if err := h.deps.Cache.VerifyIdentity(); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		if !h.partMissing(ctx, part) {
+			return ctx.Err()
+		}
+	}
+	if err := h.deps.Cache.VerifyIdentity(); err != nil {
+		return err
+	}
+	return h.withClaim(ctx, execution, func(tx *repository.Repositories) error {
+		if err := tx.Multiparts.SetStatus(ctx, uploadID, model.MultipartStatusInitiated, model.MultipartStatusAborted); err != nil {
+			return err
+		}
+		return tx.Multiparts.DeleteParts(ctx, uploadID)
+	})
 }
 
 func (h *LocalHandler) reconcileUploads(ctx context.Context) error {

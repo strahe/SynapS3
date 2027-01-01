@@ -344,6 +344,9 @@ func (e *Engine) executeClaim(parent context.Context, claimed *model.Task) {
 		}
 	}
 	result, panicked := invokeHandler(invocationCtx, handler, execution)
+	if result.release != nil {
+		defer result.release()
+	}
 	if panicked != nil {
 		logger.Error("task handler panicked", "error", panicked, "stack", string(debug.Stack()))
 		stopLeaseRenewal()

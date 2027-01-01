@@ -18,7 +18,7 @@ func (h *PlanHandler) transferPlanHandler() *taskengine.FuncHandler {
 	definition.Policy.WaitInterval = 30 * time.Second
 	definition.WorkStart = taskengine.WorkStartOnHandler
 	run := func(ctx context.Context, execution taskengine.Execution) taskengine.Result {
-		input, copyRow, handled, result := h.authorizeCopyTask(ctx, execution)
+		input, copyRow, handled, result := h.authorizeCopyTask(ctx, execution, h.deps.Cache)
 		if handled {
 			return result
 		}

@@ -29,20 +29,23 @@ Starting with an empty database does not import buckets, objects, users, or task
 
 ## If the Cache Disk Is Lost
 
-When the cache directory is lost and the database is intact, startup reports `the cache directory does not hold this database's cache`. First confirm that `cache.dir` points at the mounted cache volume. If the cached data is there but its identity file is missing, see [Cache Identity](../configuration/runtime-data.md#cache-identity) instead. If the cache is really lost:
+Stop SynapS3 and check the mount before restarting. If the original disk is temporarily unavailable, wait for it to be mounted. If only the identity file is missing or damaged, see [Cache Identity](../configuration/runtime-data.md#cache-identity).
 
-1. Stop SynapS3.
-2. Point `cache.dir` at an empty directory, or remove everything in the cache directory, including hidden files.
-3. Run `synaps3 cache takeover` with the same configuration as SynapS3. It applies pending database migrations and lists what the takeover loses, without taking over the directory.
-4. Read the list, then run `synaps3 cache takeover --yes`. A takeover cannot be undone.
-5. Start SynapS3 and [verify it](#verify-after-a-restart).
+If the disk is lost and the database is intact, point `cache.dir` at a new empty directory, start SynapS3 and [verify it](#verify-after-a-restart). For Docker, see [Replace a Lost Cache](../getting-started/docker.md#replace-a-lost-cache).
 
-Docker commands are in [Replace a Lost Cache](../getting-started/docker.md#replace-a-lost-cache).
+SynapS3 automatically binds the new directory to the database. It leaves files on the old disk untouched and refuses to start with that disk again. It keeps object versions, remote replicas and part information for completed uploads.
 
-The takeover cancels multipart uploads in progress. Clients must start them again. Versions that existed only in the lost cache remain listed as unavailable. A normal delete hides the object.
+| Cache in use | Incomplete S3 multipart uploads |
+| --- | --- |
+| New cache | SynapS3 immediately cancels every incomplete upload, even if no parts have arrived. |
+| Original cache with a matching identity file | Background checks cancel an upload only if it had parts and all their files are missing. If some parts remain, reupload the missing ones with the same ID. |
+
+Cancelled upload IDs return `NoSuchUpload`. Start a new multipart upload to continue.
+
+Versions with no readable copy remain listed. A normal delete hides the object.
 
 - For an unencrypted bucket, upload the same content to that bucket again to restore the lost version.
-- In an encrypted bucket, uploading the same content creates a new version and cannot restore the old one. After takeover, SynapS3 cancels the old version's upload once it confirms that no data source remains and no provider request or confirmation is pending. You can then permanently delete that version.
+- In an encrypted bucket, uploading the same content creates a new version and cannot restore the old one. If the only copy was lost before transfer began, SynapS3 automatically cancels the upload once it confirms the loss. You can then permanently delete that version.
 - A version awaiting provider confirmation becomes readable if the provider confirms its copy. Permanent deletion remains blocked while storage work is pending.
 
 ## If the Database Is Lost
@@ -50,14 +53,14 @@ The takeover cancels multipart uploads in progress. Clients must start them agai
 When the database is lost and the cache directory is intact:
 
 1. Stop SynapS3 and keep S3 traffic off.
-2. Verify the most recent database backup, then restore it into an empty database.
+2. Verify the most recent database backup with the [same cache ID](../configuration/runtime-data.md#cache-identity) as the disk, then restore it into an empty database.
 3. Start SynapS3 with the existing configuration and cache directory, then [verify it](#verify-after-a-restart).
 
 Docker commands are in [Restore a Lost Database](../getting-started/docker.md#restore-a-lost-database).
 
 Everything written after that backup is lost. SynapS3 removes cached files that the restored database does not know; a few can remain and keep using cache space. Objects whose upload finished after the backup can show as unavailable. Data sets created after the backup stay on chain and keep charging the wallet.
 
-If startup reports `the cache directory belongs to another database`, the backup comes from another deployment, or was taken before a cache takeover or before the cache directory had its identity file; see [Cache Identity](../configuration/runtime-data.md#cache-identity).
+If no database backup matches the current cache, [restore a complete recovery point](../configuration/runtime-data.md#restore-order).
 
 ## Recovery Matrix
 
@@ -69,7 +72,7 @@ If startup reports `the cache directory belongs to another database`, the backup
 | The cache disk is lost and the database is intact | See [If the Cache Disk Is Lost](#if-the-cache-disk-is-lost). |
 | The database is lost and the cache disk is intact | See [If the Database Is Lost](#if-the-database-is-lost). |
 | The database volume is full | Stop S3 traffic, free space or grow the volume, then check health. |
-| SynapS3 crashed | Restart it. Check health and task statistics, retry stopped batches, and review the result of any wallet operation that was running. |
+| SynapS3 crashed | Confirm that the correct cache disk is mounted before restarting SynapS3. Check health and task statistics, retry stopped batches, and review the result of any wallet operation that was running. |
 | Startup reports an incompatible database | See [If the Database Is Incompatible](#if-the-database-is-incompatible). |
 | The wallet private key is lost | There is no recovery. SynapS3 cannot start with the database, the wallet's funds cannot be used, and data encrypted by SynapS3 cannot be decrypted. |
 

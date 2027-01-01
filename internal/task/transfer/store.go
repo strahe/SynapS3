@@ -35,7 +35,7 @@ func (h *StoreHandler) storeHandler() *taskengine.FuncHandler {
 }
 
 func (h *StoreHandler) runStore(ctx context.Context, execution taskengine.Execution, mayStore bool) taskengine.Result {
-	input, copyRow, handled, result := h.authorizeCopyTask(ctx, execution)
+	input, copyRow, handled, result := h.authorizeCopyTask(ctx, execution, h.deps.Cache)
 	if handled {
 		return result
 	}
