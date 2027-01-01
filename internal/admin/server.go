@@ -408,14 +408,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		mux.HandleFunc("POST /api/v1/filecoin/readiness/preflight", s.handleAPIFilecoinReadinessPreflight)
 	}
 
-	// Serve embedded SPA frontend (fallback for non-API routes)
-	distFS := ui.DistFS()
-	if sub, err := fs.Sub(distFS, "dist"); err == nil {
-		// Check if the embedded FS has content (production build)
-		if entries, err := fs.ReadDir(sub, "."); err == nil && len(entries) > 0 {
-			mux.Handle("/", spaFileServer(sub))
-		}
-	}
+	registerDashboard(mux)
 
 	srv := &http.Server{
 		Addr:              listener.Addr().String(),
@@ -447,6 +440,16 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return errors.Join(err, srv.Shutdown(shutCtx))
+	}
+}
+
+func registerDashboard(mux *http.ServeMux) {
+	assets, err := fs.Sub(ui.DistFS(), "dist/.embed")
+	if err != nil {
+		return
+	}
+	if _, err := fs.Stat(assets, "index.html"); err == nil {
+		mux.Handle("/", spaFileServer(assets))
 	}
 }
 

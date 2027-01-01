@@ -118,6 +118,54 @@ async function mockPipeline(page: Page, rows: () => OverviewData['tasks']['activ
   })
 }
 
+test('a missing trend module leaves both monitoring panels usable with one reload action', async ({
+  page,
+  systemServer,
+}) => {
+  const trend = Promise.withResolvers<void>()
+  await page.route('**/api/v1/monitoring', async (route) => {
+    const response = await route.fetch()
+    const data: MonitoringData = await response.json()
+    data.status = { cpu: 'unavailable', rss: 'ready', traffic: 'collecting' }
+    await route.fulfill({ response, json: data })
+  })
+  await page.route('**/assets/Trend-*.js', async (route) => {
+    await trend.promise
+    await route.fulfill({ status: 404 })
+  })
+  await signIn(page, systemServer.adminURL)
+  const storage = page.getByRole('tab', { name: 'Storage', exact: true })
+  await storage.click()
+  await page.getByRole('button', { name: 'Traffic details' }).click()
+  const details = page.getByText('Transfers with storage providers.')
+  await expect(details).toBeVisible()
+  trend.resolve()
+  await expect(page.getByText('Could not load monitoring charts.')).toBeVisible()
+  await expect(details).toBeVisible()
+  await expect(storage).toHaveAttribute('aria-selected', 'true')
+  const reload = page.getByRole('button', { name: 'Reload page' })
+  await expect(reload).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Process details' })).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('status').filter({ hasText: 'Unavailable' })).toBeVisible()
+  await expect(page.getByRole('tabpanel').getByText('Waiting for sample', { exact: true })).toBeVisible()
+  await page.unroute('**/assets/Trend-*.js')
+  await reload.click()
+  await expect(page.locator('[data-slot="chart"]')).toHaveCount(3)
+  await expect(reload).toHaveCount(0)
+})
+
+test('a missing pipeline module keeps task counts until the user reloads', async ({ page, systemServer }) => {
+  await mockPipeline(page, () => [task('storage_commit', 13)])
+  await page.route('**/assets/Pipeline-*.js', (route) => route.fulfill({ status: 404 }))
+  await signIn(page, systemServer.adminURL)
+  await expect(page.getByText('Could not load the task chart.')).toBeVisible()
+  await expect(page.getByText('Pending 12 · Running 1')).toBeVisible()
+  await page.unroute('**/assets/Pipeline-*.js')
+  await page.getByRole('button', { name: 'Reload page' }).click()
+  await expect(page.getByRole('slider', { name: 'Active task pipeline' })).toBeVisible()
+})
+
 test('the pipeline updates hovered tasks without losing keyboard focus', async ({ page, systemServer }) => {
   const errors: string[] = []
   page.on('console', (msg) => {

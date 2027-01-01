@@ -16,7 +16,7 @@
       <page.default />
     {/key}
   {:catch}
-    <PageError title="Could not load the page." onRetry={() => location.reload()} class="m-6" />
+    <PageError title="Could not load the page." reload class="m-6" />
   {/await}
 {:else}
   <div class="p-6">

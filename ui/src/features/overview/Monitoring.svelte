@@ -57,6 +57,8 @@
       color: 'var(--series-secondary)',
     },
   ])
+  const hasData = $derived(Boolean(data))
+  const trend = $derived(hasData ? import('./Trend.svelte').catch(() => null) : undefined)
   const rows = $derived(monitoringChartPoints(data?.points ?? []))
   const latest = $derived(rows.at(-1))
   const domain = $derived<[number, number] | null>(
@@ -83,18 +85,23 @@
   height: number,
   showTime = true
 )}
-  <div class="relative w-full min-w-0" style:height={height + 'px'} aria-busy={loading}>
-    {#if domain}
-      {#await import('./Trend.svelte') then module}
-        <module.default {rows} {domain} {series} {format} {showTime} />
-      {:catch}
-        <p role="alert">Could not load chart.</p>
-      {/await}
-    {:else}
-      <Skeleton class="h-full w-full" />
-    {/if}
+  <div class="relative w-full min-w-0" aria-busy={loading}>
+    {#await trend}
+      <Skeleton class="w-full" style={`height: ${height}px`} />
+    {:then module}
+      {#if module && domain}
+        <div style:height={`${height}px`}>
+          <module.default {rows} {domain} {series} {format} {showTime} />
+        </div>
+      {:else if loading}
+        <Skeleton class="w-full" style={`height: ${height}px`} />
+      {/if}
+    {/await}
     {#if status !== 'ready' || !rows.some((row) => series.some((item) => row[item.key] !== null))}
-      <span role="status" class="pointer-events-none absolute top-1 right-2 bg-card px-1 text-xs text-muted-foreground">
+      <span
+        role="status"
+        class="pointer-events-none absolute top-1 right-2 bg-card px-1 text-xs text-muted-foreground only:static"
+      >
         {loading ? 'Loading…' : monitoringStatusLabel(status)}
       </span>
     {/if}
@@ -119,6 +126,11 @@
       </div>
     </Banner>
   {/if}
+  {#await trend then module}
+    {#if module === null}
+      <PageError title="Could not load monitoring charts." reload />
+    {/if}
+  {/await}
   <div class="grid gap-4 lg:grid-cols-2">
     <Card.Root class="min-w-0">
       <Card.Header class="min-h-8 items-center">

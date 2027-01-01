@@ -67,7 +67,7 @@
       />
     {/key}
   {:catch}
-    <PageError title="Could not load the dashboard." onRetry={() => location.reload()} class="m-6" />
+    <PageError title="Could not load the dashboard." reload class="m-6" />
   {/await}
 {:else}
   <main class="flex min-h-svh items-center justify-center p-6">

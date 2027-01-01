@@ -321,6 +321,6 @@
       toDataSet={(id) => select(storageTopologyDataSetSelection(graph, id))}
     />
   {:catch}
-    <PageError title="Could not load storage topology" onRetry={() => window.location.reload()} />
+    <PageError title="Could not load storage topology" reload />
   {/await}
 </div>

@@ -130,6 +130,7 @@
             {:then chart}
               <chart.default rows={pipeline} />
             {:catch}
+              <PageError title="Could not load the task chart." reload class="mb-3" />
               <dl class="grid grid-cols-[1fr_auto] gap-2">
                 {#each pipeline as row (row.key)}
                   <dt>{row.label}</dt>

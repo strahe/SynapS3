@@ -9,34 +9,41 @@
   let {
     title,
     description,
+    reload = false,
     onRetry,
     retrying = false,
     class: className,
   }: {
     title: string | Snippet
     description?: string | Snippet | null
+    reload?: boolean
     onRetry?: () => void
     retrying?: boolean
     class?: string
   } = $props()
+
+  const retry = $derived(reload ? () => window.location.reload() : onRetry)
 </script>
 
 <Banner tone="danger" {title} class={className}>
-  {#if description || onRetry}
+  {#if description || retry}
     <div class="flex flex-col items-start gap-3">
       {#if typeof description === 'string'}
         {description}
       {:else}
         {@render description?.()}
       {/if}
-      {#if onRetry}
-        <Button variant="outline" size="sm" onclick={onRetry} disabled={retrying}>
+      {#if reload}
+        <span>Reloading this page may discard unsaved changes.</span>
+      {/if}
+      {#if retry}
+        <Button variant="outline" size="sm" onclick={retry} disabled={retrying}>
           {#if retrying}
             <Spinner data-icon="inline-start" aria-hidden="true" />
           {:else}
             <HugeiconsIcon icon={RefreshCwIcon} strokeWidth={2} data-icon="inline-start" aria-hidden="true" />
           {/if}
-          Retry
+          {reload ? 'Reload page' : 'Retry'}
         </Button>
       {/if}
     </div>
